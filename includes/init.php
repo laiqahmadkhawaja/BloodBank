@@ -1,0 +1,266 @@
+<?php
+/**
+ * Core Bootstrap (Zero Output Before Headers/Redirects)
+ */
+require_once __DIR__ . '/../config/database.php';
+
+// Initialize secure session once
+if (session_status() === PHP_SESSION_NONE) {
+    $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+        || (($_SERVER['SERVER_PORT'] ?? '') == 443);
+    session_set_cookie_params([
+        'lifetime' => 0,
+        'path' => '/',
+        'httponly' => true,
+        'secure' => $isHttps,
+        'samesite' => 'Lax',
+    ]);
+    session_name('BBMS_SESSID');
+    session_start();
+}
+
+/**
+ * Load all dynamic system settings into a request cache
+ */
+function load_settings(bool $refresh = false): array
+{
+    static $cache = null;
+    if ($cache !== null && !$refresh) {
+        return $cache;
+    }
+    $cache = [];
+    try {
+        $rows = db_fetch_all("SELECT setting_key, setting_value, value_type FROM system_settings WHERE is_deleted = 0");
+        foreach ($rows as $r) {
+            $val = $r['setting_value'];
+            if ($r['value_type'] === 'int') {
+                $val = (int)$val;
+            } elseif ($r['value_type'] === 'float') {
+                $val = (float)$val;
+            } elseif ($r['value_type'] === 'bool') {
+                $val = ($val === '1' || $val === 'true');
+            } elseif ($r['value_type'] === 'json') {
+                $val = json_decode((string)$val, true) ?: [];
+            }
+            $cache[$r['setting_key']] = $val;
+        }
+    } catch (Throwable $e) {
+        error_log('[BBMS Settings Load] ' . $e->getMessage());
+    }
+    return $cache;
+}
+
+function setting(string $key, $default = null)
+{
+    $all = load_settings();
+    return array_key_exists($key, $all) ? $all[$key] : $default;
+}
+
+// Apply configured timezone
+$tz = (string)setting('timezone', 'Asia/Karachi');
+if ($tz !== '') {
+    @date_default_timezone_set($tz);
+}
+
+// Enforce session idle timeout
+$timeoutMinutes = max(5, (int)setting('session_timeout_minutes', 45));
+if (!empty($_SESSION['user_id'])) {
+    $lastActivity = (int)($_SESSION['last_activity'] ?? time());
+    if ((time() - $lastActivity) > ($timeoutMinutes * 60)) {
+        $_SESSION = [];
+        session_destroy();
+        session_start();
+        $_SESSION['flash'][] = ['type' => 'warning', 'message' => 'Your session expired due to inactivity. Please sign in again.'];
+    } else {
+        $_SESSION['last_activity'] = time();
+    }
+}
+
+/**
+ * URL Builder & Safe Redirect
+ */
+function url(string $path = ''): string
+{
+    $path = ltrim($path, '/');
+    return BASE_URL . ($path !== '' ? '/' . $path : '/');
+}
+
+function redirect(string $path): void
+{
+    if (headers_sent($file, $line)) {
+        error_log("[BBMS Redirect Error] Headers already sent at {$file}:{$line}");
+        exit;
+    }
+    $target = preg_match('#^https?://#i', $path) ? $path : url($path);
+    header('Location: ' . $target);
+    exit;
+}
+
+/**
+ * Flash Toast Notifications
+ */
+function set_flash(string $type, string $message): void
+{
+    $_SESSION['flash'][] = ['type' => $type, 'message' => $message];
+}
+
+function pull_flashes(): array
+{
+    $flashes = $_SESSION['flash'] ?? [];
+    unset($_SESSION['flash']);
+    return $flashes;
+}
+
+/**
+ * CSRF Protection & Double-Submit Guard
+ */
+function csrf_token(): string
+{
+    if (empty($_SESSION['csrf_token'])) {
+        $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+    }
+    return $_SESSION['csrf_token'];
+}
+
+function csrf_field(): string
+{
+    return '<input type="hidden" name="csrf_token" value="' . htmlspecialchars(csrf_token(), ENT_QUOTES, 'UTF-8') . '">';
+}
+
+function verify_csrf(): void
+{
+    $token = $_POST['csrf_token'] ?? $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '';
+    if (!is_string($token) || $token === '' || !hash_equals(csrf_token(), $token)) {
+        if (defined('IS_AJAX_REQUEST') && IS_AJAX_REQUEST) {
+            json_response(['ok' => false, 'error' => 'Invalid or expired security token. Please refresh and try again.'], 403);
+        }
+        set_flash('danger', 'Invalid or expired security token. Please submit the form again.');
+        $ref = $_SERVER['HTTP_REFERER'] ?? url('index.php');
+        header('Location: ' . $ref);
+        exit;
+    }
+}
+
+function issue_submission_token(string $formKey): string
+{
+    $token = bin2hex(random_bytes(16));
+    $_SESSION['sub_tokens'][$formKey][$token] = time();
+    // Keep only latest 10 tokens per form
+    if (count($_SESSION['sub_tokens'][$formKey]) > 10) {
+        array_shift($_SESSION['sub_tokens'][$formKey]);
+    }
+    return $token;
+}
+
+function consume_submission_token(string $formKey, ?string $token): bool
+{
+    if (!$token || empty($_SESSION['sub_tokens'][$formKey][$token])) {
+        return false;
+    }
+    unset($_SESSION['sub_tokens'][$formKey][$token]);
+    return true;
+}
+
+/**
+ * Dynamic Lookup Items Loader
+ */
+function get_lookups(string $group, bool $onlyActive = true): array
+{
+    $sql = "SELECT * FROM dynamic_lookup_items WHERE lookup_group = ? AND is_deleted = 0";
+    if ($onlyActive) {
+        $sql .= " AND is_active = 1";
+    }
+    $sql .= " ORDER BY sort_order ASC, item_label ASC";
+    $rows = db_fetch_all($sql, [$group]);
+    foreach ($rows as &$row) {
+        $row['meta'] = $row['meta_json'] ? (json_decode($row['meta_json'], true) ?: []) : [];
+    }
+    return $rows;
+}
+
+/**
+ * Atomic Document Sequence Number Generator (Transaction-Safe)
+ * Must be called inside a DB transaction or standalone (auto-wraps if not in tx).
+ */
+function next_document_number(string $docType): string
+{
+    $conn = db();
+    $inTx = false;
+    // Detect if caller already started a transaction via helper flag
+    if (empty($GLOBALS['__bbms_in_tx'])) {
+        $conn->begin_transaction();
+        $inTx = true;
+    }
+
+    try {
+        $seq = db_fetch_one("SELECT * FROM document_sequences WHERE doc_type = ? FOR UPDATE", [$docType]);
+        if (!$seq) {
+            throw new RuntimeException("Unknown document sequence type: {$docType}");
+        }
+        $yearNow = date($seq['year_format']);
+        $nextSeq = ($seq['current_year'] === $yearNow) ? ((int)$seq['last_seq'] + 1) : 1;
+
+        db_exec(
+            "UPDATE document_sequences SET current_year = ?, last_seq = ? WHERE id = ?",
+            [$yearNow, $nextSeq, (int)$seq['id']],
+            'sii'
+        );
+
+        if ($inTx) {
+            $conn->commit();
+        }
+        return $seq['prefix'] . '-' . $yearNow . '-' . str_pad((string)$nextSeq, (int)$seq['pad_length'], '0', STR_PAD_LEFT);
+    } catch (Throwable $e) {
+        if ($inTx) {
+            $conn->rollback();
+        }
+        throw $e;
+    }
+}
+
+/**
+ * Immutable Operational & Security Audit Logger
+ */
+function audit_log(string $action, string $module, $recordId = null, ?string $recordRef = null, $oldValues = null, $newValues = null, ?string $reason = null): void
+{
+    try {
+        $uid = !empty($_SESSION['user_id']) ? (int)$_SESSION['user_id'] : null;
+        $uname = $_SESSION['username'] ?? 'system';
+        $ip = $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1';
+        $ua = substr((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 250);
+        $oldJson = $oldValues !== null ? (is_string($oldValues) ? $oldValues : json_encode($oldValues, JSON_UNESCAPED_UNICODE)) : null;
+        $newJson = $newValues !== null ? (is_string($newValues) ? $newValues : json_encode($newValues, JSON_UNESCAPED_UNICODE)) : null;
+        $recIdStr = $recordId !== null ? (string)$recordId : null;
+
+        db_insert(
+            "INSERT INTO audit_logs (user_id, username, action, module, record_id, record_ref, old_values, new_values, reason, ip_address, user_agent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [$uid, $uname, $action, $module, $recIdStr, $recordRef, $oldJson, $newJson, $reason, $ip, $ua]
+        );
+    } catch (Throwable $e) {
+        error_log('[BBMS Audit Error] ' . $e->getMessage());
+    }
+}
+
+function json_response(array $payload, int $statusCode = 200): void
+{
+    if (!headers_sent()) {
+        http_response_code($statusCode);
+        header('Content-Type: application/json; charset=utf-8');
+    }
+    echo json_encode($payload, JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+require_once __DIR__ . '/auth.php';
+require_once __DIR__ . '/permissions.php';
+require_once __DIR__ . '/helpers.php';
+
+// Simple Mode (default for everyday users) vs Full ERP Mode toggle
+if (isset($_GET['ui_mode']) && in_array($_GET['ui_mode'], ['simple', 'full'], true)) {
+    $_SESSION['ui_mode'] = $_GET['ui_mode'];
+}
+function is_simple_mode(): bool
+{
+    return ($_SESSION['ui_mode'] ?? 'simple') === 'simple';
+}
+

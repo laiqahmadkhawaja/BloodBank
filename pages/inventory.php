@@ -1,0 +1,488 @@
+<?php
+require_once __DIR__ . '/../includes/init.php';
+require_perm('inventory.view');
+
+$bloodGroups = get_blood_groups();
+$components = db_fetch_all("SELECT * FROM blood_components WHERE is_deleted = 0 ORDER BY id ASC");
+$locations = db_fetch_all("SELECT * FROM storage_locations WHERE is_deleted = 0 AND is_active = 1 ORDER BY id ASC");
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    verify_csrf();
+    $action = $_POST['action'] ?? '';
+    $unitId = (int)($_POST['unit_id'] ?? 0);
+    $unit = db_fetch_one("SELECT * FROM blood_units WHERE id = ? AND is_deleted = 0", [$unitId], 'i');
+
+    if (!$unit) {
+        set_flash('danger', 'Blood unit not found.');
+        redirect('pages/inventory.php');
+    }
+
+    if ($action === 'transfer_storage') {
+        require_perm('inventory.edit');
+        $newLocId = (int)($_POST['storage_location_id'] ?? 0);
+        $shelfRack = trim((string)($_POST['shelf_rack'] ?? ''));
+        $reason = trim((string)($_POST['reason'] ?? 'Routine storage transfer'));
+        $loc = db_fetch_one("SELECT location_name FROM storage_locations WHERE id = ? AND is_deleted = 0", [$newLocId], 'i');
+        if (!$loc) {
+            set_flash('danger', 'Invalid target storage location.');
+            redirect('pages/inventory.php?view=' . $unitId);
+        }
+
+        db_begin();
+        try {
+            db_exec(
+                "UPDATE blood_units SET storage_location_id = ?, refrigerator_name = ?, shelf_rack = ? WHERE id = ?",
+                [$newLocId, $loc['location_name'], $shelfRack, $unitId],
+                'issi'
+            );
+            record_inventory_movement([
+                'blood_unit_id' => $unitId,
+                'from_status' => $unit['inventory_status'],
+                'to_status' => $unit['inventory_status'],
+                'from_location_id' => $unit['storage_location_id'],
+                'to_location_id' => $newLocId,
+                'transaction_type' => 'Storage transfer',
+                'reference_type' => 'storage_transfer',
+                'reference_id' => $unitId,
+                'reference_code' => $unit['barcode'],
+                'reason' => $reason . ($shelfRack ? " (Rack: {$shelfRack})" : ''),
+            ]);
+            audit_log('INVENTORY_STORAGE_TRANSFER', 'inventory', $unitId, $unit['barcode'], ['location_id' => $unit['storage_location_id']], ['location_id' => $newLocId, 'shelf_rack' => $shelfRack], $reason);
+            db_commit();
+            set_flash('success', "Unit {$unit['barcode']} transferred to {$loc['location_name']}.");
+        } catch (Throwable $e) {
+            db_rollback();
+            set_flash('danger', 'Transfer failed: ' . $e->getMessage());
+        }
+        redirect('pages/inventory.php?view=' . $unitId);
+    } elseif ($action === 'adjust_status') {
+        require_perm('inventory.adjust_stock');
+        $targetStatus = trim((string)($_POST['target_status'] ?? ''));
+        $reason = trim((string)($_POST['reason'] ?? ''));
+        $subToken = $_POST['sub_token'] ?? '';
+
+        if (!consume_submission_token('adj_' . $unitId, $subToken)) {
+            set_flash('warning', 'Duplicate adjustment submission prevented.');
+            redirect('pages/inventory.php?view=' . $unitId);
+        }
+        if ($reason === '') {
+            set_flash('danger', 'A mandatory reason is required for authorized stock adjustment.');
+            redirect('pages/inventory.php?view=' . $unitId);
+        }
+
+        // Validate controlled status transitions (no arbitrary unsafe shortcuts)
+        $allowedTransitions = [
+            'Quarantine' => ['Available', 'Discard Pending'],
+            'Discard Pending' => ['Quarantine'],
+            'Available' => ['Quarantine', 'Discard Pending', 'Recalled'],
+            'Expired' => ['Discard Pending'],
+        ];
+        $curStatus = $unit['inventory_status'];
+        if (empty($allowedTransitions[$curStatus]) || !in_array($targetStatus, $allowedTransitions[$curStatus], true)) {
+            set_flash('danger', "Invalid status transition from {$curStatus} to {$targetStatus}. Use dedicated Issue/Return/Discard workflows.");
+            redirect('pages/inventory.php?view=' . $unitId);
+        }
+        // Cannot adjust to Available if lab testing is not Approved, expired, or excursion flagged!
+        if ($targetStatus === 'Available') {
+            if ($unit['testing_status'] !== 'Approved' || $unit['group_status'] !== 'Confirmed' || $unit['expiry_date'] < date('Y-m-d') || $unit['excursion_flag']) {
+                set_flash('danger', 'Safety Block: Cannot mark unit Available unless lab testing is Approved, blood group is Confirmed, unit is not expired, and no excursion flag is active.');
+                redirect('pages/inventory.php?view=' . $unitId);
+            }
+        }
+
+        db_begin();
+        try {
+            $isQuar = ($targetStatus === 'Quarantine') ? 1 : 0;
+            db_exec(
+                "UPDATE blood_units SET inventory_status = ?, is_quarantined = ?, quarantine_reason = ? WHERE id = ?",
+                [$targetStatus, $isQuar, ($isQuar ? $reason : null), $unitId],
+                'sisi'
+            );
+            record_inventory_movement([
+                'blood_unit_id' => $unitId,
+                'from_status' => $curStatus,
+                'to_status' => $targetStatus,
+                'from_location_id' => $unit['storage_location_id'],
+                'to_location_id' => $unit['storage_location_id'],
+                'transaction_type' => 'Authorized correction',
+                'approved_by' => (int)current_user()['id'],
+                'reference_type' => 'stock_adjustment',
+                'reference_id' => $unitId,
+                'reference_code' => $unit['barcode'],
+                'reason' => $reason,
+            ]);
+            audit_log('INVENTORY_ADJUSTED', 'inventory', $unitId, $unit['barcode'], ['status' => $curStatus], ['status' => $targetStatus], $reason);
+            db_commit();
+            set_flash('success', "Authorized stock adjustment completed ({$curStatus} -> {$targetStatus}).");
+        } catch (Throwable $e) {
+            db_rollback();
+            set_flash('danger', 'Adjustment failed.');
+        }
+        redirect('pages/inventory.php?view=' . $unitId);
+    }
+}
+
+// Unit Full Traceability & Lifecycle Page
+$viewId = (int)($_GET['view'] ?? 0);
+if ($viewId > 0) {
+    $unit = db_fetch_one(
+        "SELECT bu.*, bc.name AS component_name, bc.short_code, dnr.donor_code, dnr.full_name AS donor_name,
+                don.donation_code, don.donation_date, sl.location_name, sl.location_code,
+                pbu.barcode AS parent_barcode
+         FROM blood_units bu
+         INNER JOIN blood_components bc ON bc.id = bu.component_id
+         INNER JOIN donors dnr ON dnr.id = bu.donor_id
+         INNER JOIN donations don ON don.id = bu.donation_id
+         LEFT JOIN storage_locations sl ON sl.id = bu.storage_location_id
+         LEFT JOIN blood_units pbu ON pbu.id = bu.parent_unit_id
+         WHERE bu.id = ? AND bu.is_deleted = 0",
+        [$viewId], 'i'
+    );
+    if (!$unit) {
+        set_flash('danger', 'Blood unit not found.');
+        redirect('pages/inventory.php');
+    }
+    $movements = db_fetch_all(
+        "SELECT im.*, u.full_name AS actor_name, fl.location_code AS from_loc, tl.location_code AS to_loc
+         FROM inventory_movements im
+         LEFT JOIN users u ON u.id = im.user_id
+         LEFT JOIN storage_locations fl ON fl.id = im.from_location_id
+         LEFT JOIN storage_locations tl ON tl.id = im.to_location_id
+         WHERE im.blood_unit_id = ?
+         ORDER BY im.id DESC",
+        [$viewId], 'i'
+    );
+    $children = db_fetch_all(
+        "SELECT bu.id, bu.barcode, bc.name AS component_name, bu.volume_ml, bu.expiry_date, bu.inventory_status
+         FROM blood_units bu INNER JOIN blood_components bc ON bc.id = bu.component_id
+         WHERE bu.parent_unit_id = ? AND bu.is_deleted = 0",
+        [$viewId], 'i'
+    );
+
+    $page_title = 'Blood Unit Traceability: ' . $unit['barcode'];
+    $breadcrumbs = [['label' => 'Inventory', 'url' => url('pages/inventory.php')], ['label' => $unit['barcode']]];
+    $page_actions = '<a href="' . e(url('pages/donations.php?print_label=' . $viewId)) . '" class="btn btn-sm btn-outline-dark"><i class="bi bi-printer me-1"></i>Print Label</a>';
+    include __DIR__ . '/../includes/layout_start.php';
+    ?>
+    <div class="row g-3">
+        <div class="col-lg-5">
+            <div class="bbms-card p-3 mb-3">
+                <div class="d-flex justify-content-between align-items-start mb-2">
+                    <div>
+                        <span class="text-muted small">Blood Bag Barcode</span>
+                        <h2 class="h5 fw-bold mb-0"><code><?= e($unit['barcode']) ?></code></h2>
+                    </div>
+                    <div class="text-end">
+                        <?= blood_group_badge($unit['confirmed_blood_group'] ?: $unit['initial_blood_group']) ?>
+                        <div class="mt-1"><?= status_badge($unit['inventory_status']) ?></div>
+                    </div>
+                </div>
+                <div class="d-flex align-items-center gap-3 my-2 p-2 bg-light rounded border">
+                    <div data-barcode="<?= e($unit['barcode']) ?>" data-barcode-height="36"></div>
+                    <div data-qrcode="<?= e($unit['barcode']) ?>" data-qr-cell="2"></div>
+                </div>
+                <dl class="row small mb-0 mt-2">
+                    <dt class="col-5 text-muted">Component</dt><dd class="col-7 fw-semibold"><?= e($unit['component_name']) ?> (<?= (int)$unit['volume_ml'] ?> mL)</dd>
+                    <dt class="col-5 text-muted">Source Donation</dt><dd class="col-7"><a href="<?= e(url('pages/donations.php?view=' . $unit['donation_id'])) ?>"><?= e($unit['donation_code']) ?></a></dd>
+                    <dt class="col-5 text-muted">Donor</dt><dd class="col-7"><a href="<?= e(url('pages/donors.php?view=' . $unit['donor_id'])) ?>"><?= e($unit['donor_code']) ?></a></dd>
+                    <?php if ($unit['parent_unit_id']): ?>
+                    <dt class="col-5 text-muted">Parent Unit</dt><dd class="col-7"><a href="<?= e(url('pages/inventory.php?view=' . $unit['parent_unit_id'])) ?>"><code><?= e($unit['parent_barcode']) ?></code></a></dd>
+                    <?php endif; ?>
+                    <dt class="col-5 text-muted">Collection Date</dt><dd class="col-7"><?= format_datetime($unit['collection_datetime']) ?></dd>
+                    <dt class="col-5 text-muted">Expiry Date</dt><dd class="col-7 fw-bold <?= $unit['expiry_date'] < date('Y-m-d') ? 'text-danger' : '' ?>"><?= format_date($unit['expiry_date']) ?></dd>
+                    <dt class="col-5 text-muted">Group / Lab Status</dt><dd class="col-7"><?= status_badge($unit['group_status']) ?> <?= status_badge($unit['testing_status']) ?></dd>
+                    <dt class="col-5 text-muted">Storage Location</dt><dd class="col-7"><?= e($unit['location_name'] ?: '—') ?> <?= $unit['shelf_rack'] ? '(' . e($unit['shelf_rack']) . ')' : '' ?></dd>
+                    <dt class="col-5 text-muted">Quarantine / Excursion</dt><dd class="col-7"><?= $unit['is_quarantined'] ? '<span class="text-danger">' . e($unit['quarantine_reason'] ?: 'Yes') . '</span>' : 'No' ?> <?= $unit['excursion_flag'] ? '<span class="badge bg-danger">Excursion Flag</span>' : '' ?></dd>
+                </dl>
+            </div>
+
+            <?php if (!empty($children)): ?>
+            <div class="bbms-card p-3 mb-3">
+                <h3 class="h6 fw-bold mb-2">Child Component Bags</h3>
+                <?php foreach ($children as $ch): ?>
+                <div class="d-flex justify-content-between align-items-center border-bottom py-1 small">
+                    <a href="<?= e(url('pages/inventory.php?view=' . $ch['id'])) ?>"><code><?= e($ch['barcode']) ?></code></a>
+                    <span><?= e($ch['component_name']) ?> (<?= (int)$ch['volume_ml'] ?> mL)</span>
+                    <?= status_badge($ch['inventory_status']) ?>
+                </div>
+                <?php endforeach; ?>
+            </div>
+            <?php endif; ?>
+
+            <?php if (has_perm('inventory.edit') && !in_array($unit['inventory_status'], ['Issued', 'Discarded', 'Transferred'], true)): ?>
+            <div class="bbms-card p-3 mb-3">
+                <h3 class="h6 fw-bold mb-2">Storage Location Transfer</h3>
+                <form method="post" class="row g-2">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="transfer_storage">
+                    <input type="hidden" name="unit_id" value="<?= $viewId ?>">
+                    <div class="col-7">
+                        <select name="storage_location_id" class="form-select form-select-sm" required>
+                            <?php foreach ($locations as $loc): ?>
+                            <option value="<?= (int)$loc['id'] ?>" <?= (int)$loc['id'] === (int)$unit['storage_location_id'] ? 'selected' : '' ?>><?= e($loc['location_code']) ?> — <?= e($loc['location_name']) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="col-5"><input type="text" name="shelf_rack" class="form-control form-control-sm" placeholder="Shelf / Rack" value="<?= e($unit['shelf_rack']) ?>"></div>
+                    <div class="col-12"><input type="text" name="reason" class="form-control form-control-sm" placeholder="Transfer reason" value="Routine storage organization"></div>
+                    <div class="col-12"><button type="submit" class="btn btn-sm btn-outline-primary">Move Unit</button></div>
+                </form>
+            </div>
+            <?php endif; ?>
+
+            <?php if (has_perm('inventory.adjust_stock') && in_array($unit['inventory_status'], ['Quarantine', 'Available', 'Discard Pending', 'Expired'], true)): ?>
+            <div class="bbms-card p-3 bbms-confirm-banner">
+                <h3 class="h6 fw-bold mb-2 text-danger">Authorized Stock Status Adjustment</h3>
+                <form method="post">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="adjust_status">
+                    <input type="hidden" name="unit_id" value="<?= $viewId ?>">
+                    <input type="hidden" name="sub_token" value="<?= e(issue_submission_token('adj_' . $viewId)) ?>">
+                    <div class="mb-2">
+                        <label class="form-label small fw-semibold">Target Status</label>
+                        <select name="target_status" class="form-select form-select-sm">
+                            <?php if ($unit['inventory_status'] === 'Available'): ?>
+                                <option value="Quarantine">Place in Quarantine</option>
+                                <option value="Discard Pending">Mark Discard Pending</option>
+                                <option value="Recalled">Mark Recalled</option>
+                            <?php elseif ($unit['inventory_status'] === 'Quarantine'): ?>
+                                <option value="Available">Release to Available (Requires Approved Lab)</option>
+                                <option value="Discard Pending">Mark Discard Pending</option>
+                            <?php elseif ($unit['inventory_status'] === 'Expired'): ?>
+                                <option value="Discard Pending">Move to Discard Pending</option>
+                            <?php else: ?>
+                                <option value="Quarantine">Move to Quarantine</option>
+                            <?php endif; ?>
+                        </select>
+                    </div>
+                    <div class="mb-2">
+                        <label class="form-label small fw-semibold">Mandatory Adjustment Reason *</label>
+                        <input type="text" name="reason" class="form-control form-control-sm" required placeholder="Document authorized justification">
+                    </div>
+                    <button type="submit" class="btn btn-sm btn-danger">Confirm Authorized Adjustment</button>
+                </form>
+            </div>
+            <?php endif; ?>
+        </div>
+
+        <div class="col-lg-7">
+            <div class="bbms-card">
+                <div class="bbms-card-header"><span>Complete Stock Movement Ledger (Traceability History)</span></div>
+                <div class="table-responsive">
+                    <table class="table table-sm align-middle mb-0 small">
+                        <thead><tr><th>Movement #</th><th>Date/Time</th><th>Type</th><th>Status Flow</th><th>Location</th><th>Actor &amp; Reason</th></tr></thead>
+                        <tbody>
+                        <?php foreach ($movements as $mv): ?>
+                            <tr>
+                                <td><code><?= e($mv['movement_code']) ?></code></td>
+                                <td class="text-nowrap"><?= format_datetime($mv['transaction_at']) ?></td>
+                                <td><span class="badge bg-light text-dark border"><?= e($mv['transaction_type']) ?></span></td>
+                                <td><?= $mv['from_status'] ? e($mv['from_status']) . ' &rarr; ' : '' ?><strong><?= e($mv['to_status']) ?></strong></td>
+                                <td><?= $mv['from_loc'] ? e($mv['from_loc']) . ' &rarr; ' : '' ?><?= e($mv['to_loc'] ?: '—') ?></td>
+                                <td>
+                                    <div class="fw-semibold"><?= e($mv['actor_name'] ?: 'System') ?></div>
+                                    <div class="text-muted"><?= e($mv['reason']) ?> <?= $mv['reference_code'] ? '[' . e($mv['reference_code']) . ']' : '' ?></div>
+                                </td>
+                            </tr>
+                        <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+    <?php
+    include __DIR__ . '/../includes/layout_end.php';
+    exit;
+}
+
+// Inventory Search & FEFO Filter List
+$bgFilter = trim((string)($_GET['blood_group'] ?? ''));
+$compFilter = (int)($_GET['component_id'] ?? 0);
+$statusFilter = trim((string)($_GET['status'] ?? ''));
+$locFilter = (int)($_GET['location_id'] ?? 0);
+$barcodeFilter = trim((string)($_GET['barcode'] ?? ''));
+$expWindow = trim((string)($_GET['expiring'] ?? ''));
+$sortMode = ($_GET['sort'] ?? 'fefo') === 'newest' ? 'newest' : 'fefo';
+
+$where = ["bu.is_deleted = 0"];
+$params = [];
+if ($bgFilter !== '') {
+    $where[] = "COALESCE(bu.confirmed_blood_group, bu.initial_blood_group) = ?";
+    $params[] = $bgFilter;
+}
+if ($compFilter > 0) {
+    $where[] = "bu.component_id = ?";
+    $params[] = $compFilter;
+}
+if ($statusFilter !== '') {
+    $where[] = "bu.inventory_status = ?";
+    $params[] = $statusFilter;
+}
+if ($locFilter > 0) {
+    $where[] = "bu.storage_location_id = ?";
+    $params[] = $locFilter;
+}
+if ($barcodeFilter !== '') {
+    $where[] = "(bu.barcode LIKE ? OR dnr.donor_code LIKE ? OR don.donation_code LIKE ?)";
+    $like = '%' . $barcodeFilter . '%';
+    array_push($params, $like, $like, $like);
+}
+if ($expWindow === 'today') {
+    $where[] = "bu.expiry_date = CURDATE() AND bu.inventory_status IN ('Available','Reserved')";
+} elseif (in_array($expWindow, ['3', '7', '30'], true)) {
+    $where[] = "bu.expiry_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL " . (int)$expWindow . " DAY) AND bu.inventory_status IN ('Available','Reserved')";
+}
+$whereSql = implode(' AND ', $where);
+
+if (isset($_GET['export']) && $_GET['export'] === 'csv') {
+    require_perm('inventory.export');
+    $expRows = db_fetch_all(
+        "SELECT bu.barcode, COALESCE(bu.confirmed_blood_group, bu.initial_blood_group) AS blood_group, bc.name AS component, bu.volume_ml, bu.collection_datetime, bu.expiry_date, sl.location_name, bu.inventory_status, bu.testing_status
+         FROM blood_units bu
+         INNER JOIN blood_components bc ON bc.id = bu.component_id
+         INNER JOIN donors dnr ON dnr.id = bu.donor_id
+         INNER JOIN donations don ON don.id = bu.donation_id
+         LEFT JOIN storage_locations sl ON sl.id = bu.storage_location_id
+         WHERE {$whereSql} ORDER BY bu.expiry_date ASC",
+        $params
+    );
+    stream_csv('blood_inventory_' . date('Ymd') . '.csv', ['Barcode', 'Blood Group', 'Component', 'Volume (mL)', 'Collected', 'Expiry Date', 'Storage', 'Status', 'Lab Status'], $expRows, 'inventory');
+}
+
+$total = (int)db_fetch_val(
+    "SELECT COUNT(*) FROM blood_units bu INNER JOIN donors dnr ON dnr.id = bu.donor_id INNER JOIN donations don ON don.id = bu.donation_id WHERE {$whereSql}",
+    $params
+);
+$pg = paginate_params($total, 25);
+$orderSql = $sortMode === 'fefo' ? "bu.expiry_date ASC, bu.id ASC" : "bu.id DESC";
+$units = db_fetch_all(
+    "SELECT bu.*, bc.short_code, bc.name AS component_name, sl.location_code, sl.location_name, dnr.donor_code, don.donation_code
+     FROM blood_units bu
+     INNER JOIN blood_components bc ON bc.id = bu.component_id
+     INNER JOIN donors dnr ON dnr.id = bu.donor_id
+     INNER JOIN donations don ON don.id = bu.donation_id
+     LEFT JOIN storage_locations sl ON sl.id = bu.storage_location_id
+     WHERE {$whereSql}
+     ORDER BY {$orderSql} LIMIT {$pg['per_page']} OFFSET {$pg['offset']}",
+    $params
+);
+
+$exp3 = (int)db_fetch_val("SELECT COUNT(*) FROM blood_units WHERE is_deleted=0 AND inventory_status IN ('Available','Reserved') AND expiry_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 3 DAY)");
+$exp7 = (int)db_fetch_val("SELECT COUNT(*) FROM blood_units WHERE is_deleted=0 AND inventory_status IN ('Available','Reserved') AND expiry_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 7 DAY)");
+
+$page_title = 'Blood Inventory Management';
+$page_subtitle = 'Bag-level blood and component stock with FEFO sorting, storage locations, and traceability ledger';
+$breadcrumbs = [['label' => 'Inventory'], ['label' => 'Blood Units']];
+$page_actions = has_perm('inventory.export') ? '<a href="' . e(url('pages/inventory.php?' . http_build_query(array_merge($_GET, ['export' => 'csv'])))) . '" class="btn btn-sm btn-outline-success"><i class="bi bi-download me-1"></i>Export CSV</a>' : '';
+include __DIR__ . '/../includes/layout_start.php';
+?>
+
+<?php if ($exp3 > 0 || $exp7 > 0): ?>
+<div class="alert alert-warning d-flex justify-content-between align-items-center flex-wrap gap-2 small mb-3">
+    <div><i class="bi bi-hourglass-split me-1"></i><strong>Expiry Watch:</strong> <?= $exp3 ?> unit(s) expiring within 3 days &bull; <?= $exp7 ?> unit(s) expiring within 7 days.</div>
+    <div class="d-flex gap-1">
+        <a href="<?= e(url('pages/inventory.php?expiring=3&sort=fefo')) ?>" class="btn btn-sm btn-warning">View 3-Day</a>
+        <a href="<?= e(url('pages/inventory.php?expiring=7&sort=fefo')) ?>" class="btn btn-sm btn-outline-dark">View 7-Day</a>
+    </div>
+</div>
+<?php endif; ?>
+
+<div class="bbms-card p-3 mb-3">
+    <form method="get" class="row g-2 align-items-end">
+        <div class="col-md-2">
+            <label class="form-label small fw-semibold">Barcode / Donor / Don #</label>
+            <input type="text" name="barcode" class="form-control form-control-sm" value="<?= e($barcodeFilter) ?>" placeholder="BB-26-...">
+        </div>
+        <div class="col-md-2">
+            <label class="form-label small fw-semibold">Blood Group</label>
+            <select name="blood_group" class="form-select form-select-sm">
+                <option value="">All</option>
+                <?php foreach ($bloodGroups as $bg): ?>
+                <option value="<?= e($bg) ?>" <?= $bgFilter === $bg ? 'selected' : '' ?>><?= e($bg) ?></option>
+                <?php endforeach; ?>
+            </select>
+        </div>
+        <div class="col-md-2">
+            <label class="form-label small fw-semibold">Component</label>
+            <select name="component_id" class="form-select form-select-sm">
+                <option value="0">All</option>
+                <?php foreach ($components as $cp): ?>
+                <option value="<?= (int)$cp['id'] ?>" <?= $compFilter === (int)$cp['id'] ? 'selected' : '' ?>><?= e($cp['name']) ?></option>
+                <?php endforeach; ?>
+            </select>
+        </div>
+        <div class="col-md-2">
+            <label class="form-label small fw-semibold">Status</label>
+            <select name="status" class="form-select form-select-sm">
+                <option value="">All Statuses</option>
+                <?php foreach (['Available','Reserved','Testing Pending','Quarantine','Processing','Issued','Returned Pending Inspection','Discard Pending','Discarded','Expired','Recalled','Transferred'] as $st): ?>
+                <option value="<?= $st ?>" <?= $statusFilter === $st ? 'selected' : '' ?>><?= $st ?></option>
+                <?php endforeach; ?>
+            </select>
+        </div>
+        <div class="col-md-2">
+            <label class="form-label small fw-semibold">Order / Expiry</label>
+            <select name="sort" class="form-select form-select-sm">
+                <option value="fefo" <?= $sortMode === 'fefo' ? 'selected' : '' ?>>FEFO (Earliest Expiry)</option>
+                <option value="newest" <?= $sortMode === 'newest' ? 'selected' : '' ?>>Newest First</option>
+            </select>
+        </div>
+        <div class="col-md-2 d-flex gap-1">
+            <button type="submit" class="btn btn-sm btn-blood flex-fill">Filter</button>
+            <a href="<?= e(url('pages/inventory.php')) ?>" class="btn btn-sm btn-outline-secondary">Reset</a>
+        </div>
+    </form>
+</div>
+
+<div class="bbms-card">
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0 small">
+            <thead>
+                <tr>
+                    <th>Unit Barcode</th>
+                    <th>Group</th>
+                    <th>Component</th>
+                    <th>Storage</th>
+                    <th>Collected</th>
+                    <th>Expiry (FEFO)</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                </tr>
+            </thead>
+            <tbody>
+            <?php if (empty($units)): ?>
+                <tr><td colspan="8" class="text-center text-muted py-4">No blood units match these filters.</td></tr>
+            <?php else: foreach ($units as $u):
+                $daysLeft = (int)floor((strtotime($u['expiry_date']) - strtotime(date('Y-m-d'))) / 86400);
+            ?>
+                <tr>
+                    <td>
+                        <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="fw-bold text-decoration-none"><code><?= e($u['barcode']) ?></code></a>
+                        <div class="text-muted"><?= e($u['donation_code']) ?></div>
+                    </td>
+                    <td><?= blood_group_badge($u['confirmed_blood_group'] ?: $u['initial_blood_group']) ?></td>
+                    <td><strong><?= e($u['short_code']) ?></strong> (<?= (int)$u['volume_ml'] ?> mL)</td>
+                    <td><?= e($u['location_code'] ?: '—') ?><br><span class="text-muted"><?= e($u['shelf_rack'] ?: '') ?></span></td>
+                    <td><?= format_date($u['collection_datetime']) ?></td>
+                    <td>
+                        <strong><?= format_date($u['expiry_date']) ?></strong>
+                        <?php if ($daysLeft < 0): ?>
+                            <div class="text-danger fw-semibold">Expired</div>
+                        <?php elseif ($daysLeft <= 7): ?>
+                            <div class="text-warning fw-semibold"><?= $daysLeft ?>d left</div>
+                        <?php endif; ?>
+                    </td>
+                    <td><?= status_badge($u['inventory_status']) ?></td>
+                    <td>
+                        <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="btn btn-sm btn-outline-primary">Trace</a>
+                    </td>
+                </tr>
+            <?php endforeach; endif; ?>
+            </tbody>
+        </table>
+    </div>
+    <div class="p-3 pt-0"><?= render_pagination($pg, 'pages/inventory.php') ?></div>
+</div>
+
+<?php include __DIR__ . '/../includes/layout_end.php'; ?>

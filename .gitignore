@@ -1,0 +1,6 @@
+config/config.local.php
+storage/backups/*.sql
+storage/logs/*.log
+tests/.e2e_cookies.txt
+.DS_Store
+Thumbs.db

@@ -1,0 +1,113 @@
+<?php
+$currentPage = basename($_SERVER['PHP_SELF'] ?? '');
+$simpleMode = is_simple_mode();
+$navItem = function (string $file, string $icon, string $label, ?string $perm = null) use ($currentPage): string {
+    if ($perm !== null && !has_perm($perm)) {
+        return '';
+    }
+    $active = ($currentPage === basename($file)) ? ' active' : '';
+    return '<a href="' . e(url('pages/' . $file)) . '" class="bbms-nav-link' . $active . '">'
+        . '<i class="bi ' . e($icon) . '"></i><span>' . e($label) . '</span></a>';
+};
+$toggleTarget = $simpleMode ? 'full' : 'simple';
+$curScript = basename($_SERVER['PHP_SELF'] ?? 'dashboard.php');
+$toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
+?>
+<div class="bbms-sidebar-backdrop" id="bbmsSidebarBackdrop"></div>
+<aside class="bbms-sidebar" id="bbmsSidebar" aria-label="Main Navigation">
+    <a href="<?= e(url('pages/dashboard.php')) ?>" class="bbms-brand">
+        <span class="bbms-brand-icon"><i class="bi bi-droplet-fill"></i></span>
+        <div class="lh-sm overflow-hidden">
+            <div class="fw-bold text-truncate" style="font-size:0.95rem;"><?= e(setting('blood_bank_short_name', 'PRBC Blood Bank')) ?></div>
+            <small class="text-secondary" style="font-size:0.72rem;"><?= $simpleMode ? 'Easy Blood Bank' : 'Full ERP & Lab' ?></small>
+        </div>
+    </a>
+
+    <div class="pb-4 flex-grow-1">
+        <?php if ($simpleMode): ?>
+            <div class="bbms-nav-section">Main Menu</div>
+            <?= $navItem('dashboard.php', 'bi-house-heart', 'Home', 'dashboard.view') ?>
+            <?= $navItem('quick_donate.php', 'bi-heart-pulse', 'Donate Blood', 'donations.create') ?>
+            <?= $navItem('emergency_finder.php', 'bi-telephone-outbound', 'Find Urgent Donor', 'emergency_finder.view') ?>
+            <?= $navItem('inventory.php', 'bi-droplet-half', 'Blood Stock', 'inventory.view') ?>
+            <?= $navItem('donors.php', 'bi-people', 'Donors List', 'donors.view') ?>
+            <?= $navItem('requests.php', 'bi-journal-medical', 'Blood Requests', 'requests.view') ?>
+            <?= $navItem('issues.php', 'bi-truck', 'Give Blood (Issue)', 'issues.view') ?>
+            <?= $navItem('hospitals.php', 'bi-hospital', 'Hospitals', 'hospitals.view') ?>
+            <?= $navItem('patients.php', 'bi-person-vcard', 'Patients', 'patients.view') ?>
+
+            <div class="px-3 mt-4">
+                <a href="<?= e($toggleUrl) ?>" class="btn btn-sm btn-outline-light w-100 text-start d-flex align-items-center justify-content-between" style="opacity:0.85;">
+                    <span><i class="bi bi-grid me-1"></i> Full Lab &amp; Admin</span>
+                    <i class="bi bi-chevron-right small"></i>
+                </a>
+            </div>
+        <?php else: ?>
+            <div class="px-3 pt-3">
+                <a href="<?= e($toggleUrl) ?>" class="btn btn-sm btn-light w-100 fw-semibold d-flex align-items-center justify-content-center gap-1">
+                    <i class="bi bi-magic"></i> Switch to Simple View
+                </a>
+            </div>
+
+            <div class="bbms-nav-section">Overview</div>
+            <?= $navItem('dashboard.php', 'bi-speedometer2', 'Dashboard', 'dashboard.view') ?>
+            <?= $navItem('barcode_scanner.php', 'bi-upc-scan', 'Barcode Scanner', 'inventory.view') ?>
+
+            <?php if (has_any_perm(['donors.view', 'donor_screening.view', 'donations.view', 'emergency_finder.view', 'certificates.view'])): ?>
+            <div class="bbms-nav-section">Donor Operations</div>
+            <?= $navItem('quick_donate.php', 'bi-lightning-charge', 'Quick Donate (1-Step)', 'donations.create') ?>
+            <?= $navItem('donors.php', 'bi-people', 'Donors', 'donors.view') ?>
+            <?= $navItem('donor_screening.php', 'bi-clipboard2-pulse', 'Donor Screening', 'donor_screening.view') ?>
+            <?= $navItem('donations.php', 'bi-heart-pulse', 'Donations & Collection', 'donations.view') ?>
+            <?= $navItem('emergency_finder.php', 'bi-telephone-outbound', 'Emergency Donor Finder', 'emergency_finder.view') ?>
+            <?= $navItem('certificates.php', 'bi-award', 'Donor Certificates', 'certificates.view') ?>
+            <?php endif; ?>
+
+            <?php if (has_any_perm(['laboratory.view', 'components.view'])): ?>
+            <div class="bbms-nav-section">Laboratory</div>
+            <?= $navItem('laboratory.php', 'bi-virus', 'Screening & Grouping', 'laboratory.view') ?>
+            <?= $navItem('components.php', 'bi-layers', 'Component Processing', 'components.view') ?>
+            <?php endif; ?>
+
+            <?php if (has_any_perm(['inventory.view', 'cold_chain.view', 'reservations.view'])): ?>
+            <div class="bbms-nav-section">Inventory & Cold Chain</div>
+            <?= $navItem('inventory.php', 'bi-box-seam', 'Blood Inventory', 'inventory.view') ?>
+            <?= $navItem('storage_locations.php', 'bi-thermometer-snow', 'Storage & Cold Chain', 'cold_chain.view') ?>
+            <?= $navItem('reservations.php', 'bi-bookmark-check', 'Reservations', 'reservations.view') ?>
+            <?php endif; ?>
+
+            <?php if (has_any_perm(['hospitals.view', 'patients.view', 'requests.view', 'crossmatch.view', 'issues.view'])): ?>
+            <div class="bbms-nav-section">Hospital Operations</div>
+            <?= $navItem('hospitals.php', 'bi-hospital', 'Hospitals', 'hospitals.view') ?>
+            <?= $navItem('patients.php', 'bi-person-vcard', 'Patients', 'patients.view') ?>
+            <?= $navItem('requests.php', 'bi-journal-medical', 'Blood Requests', 'requests.view') ?>
+            <?= $navItem('crossmatch.php', 'bi-bezier2', 'Cross-Matching', 'crossmatch.view') ?>
+            <?= $navItem('issues.php', 'bi-truck', 'Blood Issue / Dispatch', 'issues.view') ?>
+            <?php endif; ?>
+
+            <?php if (has_any_perm(['returns.view', 'discards.view', 'quality.view', 'audit.view'])): ?>
+            <div class="bbms-nav-section">Quality & Compliance</div>
+            <?= $navItem('returns.php', 'bi-arrow-return-left', 'Returns', 'returns.view') ?>
+            <?= $navItem('discards.php', 'bi-trash3', 'Discards & Wastage', 'discards.view') ?>
+            <?= $navItem('quality.php', 'bi-shield-check', 'Quality, CAPA & Incidents', 'quality.view') ?>
+            <?= $navItem('audit_logs.php', 'bi-clock-history', 'Audit Trail', 'audit.view') ?>
+            <?php endif; ?>
+
+            <?php if (has_any_perm(['finance.view', 'reports.view', 'notifications.view'])): ?>
+            <div class="bbms-nav-section">Finance & Analytics</div>
+            <?php if (setting('billing_enabled', true)): ?>
+                <?= $navItem('finance.php', 'bi-cash-stack', 'Finance & Billing', 'finance.view') ?>
+            <?php endif; ?>
+            <?= $navItem('notifications.php', 'bi-chat-dots', 'Notifications Log', 'notifications.view') ?>
+            <?= $navItem('reports.php', 'bi-bar-chart-line', 'Reports & Analytics', 'reports.view') ?>
+            <?php endif; ?>
+
+            <?php if (has_any_perm(['users.view', 'roles.view', 'settings.view', 'backup.view'])): ?>
+            <div class="bbms-nav-section">Administration</div>
+            <?= $navItem('users.php', 'bi-person-gear', 'Users & Roles', 'users.view') ?>
+            <?= $navItem('settings.php', 'bi-sliders', 'System Settings', 'settings.view') ?>
+            <?= $navItem('backup.php', 'bi-database-down', 'Backup & Recovery', 'backup.view') ?>
+            <?php endif; ?>
+        <?php endif; ?>
+    </div>
+</aside>
