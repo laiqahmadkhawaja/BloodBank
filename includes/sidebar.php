@@ -27,14 +27,14 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
         <?php if ($simpleMode): ?>
             <div class="bbms-nav-section">Main Menu</div>
             <?= $navItem('dashboard.php', 'bi-house-heart', 'Home', 'dashboard.view') ?>
-            <?= $navItem('quick_donate.php', 'bi-heart-pulse', 'Donate Blood', 'donations.create') ?>
-            <?= $navItem('emergency_finder.php', 'bi-telephone-outbound', 'Find Urgent Donor', 'emergency_finder.view') ?>
-            <?= $navItem('inventory.php', 'bi-droplet-half', 'Blood Stock', 'inventory.view') ?>
+            <?= $navItem('quick_donate.php', 'bi-heart-pulse', 'Donate Blood (In)', 'donations.create') ?>
+            <?= $navItem('stock_purchase.php', 'bi-bag-plus', 'Buy Stock (Bulk In)', 'inventory.create') ?>
+            <?= $navItem('quick_issue.php', 'bi-truck', 'Issue / Sell Blood (Out)', 'issues.view') ?>
+            <?= $navItem('inventory.php', 'bi-droplet-half', 'Blood Stock & Expiry', 'inventory.view') ?>
+            <?= $navItem('simple_reports.php', 'bi-bar-chart-line', 'Sales & Reports', 'reports.view') ?>
             <?= $navItem('donors.php', 'bi-people', 'Donors List', 'donors.view') ?>
-            <?= $navItem('requests.php', 'bi-journal-medical', 'Blood Requests', 'requests.view') ?>
-            <?= $navItem('issues.php', 'bi-truck', 'Give Blood (Issue)', 'issues.view') ?>
-            <?= $navItem('hospitals.php', 'bi-hospital', 'Hospitals', 'hospitals.view') ?>
-            <?= $navItem('patients.php', 'bi-person-vcard', 'Patients', 'patients.view') ?>
+            <?= $navItem('patients.php', 'bi-person-vcard', 'Patients List', 'patients.view') ?>
+            <?= $navItem('rates_settings.php', 'bi-sliders', 'Rates & Screening Setup', 'settings.view') ?>
 
             <div class="px-3 mt-4">
                 <a href="<?= e($toggleUrl) ?>" class="btn btn-sm btn-outline-light w-100 text-start d-flex align-items-center justify-content-between" style="opacity:0.85;">

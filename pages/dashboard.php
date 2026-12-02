@@ -122,47 +122,47 @@ include __DIR__ . '/../includes/layout_start.php';
 <?php endif; ?>
 
 <?php if ($simpleMode): ?>
-<!-- SIMPLE, EASY CITIZEN-FRIENDLY HOME SCREEN -->
+<!-- SIMPLE, EASY STRAIGHTFORWARD HOME SCREEN -->
 <div class="row g-3 mb-4">
     <?php if (has_perm('donations.create')): ?>
     <div class="col-6 col-lg-3">
         <a href="<?= e(url('pages/quick_donate.php')) ?>" class="text-decoration-none">
             <div class="bbms-stat-card border-danger-subtle text-center p-3 h-100">
                 <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-danger-subtle text-danger mb-2" style="width:52px;height:52px;"><i class="bi bi-heart-pulse fs-4"></i></div>
-                <div class="fw-bold text-dark fs-6">Donate Blood</div>
-                <div class="small text-muted">خون عطیہ کریں</div>
+                <div class="fw-bold text-dark fs-6">Donate &amp; Auto-Screen</div>
+                <div class="small text-muted">ڈونر انٹری (+ اسٹاک)</div>
             </div>
         </a>
     </div>
     <?php endif; ?>
-    <?php if (has_perm('requests.create')): ?>
+    <?php if (has_perm('inventory.create')): ?>
     <div class="col-6 col-lg-3">
-        <a href="<?= e(url('pages/requests.php?action=new')) ?>" class="text-decoration-none">
+        <a href="<?= e(url('pages/stock_purchase.php')) ?>" class="text-decoration-none">
             <div class="bbms-stat-card border-primary-subtle text-center p-3 h-100">
-                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-primary-subtle text-primary mb-2" style="width:52px;height:52px;"><i class="bi bi-plus-circle fs-4"></i></div>
-                <div class="fw-bold text-dark fs-6">Need Blood?</div>
-                <div class="small text-muted">خون کی درخواست</div>
+                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-primary-subtle text-primary mb-2" style="width:52px;height:52px;"><i class="bi bi-bag-plus fs-4"></i></div>
+                <div class="fw-bold text-dark fs-6">Buy Stock (Bulk In)</div>
+                <div class="small text-muted">اکٹھا بلڈ خریدیں</div>
             </div>
         </a>
     </div>
     <?php endif; ?>
-    <?php if (has_perm('emergency_finder.view')): ?>
+    <?php if (has_perm('issues.view')): ?>
     <div class="col-6 col-lg-3">
-        <a href="<?= e(url('pages/emergency_finder.php')) ?>" class="text-decoration-none">
+        <a href="<?= e(url('pages/quick_issue.php')) ?>" class="text-decoration-none">
             <div class="bbms-stat-card border-warning-subtle text-center p-3 h-100">
-                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-warning-subtle text-warning mb-2" style="width:52px;height:52px;"><i class="bi bi-telephone-outbound fs-4"></i></div>
-                <div class="fw-bold text-dark fs-6">Find Urgent Donor</div>
-                <div class="small text-muted">فوری ڈونر تلاش کریں</div>
+                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-warning-subtle text-warning mb-2" style="width:52px;height:52px;"><i class="bi bi-truck fs-4"></i></div>
+                <div class="fw-bold text-dark fs-6">Issue / Sell Blood</div>
+                <div class="small text-muted">مریض / سیل (- اسٹاک)</div>
             </div>
         </a>
     </div>
     <?php endif; ?>
     <div class="col-6 col-lg-3">
-        <a href="<?= e(url('pages/inventory.php?status=Available')) ?>" class="text-decoration-none">
+        <a href="<?= e(url('pages/simple_reports.php?tab=stock')) ?>" class="text-decoration-none">
             <div class="bbms-stat-card border-success-subtle text-center p-3 h-100">
-                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-success-subtle text-success mb-2" style="width:52px;height:52px;"><i class="bi bi-droplet-half fs-4"></i></div>
-                <div class="fw-bold text-dark fs-6">Available Blood</div>
-                <div class="small text-muted">دستیاب خون دیکھیں</div>
+                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-success-subtle text-success mb-2" style="width:52px;height:52px;"><i class="bi bi-bar-chart-line fs-4"></i></div>
+                <div class="fw-bold text-dark fs-6">Stock, Expiry &amp; Sales</div>
+                <div class="small text-muted">رپورٹس اور ایکسپائری</div>
             </div>
         </a>
     </div>
