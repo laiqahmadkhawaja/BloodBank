@@ -75,23 +75,21 @@ $fromDate = trim((string)($_GET['from'] ?? date('Y-m-01')));
 $toDate = trim((string)($_GET['to'] ?? date('Y-m-d')));
 $tab = trim((string)($_GET['tab'] ?? 'sales')); // sales | due | stock | purchases
 
-// Sales / Issues Summary
+// Sales / Issues Summary (ONLY_FULL_GROUP_BY safe)
 $salesRows = db_fetch_all(
     "SELECT bi.id AS issue_id, bi.issue_code, bi.voucher_number, bi.issue_datetime, bi.received_by,
             p.full_name AS patient_name, p.contact_phone, h.hospital_name,
-            GROUP_CONCAT(CONCAT(bii.unit_barcode, ' (', bii.blood_group, ')') SEPARATOR ', ') AS bags_list,
-            COUNT(bii.id) AS bag_qty,
-            COALESCE(inv.total_amount, 0) AS total_amount,
-            COALESCE(inv.paid_amount, 0) AS paid_amount,
-            COALESCE(inv.balance_amount, 0) AS balance_amount,
-            COALESCE(inv.status, 'Paid') AS inv_status
+            COALESCE((SELECT GROUP_CONCAT(CONCAT(bii.unit_barcode, ' (', bii.blood_group, ')') SEPARATOR ', ')
+                      FROM blood_issue_items bii WHERE bii.issue_id = bi.id), '') AS bags_list,
+            (SELECT COUNT(*) FROM blood_issue_items bii WHERE bii.issue_id = bi.id) AS bag_qty,
+            COALESCE((SELECT inv.total_amount FROM invoices inv WHERE inv.issue_id = bi.id AND inv.is_deleted = 0 ORDER BY inv.id DESC LIMIT 1), 0) AS total_amount,
+            COALESCE((SELECT inv.paid_amount FROM invoices inv WHERE inv.issue_id = bi.id AND inv.is_deleted = 0 ORDER BY inv.id DESC LIMIT 1), 0) AS paid_amount,
+            COALESCE((SELECT inv.balance_amount FROM invoices inv WHERE inv.issue_id = bi.id AND inv.is_deleted = 0 ORDER BY inv.id DESC LIMIT 1), 0) AS balance_amount,
+            COALESCE((SELECT inv.status FROM invoices inv WHERE inv.issue_id = bi.id AND inv.is_deleted = 0 ORDER BY inv.id DESC LIMIT 1), 'Paid') AS inv_status
      FROM blood_issues bi
      INNER JOIN patients p ON p.id = bi.patient_id
      INNER JOIN hospitals h ON h.id = bi.hospital_id
-     INNER JOIN blood_issue_items bii ON bii.issue_id = bi.id
-     LEFT JOIN invoices inv ON inv.issue_id = bi.id AND inv.is_deleted = 0
      WHERE bi.status != 'Voided' AND DATE(bi.issue_datetime) BETWEEN ? AND ?
-     GROUP BY bi.id
      ORDER BY bi.issue_datetime DESC",
     [$fromDate, $toDate]
 );
@@ -103,19 +101,18 @@ foreach ($salesRows as $sr) {
     $salesTotals['balance'] += (float)$sr['balance_amount'];
 }
 
-// Separate Due Payments Record (All unpaid/partial blood issue invoices + due stock purchases)
+// Separate Due Payments Record (ONLY_FULL_GROUP_BY safe)
 $dueInvoices = db_fetch_all(
     "SELECT inv.id AS invoice_id, inv.invoice_number, inv.invoice_date, inv.total_amount, inv.paid_amount, inv.balance_amount, inv.status, inv.notes,
             bi.id AS issue_id, bi.issue_code, bi.voucher_number, bi.issue_datetime, bi.received_by,
             p.full_name AS patient_name, p.contact_phone, h.hospital_name,
-            GROUP_CONCAT(CONCAT(bii.unit_barcode, ' (', bii.blood_group, ')') SEPARATOR ', ') AS bags_list
+            COALESCE((SELECT GROUP_CONCAT(CONCAT(bii.unit_barcode, ' (', bii.blood_group, ')') SEPARATOR ', ')
+                      FROM blood_issue_items bii WHERE bii.issue_id = bi.id), '') AS bags_list
      FROM invoices inv
      INNER JOIN hospitals h ON h.id = inv.hospital_id
      LEFT JOIN patients p ON p.id = inv.patient_id
      LEFT JOIN blood_issues bi ON bi.id = inv.issue_id
-     LEFT JOIN blood_issue_items bii ON bii.issue_id = bi.id
      WHERE inv.is_deleted = 0 AND inv.status IN ('Unpaid', 'Partially Paid') AND inv.balance_amount > 0
-     GROUP BY inv.id
      ORDER BY inv.invoice_date DESC, inv.id DESC"
 );
 $totalDueReceivable = 0.0;
