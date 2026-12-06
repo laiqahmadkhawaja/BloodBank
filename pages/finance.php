@@ -8,7 +8,9 @@ if (!setting('billing_enabled', true)) {
 }
 
 $tab = $_GET['tab'] ?? 'invoices';
+$dueOnly = isset($_GET['due']) && $_GET['due'] === '1';
 $payMethods = get_lookups('payment_method');
+$cashPayMethods = array_values(array_filter($payMethods, fn($pm) => stripos($pm['item_label'], 'Due') === false));
 $expCategories = get_lookups('expense_category');
 $hospitals = db_fetch_all("SELECT id, hospital_code, hospital_name FROM hospitals WHERE is_deleted = 0 ORDER BY hospital_name ASC");
 $patients = db_fetch_all("SELECT id, patient_code, full_name FROM patients WHERE is_deleted = 0 ORDER BY id DESC LIMIT 150");
@@ -223,10 +225,12 @@ $finKpi = [
     'expenses' => (float)db_fetch_val("SELECT COALESCE(SUM(amount),0) FROM expenses WHERE is_deleted=0 AND status='Approved'"),
 ];
 
-$invoices = db_fetch_all("SELECT i.*, h.hospital_name, p.full_name AS patient_name FROM invoices i INNER JOIN hospitals h ON h.id = i.hospital_id LEFT JOIN patients p ON p.id = i.patient_id WHERE i.is_deleted = 0 ORDER BY i.id DESC LIMIT 50");
+$invWhere = $dueOnly ? "i.is_deleted = 0 AND i.balance_amount > 0 AND i.status != 'Voided'" : "i.is_deleted = 0";
+$expWhere = $dueOnly ? "e.is_deleted = 0 AND e.payment_method LIKE '%Due%' AND e.status != 'Voided'" : "e.is_deleted = 0";
+$invoices = db_fetch_all("SELECT i.*, h.hospital_name, p.full_name AS patient_name FROM invoices i INNER JOIN hospitals h ON h.id = i.hospital_id LEFT JOIN patients p ON p.id = i.patient_id WHERE {$invWhere} ORDER BY i.id DESC LIMIT 50");
 $unpaidInvoices = db_fetch_all("SELECT i.id, i.invoice_number, i.balance_amount, h.hospital_name FROM invoices i INNER JOIN hospitals h ON h.id = i.hospital_id WHERE i.is_deleted = 0 AND i.balance_amount > 0 AND i.status != 'Voided' ORDER BY i.id DESC");
 $payments = db_fetch_all("SELECT py.*, h.hospital_name, i.invoice_number FROM payments py INNER JOIN hospitals h ON h.id = py.hospital_id LEFT JOIN invoices i ON i.id = py.invoice_id ORDER BY py.id DESC LIMIT 50");
-$expenses = db_fetch_all("SELECT e.*, u.full_name AS creator_name FROM expenses e LEFT JOIN users u ON u.id = e.created_by WHERE e.is_deleted = 0 ORDER BY e.id DESC LIMIT 50");
+$expenses = db_fetch_all("SELECT e.*, u.full_name AS creator_name FROM expenses e LEFT JOIN users u ON u.id = e.created_by WHERE {$expWhere} ORDER BY e.id DESC LIMIT 50");
 
 $page_title = 'Finance, Billing & Expenses';
 $page_subtitle = 'Hospital invoicing, payment receipts, advances/refunds, and operational expenses';
@@ -271,7 +275,13 @@ include __DIR__ . '/../includes/layout_start.php';
     <?php endif; ?>
     <div class="col-lg-<?= has_perm('finance.create') ? '8' : '12' ?>">
         <div class="bbms-card">
-            <div class="bbms-card-header"><span>Invoices</span></div>
+            <div class="bbms-card-header">
+                <span><?= $dueOnly ? 'Due / Unpaid Invoices' : 'Invoices' ?></span>
+                <div class="d-flex gap-1">
+                    <a href="<?= e(url('pages/finance.php?tab=invoices')) ?>" class="btn btn-sm <?= !$dueOnly ? 'btn-dark' : 'btn-outline-secondary' ?>">All</a>
+                    <a href="<?= e(url('pages/finance.php?tab=invoices&due=1')) ?>" class="btn btn-sm <?= $dueOnly ? 'btn-danger' : 'btn-outline-danger' ?>">Due Only</a>
+                </div>
+            </div>
             <div class="table-responsive"><table class="table table-sm align-middle mb-0 small">
                 <thead><tr><th>Invoice #</th><th>Hospital / Patient</th><th>Total</th><th>Paid</th><th>Balance</th><th>Status</th><th>Print</th></tr></thead>
                 <tbody>
@@ -305,7 +315,7 @@ include __DIR__ . '/../includes/layout_start.php';
                 <div class="mb-2"><label class="form-label small fw-semibold">Unpaid Invoice (Optional for Advance)</label><select name="invoice_id" class="form-select form-select-sm"><option value="">-- Select Invoice --</option><?php foreach ($unpaidInvoices as $ui): ?><option value="<?= (int)$ui['id'] ?>"><?= e($ui['invoice_number']) ?> — <?= e($ui['hospital_name']) ?> (Due: <?= format_money($ui['balance_amount']) ?>)</option><?php endforeach; ?></select></div>
                 <div class="mb-2"><label class="form-label small fw-semibold">Hospital (If Advance)</label><select name="hospital_id" class="form-select form-select-sm"><option value="">-- Auto from Invoice --</option><?php foreach ($hospitals as $h): ?><option value="<?= (int)$h['id'] ?>"><?= e($h['hospital_name']) ?></option><?php endforeach; ?></select></div>
                 <div class="row g-2 mb-2">
-                    <div class="col-6"><label class="form-label small fw-semibold">Method</label><select name="payment_method" class="form-select form-select-sm"><?php foreach ($payMethods as $pm): ?><option value="<?= e($pm['item_label']) ?>"><?= e($pm['item_label']) ?></option><?php endforeach; ?></select></div>
+                    <div class="col-6"><label class="form-label small fw-semibold">Method</label><select name="payment_method" class="form-select form-select-sm"><?php foreach ($cashPayMethods as $pm): ?><option value="<?= e($pm['item_label']) ?>"><?= e($pm['item_label']) ?></option><?php endforeach; ?></select></div>
                     <div class="col-6"><label class="form-label small fw-semibold">Amount *</label><input type="number" step="0.01" name="amount" class="form-control form-control-sm" required></div>
                 </div>
                 <div class="mb-3"><label class="form-label small fw-semibold">Reference # / Notes</label><input type="text" name="reference_no" class="form-control form-control-sm" placeholder="Cheque / IBFT ref"></div>
@@ -363,7 +373,13 @@ include __DIR__ . '/../includes/layout_start.php';
     <?php endif; ?>
     <div class="col-lg-<?= has_perm('finance.create') ? '8' : '12' ?>">
         <div class="bbms-card">
-            <div class="bbms-card-header"><span>Expenses Register</span></div>
+            <div class="bbms-card-header">
+                <span><?= $dueOnly ? 'Due Expenses' : 'Expenses Register' ?></span>
+                <div class="d-flex gap-1">
+                    <a href="<?= e(url('pages/finance.php?tab=expenses')) ?>" class="btn btn-sm <?= !$dueOnly ? 'btn-dark' : 'btn-outline-secondary' ?>">All</a>
+                    <a href="<?= e(url('pages/finance.php?tab=expenses&due=1')) ?>" class="btn btn-sm <?= $dueOnly ? 'btn-danger' : 'btn-outline-danger' ?>">Due Only</a>
+                </div>
+            </div>
             <div class="table-responsive"><table class="table table-sm align-middle mb-0 small">
                 <thead><tr><th>Code</th><th>Date</th><th>Category</th><th>Vendor &amp; Description</th><th>Amount</th><th>Status</th><th>Action</th></tr></thead>
                 <tbody>

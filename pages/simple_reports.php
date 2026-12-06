@@ -3,21 +3,91 @@ require_once __DIR__ . '/../includes/init.php';
 require_once __DIR__ . '/../includes/simple_ops.php';
 require_perm('reports.view');
 
+bbms_simple_defaults_ensure();
+
+// Handle inline Due Payment Collection or Due Purchase Settlement
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    verify_csrf();
+    $action = $_POST['action'] ?? '';
+    $uid = (int)current_user()['id'];
+
+    if ($action === 'collect_due_invoice') {
+        require_any_perm(['finance.create', 'issues.issue']);
+        $invId = (int)($_POST['invoice_id'] ?? 0);
+        $payAmt = max(0.01, (float)($_POST['pay_amount'] ?? 0));
+        $payMethod = trim((string)($_POST['payment_method'] ?? 'Cash'));
+        if (stripos($payMethod, 'Due') !== false) {
+            $payMethod = 'Cash';
+        }
+
+        db_begin();
+        try {
+            $inv = db_fetch_one("SELECT * FROM invoices WHERE id = ? AND is_deleted = 0 FOR UPDATE", [$invId], 'i');
+            if (!$inv || (float)$inv['balance_amount'] <= 0) {
+                throw new RuntimeException('No due balance remaining on this invoice.');
+            }
+            $collect = min((float)$inv['balance_amount'], $payAmt);
+            $newPaid = round((float)$inv['paid_amount'] + $collect, 2);
+            $newBal = max(0.0, round((float)$inv['total_amount'] - $newPaid, 2));
+            $newStatus = $newBal <= 0.009 ? 'Paid' : 'Partially Paid';
+
+            $rcptNo = next_document_number('receipt');
+            db_insert(
+                "INSERT INTO payments (receipt_number, invoice_id, hospital_id, payment_date, payment_method, amount, payment_type, notes, received_by, status)
+                 VALUES (?, ?, ?, CURDATE(), ?, ?, 'Invoice Payment', ?, ?, 'Completed')",
+                [$rcptNo, $invId, (int)$inv['hospital_id'], $payMethod, $collect, "Due payment collected ({$inv['invoice_number']})", $uid]
+            );
+            db_exec(
+                "UPDATE invoices SET paid_amount = ?, balance_amount = ?, status = ? WHERE id = ?",
+                [$newPaid, $newBal, $newStatus, $invId],
+                'ddsi'
+            );
+            audit_log('DUE_PAYMENT_COLLECTED', 'finance', $invId, $inv['invoice_number'], null, ['collected' => $collect, 'remaining' => $newBal, 'method' => $payMethod]);
+            db_commit();
+            set_flash('success', "Collected " . format_money($collect) . " via {$payMethod} (Receipt {$rcptNo}).");
+        } catch (Throwable $e) {
+            db_rollback();
+            set_flash('danger', $e->getMessage());
+        }
+        redirect('pages/simple_reports.php?tab=due');
+    } elseif ($action === 'settle_due_expense') {
+        require_any_perm(['finance.approve', 'inventory.create']);
+        $expId = (int)($_POST['expense_id'] ?? 0);
+        $payMethod = trim((string)($_POST['payment_method'] ?? 'Cash'));
+        if (stripos($payMethod, 'Due') !== false) {
+            $payMethod = 'Cash';
+        }
+        $exp = db_fetch_one("SELECT * FROM expenses WHERE id = ? AND is_deleted = 0", [$expId], 'i');
+        if ($exp) {
+            db_exec(
+                "UPDATE expenses SET payment_method = ?, status = 'Approved', approved_by = ?, approved_at = NOW(), description = CONCAT(description, ?) WHERE id = ?",
+                [$payMethod, $uid, " [Settled via {$payMethod} on " . date('Y-m-d') . "]", $expId],
+                'sisi'
+            );
+            audit_log('DUE_PURCHASE_SETTLED', 'finance', $expId, $exp['expense_code'], null, ['method' => $payMethod]);
+            set_flash('success', "Purchase payable {$exp['expense_code']} marked Paid via {$payMethod}.");
+        }
+        redirect('pages/simple_reports.php?tab=due');
+    }
+}
+
 $fromDate = trim((string)($_GET['from'] ?? date('Y-m-01')));
 $toDate = trim((string)($_GET['to'] ?? date('Y-m-d')));
-$tab = trim((string)($_GET['tab'] ?? 'sales')); // sales | stock | purchases
+$tab = trim((string)($_GET['tab'] ?? 'sales')); // sales | due | stock | purchases
 
 // Sales / Issues Summary
 $salesRows = db_fetch_all(
     "SELECT bi.id AS issue_id, bi.issue_code, bi.voucher_number, bi.issue_datetime, bi.received_by,
-            p.full_name AS patient_name, p.contact_phone,
+            p.full_name AS patient_name, p.contact_phone, h.hospital_name,
             GROUP_CONCAT(CONCAT(bii.unit_barcode, ' (', bii.blood_group, ')') SEPARATOR ', ') AS bags_list,
             COUNT(bii.id) AS bag_qty,
             COALESCE(inv.total_amount, 0) AS total_amount,
             COALESCE(inv.paid_amount, 0) AS paid_amount,
-            COALESCE(inv.balance_amount, 0) AS balance_amount
+            COALESCE(inv.balance_amount, 0) AS balance_amount,
+            COALESCE(inv.status, 'Paid') AS inv_status
      FROM blood_issues bi
      INNER JOIN patients p ON p.id = bi.patient_id
+     INNER JOIN hospitals h ON h.id = bi.hospital_id
      INNER JOIN blood_issue_items bii ON bii.issue_id = bi.id
      LEFT JOIN invoices inv ON inv.issue_id = bi.id AND inv.is_deleted = 0
      WHERE bi.status != 'Voided' AND DATE(bi.issue_datetime) BETWEEN ? AND ?
@@ -32,6 +102,38 @@ foreach ($salesRows as $sr) {
     $salesTotals['paid'] += (float)$sr['paid_amount'];
     $salesTotals['balance'] += (float)$sr['balance_amount'];
 }
+
+// Separate Due Payments Record (All unpaid/partial blood issue invoices + due stock purchases)
+$dueInvoices = db_fetch_all(
+    "SELECT inv.id AS invoice_id, inv.invoice_number, inv.invoice_date, inv.total_amount, inv.paid_amount, inv.balance_amount, inv.status, inv.notes,
+            bi.id AS issue_id, bi.issue_code, bi.voucher_number, bi.issue_datetime, bi.received_by,
+            p.full_name AS patient_name, p.contact_phone, h.hospital_name,
+            GROUP_CONCAT(CONCAT(bii.unit_barcode, ' (', bii.blood_group, ')') SEPARATOR ', ') AS bags_list
+     FROM invoices inv
+     INNER JOIN hospitals h ON h.id = inv.hospital_id
+     LEFT JOIN patients p ON p.id = inv.patient_id
+     LEFT JOIN blood_issues bi ON bi.id = inv.issue_id
+     LEFT JOIN blood_issue_items bii ON bii.issue_id = bi.id
+     WHERE inv.is_deleted = 0 AND inv.status IN ('Unpaid', 'Partially Paid') AND inv.balance_amount > 0
+     GROUP BY inv.id
+     ORDER BY inv.invoice_date DESC, inv.id DESC"
+);
+$totalDueReceivable = 0.0;
+foreach ($dueInvoices as $di) {
+    $totalDueReceivable += (float)$di['balance_amount'];
+}
+
+$duePurchases = db_fetch_all(
+    "SELECT * FROM expenses
+     WHERE is_deleted = 0 AND payment_method LIKE '%Due%' AND status != 'Voided'
+     ORDER BY expense_date DESC, id DESC"
+);
+$totalDuePayable = 0.0;
+foreach ($duePurchases as $dp) {
+    $totalDuePayable += (float)$dp['amount'];
+}
+
+$cashMethods = array_values(array_filter(get_lookups('payment_method'), fn($pm) => stripos($pm['item_label'], 'Due') === false));
 
 // Stock & Expiry Report (All Active & Expired Bags)
 $stockRows = db_fetch_all(
@@ -64,19 +166,22 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
     } elseif ($tab === 'purchases') {
         $csv = array_map(fn($r) => [$r['collection_datetime'], $r['barcode'], $r['confirmed_blood_group'] ?: $r['initial_blood_group'], $r['comp_code'], $r['donor_type'], $r['source_name'], $r['expiry_date'], $r['inventory_status']], $stockInRows);
         stream_csv('stock_in_report.csv', ['Date', 'Bag #', 'Blood Group', 'Component', 'Type', 'Donor/Supplier', 'Expiry', 'Status'], $csv);
+    } elseif ($tab === 'due') {
+        $csv = array_map(fn($r) => [$r['invoice_date'], $r['invoice_number'], $r['voucher_number'] ?? '', $r['patient_name'] ?? '', $r['contact_phone'] ?? '', $r['hospital_name'], $r['bags_list'] ?? '', $r['total_amount'], $r['paid_amount'], $r['balance_amount']], $dueInvoices);
+        stream_csv('due_payments_report.csv', ['Date', 'Invoice #', 'Voucher #', 'Patient/Buyer', 'Phone', 'Hospital', 'Bags', 'Total', 'Paid', 'Due Balance'], $csv);
     } else {
-        $csv = array_map(fn($r) => [$r['issue_datetime'], $r['voucher_number'], $r['patient_name'], $r['bags_list'], $r['bag_qty'], $r['total_amount'], $r['paid_amount'], $r['balance_amount']], $salesRows);
-        stream_csv('sales_issues_report.csv', ['Date', 'Voucher #', 'Patient/Buyer', 'Bags', 'Qty', 'Total', 'Paid', 'Balance'], $csv);
+        $csv = array_map(fn($r) => [$r['issue_datetime'], $r['voucher_number'], $r['patient_name'], $r['hospital_name'], $r['bags_list'], $r['bag_qty'], $r['total_amount'], $r['paid_amount'], $r['balance_amount']], $salesRows);
+        stream_csv('sales_issues_report.csv', ['Date', 'Voucher #', 'Patient/Buyer', 'Hospital', 'Bags', 'Qty', 'Total', 'Paid', 'Due Balance'], $csv);
     }
 }
 
-$page_title = 'Stock, Expiry & Sales Reports';
-$page_subtitle = 'اسٹاک، ایکسپائری اور سیل رپورٹس — View stock bags, expiry alerts, donations/purchases, and sales';
+$page_title = 'Stock, Expiry, Sales & Due Reports';
+$page_subtitle = 'اسٹاک، ایکسپائری، سیل اور واجب الادا رپورٹس — View stock bags, expiry alerts, sales, and separate Due payments';
 $breadcrumbs = [['label' => 'Sales & Reports']];
 include __DIR__ . '/../includes/layout_start.php';
 ?>
 
-<div class="bbms-card p-3 mb-3">
+<div class="bbms-card p-3 mb-3 bbms-no-print">
     <form method="get" class="row g-2 align-items-end">
         <input type="hidden" name="tab" value="<?= e($tab) ?>">
         <div class="col-md-3">
@@ -95,10 +200,15 @@ include __DIR__ . '/../includes/layout_start.php';
     </form>
 </div>
 
-<ul class="nav nav-tabs mb-3">
+<ul class="nav nav-tabs mb-3 bbms-no-print">
     <li class="nav-item">
         <a class="nav-link <?= $tab === 'sales' ? 'active fw-bold' : '' ?>" href="<?= e(url('pages/simple_reports.php?tab=sales&from=' . urlencode($fromDate) . '&to=' . urlencode($toDate))) ?>">
             <i class="bi bi-cash-stack me-1"></i>Sales / Blood Issued (<?= count($salesRows) ?>)
+        </a>
+    </li>
+    <li class="nav-item">
+        <a class="nav-link <?= $tab === 'due' ? 'active fw-bold text-danger' : 'text-danger' ?>" href="<?= e(url('pages/simple_reports.php?tab=due&from=' . urlencode($fromDate) . '&to=' . urlencode($toDate))) ?>">
+            <i class="bi bi-exclamation-circle me-1"></i>Due Payments Record (<?= count($dueInvoices) + count($duePurchases) ?>)
         </a>
     </li>
     <li class="nav-item">
@@ -115,32 +225,117 @@ include __DIR__ . '/../includes/layout_start.php';
 
 <?php if ($tab === 'sales'): ?>
 <div class="row g-2 mb-3">
-    <div class="col-4"><div class="bbms-stat-card py-2 px-3"><div class="small text-muted">Bags Sold / Issued</div><div class="fs-4 fw-bold text-primary"><?= $salesTotals['bags'] ?></div></div></div>
-    <div class="col-4"><div class="bbms-stat-card py-2 px-3"><div class="small text-muted">Total Sales Amount</div><div class="fs-4 fw-bold text-dark"><?= format_money($salesTotals['total']) ?></div></div></div>
-    <div class="col-4"><div class="bbms-stat-card py-2 px-3"><div class="small text-muted">Collected / Paid</div><div class="fs-4 fw-bold text-success"><?= format_money($salesTotals['paid']) ?></div></div></div>
+    <div class="col-6 col-md-3"><div class="bbms-stat-card py-2 px-3"><div class="small text-muted">Bags Sold / Issued</div><div class="fs-4 fw-bold text-primary"><?= $salesTotals['bags'] ?></div></div></div>
+    <div class="col-6 col-md-3"><div class="bbms-stat-card py-2 px-3"><div class="small text-muted">Total Sales Amount</div><div class="fs-4 fw-bold text-dark"><?= format_money($salesTotals['total']) ?></div></div></div>
+    <div class="col-6 col-md-3"><div class="bbms-stat-card py-2 px-3"><div class="small text-muted">Collected / Paid</div><div class="fs-4 fw-bold text-success"><?= format_money($salesTotals['paid']) ?></div></div></div>
+    <div class="col-6 col-md-3"><div class="bbms-stat-card py-2 px-3"><div class="small text-muted">Due / Unpaid</div><div class="fs-4 fw-bold text-danger"><?= format_money($salesTotals['balance']) ?></div></div></div>
 </div>
 <div class="bbms-card">
     <div class="table-responsive">
         <table class="table table-sm table-hover align-middle mb-0 small">
-            <thead class="table-light"><tr><th>Date</th><th>Voucher #</th><th>Patient / Buyer</th><th>Bags Issued</th><th>Qty</th><th class="text-end">Total</th><th class="text-end">Paid</th><th>Report</th></tr></thead>
+            <thead class="table-light"><tr><th>Date</th><th>Voucher #</th><th>Patient / Hospital</th><th>Bags Issued</th><th>Qty</th><th class="text-end">Total</th><th class="text-end">Paid</th><th class="text-end">Due</th><th>Report</th></tr></thead>
             <tbody>
                 <?php foreach ($salesRows as $sr): ?>
                 <tr>
                     <td><?= e(format_datetime($sr['issue_datetime'])) ?></td>
                     <td><code><?= e($sr['voucher_number']) ?></code></td>
-                    <td><?= e($sr['patient_name']) ?><div class="text-muted" style="font-size:0.72rem;"><?= e($sr['contact_phone'] ?: '') ?></div></td>
+                    <td><?= e($sr['patient_name']) ?><div class="text-muted" style="font-size:0.72rem;"><?= e($sr['hospital_name']) ?> <?= $sr['contact_phone'] ? ' &bull; ' . e($sr['contact_phone']) : '' ?></div></td>
                     <td><?= e($sr['bags_list']) ?></td>
                     <td><?= (int)$sr['bag_qty'] ?></td>
                     <td class="text-end fw-semibold"><?= format_money($sr['total_amount']) ?></td>
                     <td class="text-end text-success"><?= format_money($sr['paid_amount']) ?></td>
+                    <td class="text-end fw-bold <?= (float)$sr['balance_amount'] > 0 ? 'text-danger' : 'text-muted' ?>"><?= (float)$sr['balance_amount'] > 0 ? format_money($sr['balance_amount']) : '—' ?></td>
                     <td><a href="<?= e(url('pages/issue_report.php?id=' . (int)$sr['issue_id'])) ?>" class="btn btn-sm btn-outline-danger py-0 px-2"><i class="bi bi-printer"></i></a></td>
                 </tr>
                 <?php endforeach; ?>
-                <?php if (empty($salesRows)): ?><tr><td colspan="8" class="text-center text-muted py-4">No sales/issues in selected date range.</td></tr><?php endif; ?>
+                <?php if (empty($salesRows)): ?><tr><td colspan="9" class="text-center text-muted py-4">No sales/issues in selected date range.</td></tr><?php endif; ?>
             </tbody>
         </table>
     </div>
 </div>
+
+<?php elseif ($tab === 'due'): ?>
+<div class="row g-2 mb-3">
+    <div class="col-md-4"><div class="bbms-stat-card py-2 px-3 border-danger-subtle"><div class="small text-muted">Due Issue / Sale Invoices</div><div class="fs-4 fw-bold text-danger"><?= count($dueInvoices) ?> <span class="fs-6 text-muted">(<?= format_money($totalDueReceivable) ?>)</span></div></div></div>
+    <div class="col-md-4"><div class="bbms-stat-card py-2 px-3 border-warning-subtle"><div class="small text-muted">Due Stock Purchases</div><div class="fs-4 fw-bold text-warning"><?= count($duePurchases) ?> <span class="fs-6 text-muted">(<?= format_money($totalDuePayable) ?>)</span></div></div></div>
+    <div class="col-md-4"><div class="bbms-stat-card py-2 px-3"><div class="small text-muted">Net Receivable Due</div><div class="fs-4 fw-bold text-dark"><?= format_money($totalDueReceivable) ?></div></div></div>
+</div>
+
+<div class="bbms-card mb-3">
+    <div class="bbms-card-header text-danger"><span><i class="bi bi-receipt me-2"></i>Due Blood Issue / Sale Records (Receivable)</span></div>
+    <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-0 small">
+            <thead class="table-light"><tr><th>Date</th><th>Invoice / Voucher</th><th>Patient / Buyer &amp; Hospital</th><th>Bags</th><th class="text-end">Total</th><th class="text-end">Paid</th><th class="text-end">Due Balance</th><th class="bbms-no-print">Collect Payment</th></tr></thead>
+            <tbody>
+                <?php foreach ($dueInvoices as $di): ?>
+                <tr>
+                    <td><?= e(format_date($di['invoice_date'])) ?></td>
+                    <td>
+                        <code><?= e($di['invoice_number']) ?></code>
+                        <?php if ($di['issue_id']): ?>
+                        <div><a href="<?= e(url('pages/issue_report.php?id=' . (int)$di['issue_id'])) ?>" class="small text-decoration-none"><?= e($di['voucher_number']) ?></a></div>
+                        <?php endif; ?>
+                    </td>
+                    <td>
+                        <strong><?= e($di['patient_name'] ?: '—') ?></strong> <?= $di['contact_phone'] ? '<span class="text-muted">(' . e($di['contact_phone']) . ')</span>' : '' ?>
+                        <div class="text-muted" style="font-size:0.75rem;"><?= e($di['hospital_name']) ?><?= $di['received_by'] ? ' &bull; Recv: ' . e($di['received_by']) : '' ?></div>
+                    </td>
+                    <td><?= e($di['bags_list'] ?: '—') ?></td>
+                    <td class="text-end"><?= format_money($di['total_amount']) ?></td>
+                    <td class="text-end text-success"><?= format_money($di['paid_amount']) ?></td>
+                    <td class="text-end fw-bold text-danger"><?= format_money($di['balance_amount']) ?></td>
+                    <td class="bbms-no-print">
+                        <form method="post" class="d-flex gap-1 align-items-center">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="action" value="collect_due_invoice">
+                            <input type="hidden" name="invoice_id" value="<?= (int)$di['invoice_id'] ?>">
+                            <input type="number" step="0.01" min="0.01" max="<?= e($di['balance_amount']) ?>" name="pay_amount" class="form-control form-control-sm" style="width:90px;" value="<?= e($di['balance_amount']) ?>" required>
+                            <select name="payment_method" class="form-select form-select-sm" style="width:105px;">
+                                <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
+                            </select>
+                            <button type="submit" class="btn btn-sm btn-success text-nowrap">Pay</button>
+                        </form>
+                    </td>
+                </tr>
+                <?php endforeach; ?>
+                <?php if (empty($dueInvoices)): ?><tr><td colspan="8" class="text-center text-muted py-4">No due patient/hospital invoices pending.</td></tr><?php endif; ?>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<?php if (!empty($duePurchases)): ?>
+<div class="bbms-card">
+    <div class="bbms-card-header text-warning"><span><i class="bi bi-box-seam me-2"></i>Due Stock Purchases (Payable to Suppliers)</span></div>
+    <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-0 small">
+            <thead class="table-light"><tr><th>Code</th><th>Date</th><th>Supplier</th><th>Description</th><th class="text-end">Amount Due</th><th class="bbms-no-print">Settle</th></tr></thead>
+            <tbody>
+                <?php foreach ($duePurchases as $dp): ?>
+                <tr>
+                    <td><code><?= e($dp['expense_code']) ?></code></td>
+                    <td><?= e(format_date($dp['expense_date'])) ?></td>
+                    <td class="fw-semibold"><?= e($dp['vendor_name'] ?: '—') ?></td>
+                    <td><?= e($dp['description']) ?></td>
+                    <td class="text-end fw-bold text-danger"><?= format_money($dp['amount']) ?></td>
+                    <td class="bbms-no-print">
+                        <form method="post" class="d-flex gap-1">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="action" value="settle_due_expense">
+                            <input type="hidden" name="expense_id" value="<?= (int)$dp['id'] ?>">
+                            <select name="payment_method" class="form-select form-select-sm" style="width:110px;">
+                                <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
+                            </select>
+                            <button type="submit" class="btn btn-sm btn-dark text-nowrap">Mark Paid</button>
+                        </form>
+                    </td>
+                </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+    </div>
+</div>
+<?php endif; ?>
 
 <?php elseif ($tab === 'stock'): ?>
 <div class="bbms-card">

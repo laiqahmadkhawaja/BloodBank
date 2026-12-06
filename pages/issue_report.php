@@ -7,7 +7,7 @@ bbms_simple_defaults_ensure();
 $issueId = (int)($_GET['id'] ?? 0);
 $issue = db_fetch_one(
     "SELECT bi.*, p.patient_code, p.full_name AS patient_name, p.gender, p.age_years, p.blood_group AS patient_bg, p.contact_phone, p.diagnosis,
-            h.hospital_name, u.full_name AS issued_by_name, br.request_code, br.doctor_name
+            h.hospital_name, u.full_name AS issued_by_name, br.request_code, br.doctor_name, br.special_requirements
      FROM blood_issues bi
      INNER JOIN patients p ON p.id = bi.patient_id
      INNER JOIN hospitals h ON h.id = bi.hospital_id
@@ -120,6 +120,7 @@ if (empty($screeningRows)) {
 }
 
 $invoice = db_fetch_one("SELECT * FROM invoices WHERE issue_id = ? AND is_deleted = 0 ORDER BY id DESC LIMIT 1", [$issueId], 'i');
+$isWithoutCrossmatch = (strcasecmp((string)($issue['special_requirements'] ?? ''), 'Without Cross Match') === 0);
 $consentInstructions = (string)setting('transfusion_consent_instructions', '');
 $instructionLines = array_values(array_filter(array_map('trim', explode("\n", str_replace("\r", "", $consentInstructions)))));
 
@@ -377,8 +378,13 @@ include __DIR__ . '/../includes/layout_start.php';
 }
 </style>
 
-<div class="d-flex justify-content-between align-items-center mb-3 no-print mx-auto" style="max-width:790px;">
-    <a href="<?= e(url('pages/quick_issue.php')) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Back to Issue / Sale</a>
+<div class="d-flex justify-content-between align-items-center mb-3 no-print mx-auto flex-wrap gap-2" style="max-width:790px;">
+    <div class="d-flex align-items-center gap-2">
+        <a href="<?= e(url('pages/quick_issue.php')) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Back to Issue / Sale</a>
+        <?php if ($invoice && (float)$invoice['balance_amount'] > 0): ?>
+            <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" class="badge bg-danger text-decoration-none py-2 px-2">Payment Due: <?= format_money($invoice['balance_amount']) ?></a>
+        <?php endif; ?>
+    </div>
     <div class="d-flex gap-2">
         <a href="<?= e(url('pages/rates_settings.php')) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-sliders me-1"></i>Edit Header / Consent Text</a>
         <button type="button" onclick="window.print()" class="btn btn-blood"><i class="bi bi-printer me-1"></i>Print Report &amp; Consent Form</button>
@@ -460,7 +466,11 @@ include __DIR__ . '/../includes/layout_start.php';
             This Blood Has Been Already Screened For <?= e(implode(', ', array_column($screeningRows, 'name'))) ?>.
         </div>
         <div class="cm-compat">
-            <?= e($compatNote) ?>
+            <?php if ($isWithoutCrossmatch): ?>
+                ISSUED WITHOUT CROSS MATCH (GROUPED &amp; SCREENED STOCK).
+            <?php else: ?>
+                <?= e($compatNote) ?>
+            <?php endif; ?>
             <?php if (count($items) > 1): ?>
                 (<?= count($items) ?> UNITS ISSUED)
             <?php endif; ?>

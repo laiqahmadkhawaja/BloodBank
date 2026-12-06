@@ -32,6 +32,11 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?= $navItem('quick_issue.php', 'bi-truck', 'Issue / Sell Blood (Out)', 'issues.view') ?>
             <?= $navItem('inventory.php', 'bi-droplet-half', 'Blood Stock & Expiry', 'inventory.view') ?>
             <?= $navItem('simple_reports.php', 'bi-bar-chart-line', 'Sales & Reports', 'reports.view') ?>
+            <?php if (has_perm('reports.view')): ?>
+            <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" class="bbms-nav-link<?= ($currentPage === 'simple_reports.php' && ($_GET['tab'] ?? '') === 'due') ? ' active' : '' ?>">
+                <i class="bi bi-exclamation-circle text-warning"></i><span>Due Payments (Udhar)</span>
+            </a>
+            <?php endif; ?>
             <?= $navItem('donors.php', 'bi-people', 'Donors List', 'donors.view') ?>
             <?= $navItem('patients.php', 'bi-person-vcard', 'Patients List', 'patients.view') ?>
             <?= $navItem('rates_settings.php', 'bi-sliders', 'Rates & Screening Setup', 'settings.view') ?>

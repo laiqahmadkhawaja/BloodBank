@@ -472,6 +472,7 @@ $lookups = [
     ['payment_method', 'BANK',   'Bank Transfer', null, 2],
     ['payment_method', 'ONLINE', 'Online Transfer / IBFT', null, 3],
     ['payment_method', 'CHEQUE', 'Cheque / Pay Order', null, 4],
+    ['payment_method', 'DUE',    'Due', null, 5],
 
     // Incident Categories
     ['incident_category', 'COLLECTION', 'Blood collection incident', null, 1],

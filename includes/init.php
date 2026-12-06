@@ -178,8 +178,89 @@ function get_lookups(string $group, bool $onlyActive = true): array
     return $rows;
 }
 
+function bbms_doc_seq_target(string $docType): ?array
+{
+    static $map = [
+        'donor'       => ['donors', ['donor_code']],
+        'donation'    => ['donations', ['donation_code']],
+        'blood_bag'   => ['blood_units', ['unit_code', 'barcode']],
+        'patient'     => ['patients', ['patient_code']],
+        'hospital'    => ['hospitals', ['hospital_code']],
+        'request'     => ['blood_requests', ['request_code']],
+        'crossmatch'  => ['crossmatch_records', ['crossmatch_code']],
+        'reservation' => ['blood_reservations', ['reservation_code']],
+        'issue'       => ['blood_issues', ['issue_code']],
+        'voucher'     => ['blood_issues', ['voucher_number']],
+        'return'      => ['blood_returns', ['return_code']],
+        'discard'     => ['blood_discards', ['discard_code']],
+        'reaction'    => ['donor_reactions', ['reaction_code']],
+        'processing'  => ['component_processing', ['process_code']],
+        'movement'    => ['inventory_movements', ['movement_code']],
+        'temp_alert'  => ['temperature_alerts', ['alert_code']],
+        'incident'    => ['incidents', ['incident_code']],
+        'capa'        => ['quality_actions', ['action_code']],
+        'audit'       => ['internal_audits', ['audit_code']],
+        'equipment'   => ['equipment', ['equipment_code']],
+        'invoice'     => ['invoices', ['invoice_number']],
+        'receipt'     => ['payments', ['receipt_number']],
+        'expense'     => ['expenses', ['expense_code']],
+        'certificate' => ['donor_certificates', ['certificate_number']],
+    ];
+    return $map[$docType] ?? null;
+}
+
+function bbms_compute_next_seq(array $seq, string $docType): array
+{
+    $yearNow = date($seq['year_format']);
+    $nextSeq = ($seq['current_year'] === $yearNow) ? ((int)$seq['last_seq'] + 1) : 1;
+    $target = bbms_doc_seq_target($docType);
+
+    if ($target) {
+        [$tbl, $cols] = $target;
+        $likePat = $seq['prefix'] . '-' . $yearNow . '-%';
+        $safeStem = preg_replace('/[^A-Za-z0-9_-]/', '', $seq['prefix'] . '-' . $yearNow . '-');
+        foreach ($cols as $col) {
+            $maxVal = (int)db_fetch_val(
+                "SELECT COALESCE(MAX(CAST(SUBSTRING_INDEX(`{$col}`, '-', -1) AS UNSIGNED)), 0)
+                 FROM `{$tbl}`
+                 WHERE `{$col}` LIKE ? AND `{$col}` REGEXP ?",
+                [$likePat, '^' . $safeStem . '[0-9]+$']
+            );
+            if ($maxVal >= $nextSeq) {
+                $nextSeq = $maxVal + 1;
+            }
+        }
+        // Extra collision-proof loop in case of non-numeric suffixes or race/custom entries
+        $guard = 0;
+        while ($guard < 50) {
+            $candidate = $seq['prefix'] . '-' . $yearNow . '-' . str_pad((string)$nextSeq, (int)$seq['pad_length'], '0', STR_PAD_LEFT);
+            $checks = implode(' OR ', array_map(fn($c) => "`{$c}` = ?", $cols));
+            $params = array_fill(0, count($cols), $candidate);
+            $exists = db_fetch_val("SELECT 1 FROM `{$tbl}` WHERE {$checks} LIMIT 1", $params);
+            if (!$exists) {
+                break;
+            }
+            $nextSeq++;
+            $guard++;
+        }
+    }
+
+    $code = $seq['prefix'] . '-' . $yearNow . '-' . str_pad((string)$nextSeq, (int)$seq['pad_length'], '0', STR_PAD_LEFT);
+    return [$yearNow, $nextSeq, $code];
+}
+
+function preview_next_document_number(string $docType): string
+{
+    $seq = db_fetch_one("SELECT * FROM document_sequences WHERE doc_type = ?", [$docType]);
+    if (!$seq) {
+        return strtoupper($docType) . '-' . date('y') . '-000001';
+    }
+    [, , $code] = bbms_compute_next_seq($seq, $docType);
+    return $code;
+}
+
 /**
- * Atomic Document Sequence Number Generator (Transaction-Safe)
+ * Atomic Document Sequence Number Generator (Transaction-Safe & Collision-Proof)
  * Must be called inside a DB transaction or standalone (auto-wraps if not in tx).
  */
 function next_document_number(string $docType): string
@@ -197,8 +278,7 @@ function next_document_number(string $docType): string
         if (!$seq) {
             throw new RuntimeException("Unknown document sequence type: {$docType}");
         }
-        $yearNow = date($seq['year_format']);
-        $nextSeq = ($seq['current_year'] === $yearNow) ? ((int)$seq['last_seq'] + 1) : 1;
+        [$yearNow, $nextSeq, $code] = bbms_compute_next_seq($seq, $docType);
 
         db_exec(
             "UPDATE document_sequences SET current_year = ?, last_seq = ? WHERE id = ?",
@@ -209,7 +289,7 @@ function next_document_number(string $docType): string
         if ($inTx) {
             $conn->commit();
         }
-        return $seq['prefix'] . '-' . $yearNow . '-' . str_pad((string)$nextSeq, (int)$seq['pad_length'], '0', STR_PAD_LEFT);
+        return $code;
     } catch (Throwable $e) {
         if ($inTx) {
             $conn->rollback();

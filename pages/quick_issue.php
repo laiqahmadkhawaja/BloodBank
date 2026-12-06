@@ -22,7 +22,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $discount = max(0, (float)($_POST['discount_amount'] ?? 0));
     $paidAmount = max(0, (float)($_POST['paid_amount'] ?? 0));
     $paymentMethod = trim((string)($_POST['payment_method'] ?? 'Cash'));
-    $hospitalId = (int)($_POST['hospital_id'] ?? 0);
+    $hospitalSel = trim((string)($_POST['hospital_id'] ?? '0'));
+    $customHospitalName = trim((string)($_POST['custom_hospital_name'] ?? ''));
+    $crossmatchMode = (($_POST['crossmatch_mode'] ?? 'compatible') === 'without') ? 'without' : 'compatible';
     $doctorName = trim((string)($_POST['doctor_name'] ?? 'Attending Physician'));
     $notes = trim((string)($_POST['notes'] ?? ''));
 
@@ -34,7 +36,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     db_begin();
     try {
         $uid = (int)current_user()['id'];
-        if ($hospitalId <= 0) {
+        if ($customHospitalName !== '') {
+            $hospitalId = bbms_get_or_create_custom_hospital($customHospitalName);
+        } elseif ((int)$hospitalSel > 0) {
+            $hospitalId = (int)$hospitalSel;
+        } else {
             $hospitalId = bbms_get_or_create_walkin_hospital();
         }
 
@@ -102,13 +108,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             audit_log('PATIENT_CREATED', 'patients', $patientId, $patCode);
         }
 
-        // Auto-create & fulfill request for clean traceability
+        // Auto-create & fulfill request for clean traceability (records Cross Match option)
         $reqCode = next_document_number('request');
         $qty = count($selectedUnits);
+        $xmLabel = $crossmatchMode === 'without' ? 'Without Cross Match' : 'Cross Match Compatible';
         $reqId = db_insert(
-            "INSERT INTO blood_requests (request_code, request_datetime, hospital_id, patient_id, blood_group, component_id, units_requested, units_fulfilled, required_datetime, priority, doctor_name, clinical_indication, requested_by_name, approval_status, status, approved_by, approved_at, remarks, created_by)
-             VALUES (?, NOW(), ?, ?, ?, ?, ?, ?, NOW(), 'Routine', ?, ?, ?, 'Approved', 'Fulfilled', ?, NOW(), ?, ?)",
-            [$reqCode, $hospitalId, $patientId, $patientBg, $firstCompId, $qty, $qty, $doctorName, ($patientMode === 'bulk_sale' ? 'Direct Bulk Sale' : 'Direct Patient Issue'), $receiverName, $uid, $notes, $uid]
+            "INSERT INTO blood_requests (request_code, request_datetime, hospital_id, patient_id, blood_group, component_id, units_requested, units_fulfilled, required_datetime, priority, doctor_name, clinical_indication, special_requirements, requested_by_name, approval_status, status, approved_by, approved_at, remarks, created_by)
+             VALUES (?, NOW(), ?, ?, ?, ?, ?, ?, NOW(), 'Routine', ?, ?, ?, ?, 'Approved', 'Fulfilled', ?, NOW(), ?, ?)",
+            [$reqCode, $hospitalId, $patientId, $patientBg, $firstCompId, $qty, $qty, $doctorName, ($patientMode === 'bulk_sale' ? 'Direct Bulk Sale' : 'Direct Patient Issue'), $xmLabel, $receiverName, $uid, $notes, $uid]
         );
 
         // Issue & subtract from Available Stock
@@ -120,12 +127,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             [$issueCode, $voucherNo, $reqId, $patientId, $hospitalId, $uid, $receiverName, $notes]
         );
 
+        $xmHours = max(1, (int)setting('crossmatch_validity_hours', 72));
         foreach ($selectedUnits as $u) {
             $uBg = $u['confirmed_blood_group'] ?: $u['initial_blood_group'];
+            $xmId = null;
+            if ($crossmatchMode === 'compatible') {
+                $xmCode = next_document_number('crossmatch');
+                $validUntil = date('Y-m-d H:i:s', time() + ($xmHours * 3600));
+                $xmId = db_insert(
+                    "INSERT INTO crossmatch_records (crossmatch_code, request_id, patient_id, blood_unit_id, donor_blood_group, patient_blood_group, test_method, test_datetime, valid_until, technician_id, result, reviewer_id, approved_by, approved_at, is_valid, remarks)
+                     VALUES (?, ?, ?, ?, ?, ?, 'Cross Match Compatible', NOW(), ?, ?, 'Compatible', ?, ?, NOW(), 1, 'Recorded during Quick Issue')",
+                    [$xmCode, $reqId, $patientId, (int)$u['id'], $uBg, $patientBg, $validUntil, $uid, $uid, $uid]
+                );
+            }
+
             db_insert(
-                "INSERT INTO blood_issue_items (issue_id, blood_unit_id, component_id, blood_group, unit_barcode, quantity, expiry_date)
-                 VALUES (?, ?, ?, ?, ?, 1, ?)",
-                [$issueId, (int)$u['id'], (int)$u['component_id'], $uBg, $u['barcode'], $u['expiry_date']]
+                "INSERT INTO blood_issue_items (issue_id, blood_unit_id, crossmatch_id, component_id, blood_group, unit_barcode, quantity, expiry_date)
+                 VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+                [$issueId, (int)$u['id'], $xmId, (int)$u['component_id'], $uBg, $u['barcode'], $u['expiry_date']]
             );
             db_exec(
                 "UPDATE blood_units SET inventory_status = 'Issued', is_reserved = 0, reserved_for_request_id = NULL WHERE id = ?",
@@ -142,21 +161,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'reference_type' => 'blood_issue',
                 'reference_id' => $issueId,
                 'reference_code' => $issueCode,
-                'reason' => ($patientMode === 'bulk_sale' ? 'Direct sale' : 'Issued') . " to {$patientName}",
+                'reason' => ($patientMode === 'bulk_sale' ? 'Direct sale' : 'Issued') . " to {$patientName} ({$xmLabel})",
             ]);
         }
 
-        // Create Invoice & Payment Receipt
+        // Create Invoice & Payment Receipt (handle Due option cleanly)
         $netTotal = max(0, $subtotal - $discount);
-        $actualPaid = min($netTotal, $paidAmount);
+        $isDueMode = (stripos($paymentMethod, 'Due') !== false);
+        $actualPaid = $isDueMode ? 0.0 : min($netTotal, $paidAmount);
         $balance = max(0, $netTotal - $actualPaid);
         $invStatus = $balance <= 0.009 ? 'Paid' : ($actualPaid > 0 ? 'Partially Paid' : 'Unpaid');
+        $invNotes = trim(($isDueMode ? '[Payment: Due] ' : "[Payment: {$paymentMethod}] ") . $notes);
 
         $invNo = next_document_number('invoice');
         $invId = db_insert(
             "INSERT INTO invoices (invoice_number, invoice_date, hospital_id, patient_id, request_id, issue_id, subtotal, discount_amount, tax_amount, total_amount, paid_amount, balance_amount, status, notes, created_by)
              VALUES (?, CURDATE(), ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)",
-            [$invNo, $hospitalId, $patientId, $reqId, $issueId, $subtotal, $discount, $netTotal, $actualPaid, $balance, $invStatus, $notes, $uid]
+            [$invNo, $hospitalId, $patientId, $reqId, $issueId, $subtotal, $discount, $netTotal, $actualPaid, $balance, $invStatus, $invNotes, $uid]
         );
         foreach ($selectedUnits as $u) {
             $method = bbms_unit_screening_method((int)$u['id']);
@@ -176,9 +197,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             );
         }
 
-        audit_log('QUICK_ISSUE_COMPLETED', 'blood_issues', $issueId, $issueCode, null, ['units' => $qty, 'total' => $netTotal, 'paid' => $actualPaid]);
+        audit_log('QUICK_ISSUE_COMPLETED', 'blood_issues', $issueId, $issueCode, null, ['units' => $qty, 'total' => $netTotal, 'paid' => $actualPaid, 'due' => $balance, 'crossmatch' => $xmLabel]);
         db_commit();
-        set_flash('success', "Issued {$qty} blood bag(s) ({$issueCode})! Stock updated (-{$qty}). Report & Consent Form ready to print.");
+        $dueText = $balance > 0 ? ' | Due Balance: ' . format_money($balance) : '';
+        set_flash('success', "Issued {$qty} blood bag(s) ({$issueCode}, {$xmLabel})! Stock updated (-{$qty}){$dueText}.");
         redirect('pages/issue_report.php?id=' . $issueId);
     } catch (Throwable $e) {
         db_rollback();
@@ -208,7 +230,8 @@ $hospitals = db_fetch_all("SELECT id, hospital_name FROM hospitals WHERE is_dele
 $recentIssues = db_fetch_all(
     "SELECT bi.id, bi.issue_code, bi.voucher_number, bi.issue_datetime, bi.received_by, p.full_name AS patient_name,
             (SELECT COUNT(*) FROM blood_issue_items bii WHERE bii.issue_id = bi.id) AS qty,
-            (SELECT total_amount FROM invoices inv WHERE inv.issue_id = bi.id LIMIT 1) AS total_amount
+            (SELECT total_amount FROM invoices inv WHERE inv.issue_id = bi.id AND inv.is_deleted = 0 LIMIT 1) AS total_amount,
+            (SELECT balance_amount FROM invoices inv WHERE inv.issue_id = bi.id AND inv.is_deleted = 0 LIMIT 1) AS balance_amount
      FROM blood_issues bi
      INNER JOIN patients p ON p.id = bi.patient_id
      WHERE bi.status != 'Voided'
@@ -226,7 +249,9 @@ include __DIR__ . '/../includes/layout_start.php';
     <input type="hidden" name="sub_token" value="<?= e(issue_submission_token('quick_issue')) ?>">
 
     <div class="row g-3">
-        <div class="col-lg-5">
+        <!-- LEFT COLUMN: 1. Patient / Buyer Details + 2. Select Available Blood Bags (underneath Option 1) -->
+        <div class="col-lg-7">
+            <!-- OPTION 1 -->
             <div class="bbms-card p-3 mb-3">
                 <label class="form-label fw-bold small">1. Patient / Buyer Details (مریض یا خریدار)</label>
                 <div class="btn-group w-100 mb-3" role="group">
@@ -284,10 +309,12 @@ include __DIR__ . '/../includes/layout_start.php';
                 <div class="row g-2">
                     <div class="col-md-6">
                         <label class="form-label small fw-semibold">Hospital / Counter</label>
-                        <select name="hospital_id" class="form-select form-select-sm">
+                        <select name="hospital_id" id="qiHospitalSelect" class="form-select form-select-sm mb-1">
                             <option value="0">Walk-In / Direct Counter</option>
+                            <option value="__custom__">+ Type Custom Hospital Name (خود نام لکھیں)</option>
                             <?php foreach ($hospitals as $hp): ?><option value="<?= (int)$hp['id'] ?>"><?= e($hp['hospital_name']) ?></option><?php endforeach; ?>
                         </select>
+                        <input type="text" name="custom_hospital_name" id="qiCustomHospital" class="form-control form-control-sm" placeholder="Or type hospital name directly (ہسپتال کا نام)">
                     </div>
                     <div class="col-md-6">
                         <label class="form-label small fw-semibold">Doctor / Attendant</label>
@@ -304,37 +331,7 @@ include __DIR__ . '/../includes/layout_start.php';
                 </div>
             </div>
 
-            <div class="bbms-card p-3">
-                <div class="fw-bold small mb-2">3. Billing Summary (ریٹس کے مطابق بل)</div>
-                <div class="d-flex justify-content-between small mb-1"><span>Selected Bags:</span><strong id="sumCount">0</strong></div>
-                <div class="d-flex justify-content-between small mb-2"><span>Subtotal:</span><strong id="sumSubtotal">0.00</strong></div>
-                <div class="row g-2 mb-2">
-                    <div class="col-6">
-                        <label class="form-label small mb-0">Discount</label>
-                        <input type="number" step="0.01" min="0" name="discount_amount" id="inDiscount" class="form-control form-control-sm" value="0">
-                    </div>
-                    <div class="col-6">
-                        <label class="form-label small mb-0">Payment Method</label>
-                        <select name="payment_method" class="form-select form-select-sm">
-                            <?php foreach ($paymentMethods as $pm): ?><option value="<?= e($pm['item_label']) ?>"><?= e($pm['item_label']) ?></option><?php endforeach; ?>
-                        </select>
-                    </div>
-                </div>
-                <div class="d-flex justify-content-between align-items-center border-top pt-2 mb-2">
-                    <span class="fw-bold">Net Total (<?= e(setting('currency_symbol', 'PKR')) ?>):</span>
-                    <span class="fs-5 fw-bold text-danger" id="sumNet">0.00</span>
-                </div>
-                <div class="mb-3">
-                    <label class="form-label small fw-semibold mb-1">Paid Amount</label>
-                    <input type="number" step="0.01" min="0" name="paid_amount" id="inPaid" class="form-control form-control-sm fw-bold" value="0">
-                </div>
-                <button type="submit" class="btn btn-blood btn-lg w-100">
-                    <i class="bi bi-printer me-2"></i>Issue Blood &amp; Print Report + Consent
-                </button>
-            </div>
-        </div>
-
-        <div class="col-lg-7">
+            <!-- OPTION 2 (Moved directly underneath Option 1) -->
             <div class="bbms-card p-3 mb-3">
                 <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
                     <label class="fw-bold small mb-0">2. Select Available Blood Bag(s) to Issue / Sell (<?= count($availableUnits) ?> Ready)</label>
@@ -346,7 +343,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         <input type="text" id="filterBagTxt" class="form-control form-control-sm" style="width:150px;" placeholder="Bag # / Comp...">
                     </div>
                 </div>
-                <div class="table-responsive" style="max-height: 430px; overflow-y: auto;">
+                <div class="table-responsive" style="max-height: 360px; overflow-y: auto;">
                     <table class="table table-sm table-hover align-middle mb-0 small" id="availBagsTable">
                         <thead class="table-light sticky-top">
                             <tr>
@@ -379,25 +376,86 @@ include __DIR__ . '/../includes/layout_start.php';
                         </tbody>
                     </table>
                 </div>
+
+                <!-- Cross Match Option inside/below Option 2 -->
+                <div class="border-top mt-3 pt-3">
+                    <label class="form-label fw-bold small mb-2">Cross Match Option (کراس میچ)</label>
+                    <div class="btn-group w-100" role="group">
+                        <input type="radio" class="btn-check" name="crossmatch_mode" id="xmCompat" value="compatible" checked>
+                        <label class="btn btn-sm btn-outline-success fw-semibold" for="xmCompat">
+                            <i class="bi bi-check2-circle me-1"></i>Cross Match Compatible
+                        </label>
+                        <input type="radio" class="btn-check" name="crossmatch_mode" id="xmWithout" value="without">
+                        <label class="btn btn-sm btn-outline-warning fw-semibold text-dark" for="xmWithout">
+                            <i class="bi bi-exclamation-circle me-1"></i>Without Cross Match
+                        </label>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- RIGHT COLUMN: 3. Billing Summary (Moved to Option 2's place) + Recent Issues -->
+        <div class="col-lg-5">
+            <!-- OPTION 3 -->
+            <div class="bbms-card p-3 mb-3">
+                <div class="fw-bold small mb-2">3. Billing Summary (ریٹس کے مطابق بل)</div>
+                <div class="d-flex justify-content-between small mb-1"><span>Selected Bags:</span><strong id="sumCount">0</strong></div>
+                <div class="d-flex justify-content-between small mb-2"><span>Subtotal:</span><strong id="sumSubtotal">0.00</strong></div>
+                <div class="row g-2 mb-2">
+                    <div class="col-6">
+                        <label class="form-label small mb-0">Discount</label>
+                        <input type="number" step="0.01" min="0" name="discount_amount" id="inDiscount" class="form-control form-control-sm" value="0">
+                    </div>
+                    <div class="col-6">
+                        <label class="form-label small mb-0">Payment Method</label>
+                        <select name="payment_method" id="inPayMethod" class="form-select form-select-sm">
+                            <?php foreach ($paymentMethods as $pm): ?><option value="<?= e($pm['item_label']) ?>"><?= e($pm['item_label']) ?></option><?php endforeach; ?>
+                        </select>
+                    </div>
+                </div>
+                <div class="d-flex justify-content-between align-items-center border-top pt-2 mb-2">
+                    <span class="fw-bold">Net Total (<?= e(setting('currency_symbol', 'PKR')) ?>):</span>
+                    <span class="fs-5 fw-bold text-dark" id="sumNet">0.00</span>
+                </div>
+                <div class="row g-2 mb-3">
+                    <div class="col-6">
+                        <label class="form-label small fw-semibold mb-1">Paid Amount</label>
+                        <input type="number" step="0.01" min="0" name="paid_amount" id="inPaid" class="form-control form-control-sm fw-bold" value="0">
+                    </div>
+                    <div class="col-6">
+                        <label class="form-label small fw-semibold mb-1 text-danger">Due / Balance</label>
+                        <input type="text" id="sumDue" class="form-control form-control-sm fw-bold text-danger bg-light" value="0.00" readonly>
+                    </div>
+                </div>
+                <button type="submit" class="btn btn-blood btn-lg w-100">
+                    <i class="bi bi-printer me-2"></i>Issue Blood &amp; Print Report + Consent
+                </button>
             </div>
 
             <div class="bbms-card p-3">
-                <div class="fw-bold small mb-2"><i class="bi bi-clock-history me-1"></i>Recent Issues / Sales (Click to Print Report &amp; Consent)</div>
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <span class="fw-bold small"><i class="bi bi-clock-history me-1"></i>Recent Issues / Sales</span>
+                    <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" class="btn btn-sm btn-outline-warning text-dark py-0 px-2" style="font-size:0.75rem;">View Due Records</a>
+                </div>
                 <div class="table-responsive">
                     <table class="table table-sm align-middle mb-0 small">
-                        <thead><tr><th>Issue #</th><th>Patient / Buyer</th><th>Bags</th><th>Amount</th><th>Date</th><th>Print</th></tr></thead>
+                        <thead><tr><th>Issue #</th><th>Patient / Buyer</th><th>Bags</th><th>Bill / Due</th><th>Print</th></tr></thead>
                         <tbody>
                             <?php foreach ($recentIssues as $ri): ?>
                             <tr>
-                                <td><code><?= e($ri['issue_code']) ?></code></td>
+                                <td><code><?= e($ri['issue_code']) ?></code><div class="text-muted" style="font-size:0.7rem;"><?= e(format_date($ri['issue_datetime'])) ?></div></td>
                                 <td><?= e($ri['patient_name']) ?></td>
                                 <td><span class="badge bg-primary-subtle text-primary"><?= (int)$ri['qty'] ?></span></td>
-                                <td><?= format_money($ri['total_amount'] ?? 0) ?></td>
-                                <td><?= e(format_datetime($ri['issue_datetime'])) ?></td>
-                                <td><a href="<?= e(url('pages/issue_report.php?id=' . (int)$ri['id'])) ?>" class="btn btn-sm btn-outline-danger py-0 px-2"><i class="bi bi-printer"></i> Report</a></td>
+                                <td>
+                                    <?= format_money($ri['total_amount'] ?? 0) ?>
+                                    <?php if ((float)($ri['balance_amount'] ?? 0) > 0): ?>
+                                    <div><span class="badge bg-danger-subtle text-danger">Due: <?= number_format((float)$ri['balance_amount'], 0) ?></span></div>
+                                    <?php endif; ?>
+                                </td>
+                                <td><a href="<?= e(url('pages/issue_report.php?id=' . (int)$ri['id'])) ?>" class="btn btn-sm btn-outline-danger py-0 px-2"><i class="bi bi-printer"></i></a></td>
                             </tr>
                             <?php endforeach; ?>
-                            <?php if (empty($recentIssues)): ?><tr><td colspan="6" class="text-center text-muted py-3">No blood issues recorded yet.</td></tr><?php endif; ?>
+                            <?php if (empty($recentIssues)): ?><tr><td colspan="5" class="text-center text-muted py-3">No blood issues recorded yet.</td></tr><?php endif; ?>
                         </tbody>
                     </table>
                 </div>
@@ -421,6 +479,24 @@ document.addEventListener("DOMContentLoaded", function(){
         lblName.textContent = pmBulk.checked ? "Buyer / Hospital / Person Name *" : "Patient Full Name *";
     }
     [pmNew, pmEx, pmBulk].forEach(el => el.addEventListener("change", syncPatMode));
+
+    // Hospital custom name UX helper
+    const hospSel = document.getElementById("qiHospitalSelect");
+    const hospCustom = document.getElementById("qiCustomHospital");
+    hospSel.addEventListener("change", function(){
+        if (this.value === "__custom__") {
+            hospCustom.focus();
+            hospCustom.classList.add("border-primary");
+        } else {
+            hospCustom.classList.remove("border-primary");
+            if (this.value !== "0") hospCustom.value = "";
+        }
+    });
+    hospCustom.addEventListener("input", function(){
+        if (this.value.trim() !== "") {
+            hospSel.value = "__custom__";
+        }
+    });
 
     const bgFilter = document.getElementById("filterBagBg");
     const txtFilter = document.getElementById("filterBagTxt");
@@ -447,8 +523,16 @@ document.addEventListener("DOMContentLoaded", function(){
 
     const discEl = document.getElementById("inDiscount");
     const paidEl = document.getElementById("inPaid");
+    const dueEl = document.getElementById("sumDue");
+    const payMethodEl = document.getElementById("inPayMethod");
     let paidEdited = false;
-    paidEl.addEventListener("input", function(){ paidEdited = true; });
+    paidEl.addEventListener("input", function(){ paidEdited = true; updateDue(); });
+
+    function updateDue() {
+        const net = parseFloat(document.getElementById("sumNet").textContent || "0");
+        const paid = Math.max(0, Math.min(net, parseFloat(paidEl.value || "0")));
+        dueEl.value = Math.max(0, net - paid).toFixed(2);
+    }
 
     function recalcTotals() {
         let count = 0, sub = 0;
@@ -461,10 +545,23 @@ document.addEventListener("DOMContentLoaded", function(){
         document.getElementById("sumCount").textContent = count;
         document.getElementById("sumSubtotal").textContent = sub.toFixed(2);
         document.getElementById("sumNet").textContent = net.toFixed(2);
-        if (!paidEdited) {
-            paidEl.value = net.toFixed(2);
+        const isDue = payMethodEl.value.toLowerCase().indexOf("due") !== -1;
+        if (isDue) {
+            paidEl.value = "0.00";
+            paidEl.readOnly = true;
+        } else {
+            paidEl.readOnly = false;
+            if (!paidEdited) {
+                paidEl.value = net.toFixed(2);
+            }
         }
+        updateDue();
     }
+
+    payMethodEl.addEventListener("change", function(){
+        paidEdited = false;
+        recalcTotals();
+    });
     document.getElementById("availBagsTable").addEventListener("change", function(e){
         if (e.target.classList.contains("bag-chk")) recalcTotals();
     });

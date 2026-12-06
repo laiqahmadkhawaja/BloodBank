@@ -9,14 +9,7 @@ $components = db_fetch_all("SELECT * FROM blood_components WHERE is_deleted = 0 
 $methods = bbms_get_screening_methods();
 
 // Preview next bag number without consuming sequence
-$seqRow = db_fetch_one("SELECT prefix, year_format, current_year, last_seq, pad_length FROM document_sequences WHERE doc_type = 'blood_bag'");
-if ($seqRow) {
-    $yr = date($seqRow['year_format']);
-    $nSeq = ($seqRow['current_year'] === $yr) ? ((int)$seqRow['last_seq'] + 1) : 1;
-    $previewBagNo = $seqRow['prefix'] . '-' . $yr . '-' . str_pad((string)$nSeq, (int)$seqRow['pad_length'], '0', STR_PAD_LEFT);
-} else {
-    $previewBagNo = 'BB-' . date('y') . '-000001';
-}
+$previewBagNo = preview_next_document_number('blood_bag');
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verify_csrf();
@@ -104,7 +97,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $bagCode = $customBagNo !== '' ? $customBagNo : next_document_number('blood_bag');
         if ($customBagNo !== '') {
-            $dupBag = db_fetch_val("SELECT id FROM blood_units WHERE (barcode = ? OR unit_code = ?) AND is_deleted = 0", [$bagCode, $bagCode]);
+            $dupBag = db_fetch_val("SELECT id FROM blood_units WHERE barcode = ? OR unit_code = ? LIMIT 1", [$bagCode, $bagCode]);
             if ($dupBag) {
                 throw new RuntimeException("Blood Bag Number '{$bagCode}' already exists in the system.");
             }

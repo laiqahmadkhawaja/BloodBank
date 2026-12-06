@@ -74,7 +74,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             for ($i = 0; $i < $qty; $i++) {
                 $bagCode = !empty($customBags[$i]) ? $customBags[$i] : next_document_number('blood_bag');
                 if (!empty($customBags[$i])) {
-                    $dup = db_fetch_val("SELECT id FROM blood_units WHERE (barcode = ? OR unit_code = ?) AND is_deleted = 0", [$bagCode, $bagCode]);
+                    $dup = db_fetch_val("SELECT id FROM blood_units WHERE barcode = ? OR unit_code = ? LIMIT 1", [$bagCode, $bagCode]);
                     if ($dup) {
                         throw new RuntimeException("Blood Bag Number '{$bagCode}' already exists.");
                     }
@@ -95,7 +95,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'to_status' => 'Available',
                     'from_location_id' => null,
                     'to_location_id' => $mainLocId,
-                    'transaction_type' => 'Stock In',
+                    'transaction_type' => 'Collection',
                     'reference_type' => 'purchase',
                     'reference_id' => $donId,
                     'reference_code' => $donCode,
@@ -114,10 +114,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         if ($recordExpense && $totalCost > 0) {
             $expCode = next_document_number('expense');
+            $isDuePurchase = (stripos($paymentMethod, 'Due') !== false);
+            $expStatus = $isDuePurchase ? 'Pending Approval' : 'Approved';
+            $expApprovedBy = $isDuePurchase ? null : $uid;
+            $expApprovedAt = $isDuePurchase ? null : date('Y-m-d H:i:s');
+            $expDesc = ($isDuePurchase ? '[PAYMENT DUE] ' : '') . "Purchased {$totalBagsAdded} blood bag(s): " . implode(', ', array_slice($addedCodes, 0, 8));
             db_insert(
                 "INSERT INTO expenses (expense_code, expense_date, category, amount, payment_method, vendor_name, reference_no, description, created_by, approved_by, approved_at, status)
-                 VALUES (?, ?, 'Blood Bags Purchase', ?, ?, ?, ?, ?, ?, ?, NOW(), 'Approved')",
-                [$expCode, $purchaseDate, $totalCost, $paymentMethod, $supplierName, $invoiceRef, "Purchased {$totalBagsAdded} blood bag(s): " . implode(', ', array_slice($addedCodes, 0, 8)), $uid, $uid]
+                 VALUES (?, ?, 'Blood Bags Purchase', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [$expCode, $purchaseDate, $totalCost, $paymentMethod, $supplierName, $invoiceRef, $expDesc, $uid, $expApprovedBy, $expApprovedAt, $expStatus]
             );
         }
 

@@ -156,6 +156,15 @@ function bbms_simple_defaults_ensure(): void
     if ($hasNew) {
         load_settings(true);
     }
+
+    // Ensure 'Due' payment option exists in dynamic payment_method lookups
+    $dueExists = db_fetch_val("SELECT id FROM dynamic_lookup_items WHERE lookup_group = 'payment_method' AND item_code = 'DUE'");
+    if (!$dueExists) {
+        db_exec(
+            "INSERT IGNORE INTO dynamic_lookup_items (lookup_group, item_code, item_label, meta_json, sort_order, is_active, is_deleted)
+             VALUES ('payment_method', 'DUE', 'Due', NULL, 5, 1, 0)"
+        );
+    }
 }
 
 function bbms_get_screening_methods(): array
@@ -210,6 +219,28 @@ function bbms_get_or_create_walkin_hospital(): int
     return db_insert(
         "INSERT INTO hospitals (hospital_code, hospital_name, hospital_type, address, city, contact_person, contact_phone, status, notes)
          VALUES ('HOSP-WALKIN', 'Walk-In / Direct Patient Sale', 'Direct Counter', 'Main Blood Bank Counter', 'Local', 'Counter Staff', '0000-0000000', 'Active', 'System default for direct walk-in patients and sales')"
+    );
+}
+
+function bbms_get_or_create_custom_hospital(string $hospitalName): int
+{
+    $name = trim($hospitalName);
+    if ($name === '') {
+        return bbms_get_or_create_walkin_hospital();
+    }
+    $existing = db_fetch_one(
+        "SELECT id FROM hospitals WHERE is_deleted = 0 AND LOWER(hospital_name) = LOWER(?) LIMIT 1",
+        [$name]
+    );
+    if ($existing) {
+        return (int)$existing['id'];
+    }
+    $code = next_document_number('hospital');
+    $uid = (int)(current_user()['id'] ?? 1);
+    return db_insert(
+        "INSERT INTO hospitals (hospital_code, hospital_name, hospital_type, address, city, contact_person, contact_phone, status, notes, created_by)
+         VALUES (?, ?, 'Other', 'Custom Entered Hospital', 'Local', 'Hospital Staff', '0000-0000000', 'Active', 'Added via Quick Issue custom hospital entry', ?)",
+        [$code, $name, $uid]
     );
 }
 
