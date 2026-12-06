@@ -31,6 +31,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'screening_simple_steps' => json_encode($simpleLines),
                 'screening_elisa_steps' => json_encode($elisaLines),
                 'transfusion_consent_instructions' => $consentText,
+                'report_center_title' => trim((string)($_POST['report_center_title'] ?? 'LIFE LINE BLOOD BANK')),
+                'report_center_subtitle' => trim((string)($_POST['report_center_subtitle'] ?? '24/7 Blood Bank Service Provider')),
+                'report_title' => trim((string)($_POST['report_title'] ?? 'CROSS MATCH REPORT')),
+                'report_compatibility_note' => trim((string)($_POST['report_compatibility_note'] ?? '')),
+                'report_signatory_left_name' => trim((string)($_POST['report_signatory_left_name'] ?? '')),
+                'report_signatory_left_title' => trim((string)($_POST['report_signatory_left_title'] ?? '')),
+                'report_signatory_right_name' => trim((string)($_POST['report_signatory_right_name'] ?? '')),
+                'report_signatory_right_title' => trim((string)($_POST['report_signatory_right_title'] ?? '')),
+                'report_footer_address' => trim((string)($_POST['report_footer_address'] ?? '')),
             ];
             foreach ($updates as $k => $v) {
                 db_exec("UPDATE system_settings SET setting_value = ?, updated_by = ? WHERE setting_key = ?", [$v, $uid, $k], 'sis');
@@ -113,10 +122,54 @@ include __DIR__ . '/../includes/layout_start.php';
         <div class="col-12">
             <div class="bbms-card p-4">
                 <h6 class="fw-bold mb-2"><i class="bi bi-file-earmark-medical text-danger me-2"></i>3. Transfusion Instructions &amp; Patient Consent Form Text</h6>
-                <p class="small text-muted mb-2">Printed on the bottom half of every Blood Issue Report &amp; Consent Form (above Patient Signature).</p>
-                <textarea name="transfusion_consent_instructions" rows="6" class="form-control"><?= e($consentText) ?></textarea>
+                <p class="small text-muted mb-2">Printed directly below the compact Cross Match Report card (5-6 lines above Patient Signature).</p>
+                <textarea name="transfusion_consent_instructions" rows="5" class="form-control"><?= e($consentText) ?></textarea>
+            </div>
+        </div>
+
+        <div class="col-12">
+            <div class="bbms-card p-4">
+                <h6 class="fw-bold mb-3"><i class="bi bi-card-heading text-primary me-2"></i>4. Printable Cross Match Report Card Header, Signatories &amp; Address</h6>
+                <div class="row g-2">
+                    <div class="col-md-4">
+                        <label class="form-label small fw-semibold">Center / Blood Bank Title</label>
+                        <input type="text" name="report_center_title" class="form-control form-control-sm" value="<?= e(setting('report_center_title', 'LIFE LINE BLOOD BANK')) ?>">
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small fw-semibold">Subtitle</label>
+                        <input type="text" name="report_center_subtitle" class="form-control form-control-sm" value="<?= e(setting('report_center_subtitle', '24/7 Blood Bank Service Provider')) ?>">
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small fw-semibold">Report Heading</label>
+                        <input type="text" name="report_title" class="form-control form-control-sm" value="<?= e(setting('report_title', 'CROSS MATCH REPORT')) ?>">
+                    </div>
+                    <div class="col-12">
+                        <label class="form-label small fw-semibold">Compatibility Statement</label>
+                        <input type="text" name="report_compatibility_note" class="form-control form-control-sm" value="<?= e(setting('report_compatibility_note', 'ISSUE ONE PINT OF F.W.B AFTER GROUPING AND SCREENING WITH CROSS MATCH COMPATIBLE.')) ?>">
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small fw-semibold">Left Signatory Name</label>
+                        <input type="text" name="report_signatory_left_name" class="form-control form-control-sm" value="<?= e(setting('report_signatory_left_name', 'Mrs. Aqsa Sohail')) ?>">
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small fw-semibold">Left Signatory Title</label>
+                        <input type="text" name="report_signatory_left_title" class="form-control form-control-sm" value="<?= e(setting('report_signatory_left_title', 'Consultant Biochemist')) ?>">
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small fw-semibold">Right Signatory Name</label>
+                        <input type="text" name="report_signatory_right_name" class="form-control form-control-sm" value="<?= e(setting('report_signatory_right_name', 'Dr. Mulazim Hussain Bokhari')) ?>">
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small fw-semibold">Right Signatory Title</label>
+                        <input type="text" name="report_signatory_right_title" class="form-control form-control-sm" value="<?= e(setting('report_signatory_right_title', 'M.B.B.S; M.PHIL | Consultant Pathologist')) ?>">
+                    </div>
+                    <div class="col-12">
+                        <label class="form-label small fw-semibold">Footer Address &amp; Phone Numbers</label>
+                        <input type="text" name="report_footer_address" class="form-control form-control-sm" value="<?= e(setting('report_footer_address', '')) ?>">
+                    </div>
+                </div>
                 <div class="mt-3 text-end">
-                    <button type="submit" class="btn btn-blood px-4"><i class="bi bi-check2-circle me-1"></i>Save Rates, Steps &amp; Consent Form</button>
+                    <button type="submit" class="btn btn-blood px-4"><i class="bi bi-check2-circle me-1"></i>Save Rates, Report Format &amp; Consent Form</button>
                 </div>
             </div>
         </div>

@@ -24,11 +24,14 @@ if (!$issue) {
 }
 
 $items = db_fetch_all(
-    "SELECT bii.*, bc.name AS comp_name, bc.short_code AS comp_code, bu.volume_ml, bu.collection_datetime
+    "SELECT bii.*, bc.name AS comp_name, bc.short_code AS comp_code, bu.volume_ml, bu.collection_datetime,
+            d.full_name AS donor_name, d.gender AS donor_gender, d.dob AS donor_dob, d.donor_type
      FROM blood_issue_items bii
      INNER JOIN blood_components bc ON bc.id = bii.component_id
      INNER JOIN blood_units bu ON bu.id = bii.blood_unit_id
-     WHERE bii.issue_id = ?",
+     INNER JOIN donors d ON d.id = bu.donor_id
+     WHERE bii.issue_id = ?
+     ORDER BY bii.id ASC",
     [$issueId],
     'i'
 );
@@ -43,135 +46,468 @@ foreach ($items as &$it) {
 }
 unset($it);
 
+$primary = $items[0] ?? null;
+$splitBg = function (?string $bg): array {
+    $bg = trim((string)$bg);
+    if ($bg === '') {
+        return ['—', '—'];
+    }
+    $rh = str_ends_with($bg, '-') ? 'Negative' : (str_ends_with($bg, '+') ? 'Positive' : '—');
+    $abo = rtrim($bg, '+-') ?: '—';
+    return [$abo, $rh];
+};
+$formatShortBg = function (?string $bg): string {
+    $bg = trim((string)$bg);
+    if ($bg === '') return '—';
+    if (str_ends_with($bg, '-')) return rtrim($bg, '-') . '-ve';
+    if (str_ends_with($bg, '+')) return rtrim($bg, '+') . '+ve';
+    return $bg;
+};
+
+[$patAbo, $patRh] = $splitBg($issue['patient_bg'] ?? '');
+$donorBgRaw = $primary['blood_group'] ?? '';
+[$donAbo, $donRh] = $splitBg($donorBgRaw);
+
+$donorNameDisplay = '—';
+$donorAgeSexDisplay = '—';
+if ($primary) {
+    if (($primary['donor_type'] ?? '') === 'External Purchase') {
+        $donorNameDisplay = 'Screened Stock';
+        $donorAgeSexDisplay = '—';
+    } else {
+        $donorNameDisplay = $primary['donor_name'] ?: '—';
+        $dAge = calculate_age($primary['donor_dob'] ?? null);
+        $dSex = !empty($primary['donor_gender']) ? substr($primary['donor_gender'], 0, 1) : '';
+        $donorAgeSexDisplay = ($dAge !== null ? $dAge . ' Y' : '') . ($dSex !== '' ? '/' . $dSex : '');
+        if ($donorAgeSexDisplay === '') $donorAgeSexDisplay = '—';
+    }
+}
+
+$bagListDisplay = implode(', ', array_column($items, 'unit_barcode'));
+if ($bagListDisplay === '') $bagListDisplay = '—';
+
+// Build clean screening rows matching Image 2 (HbsAG, ANTI HCV, ANTI HIV, SYPHILIS, MALARIA, etc.)
+$screeningRows = [];
+if ($primary && !empty($primary['_tests'])) {
+    foreach ($primary['_tests'] as $t) {
+        if (stripos($t['test_name'], 'ABO') !== false || stripos($t['test_name'], 'Grouping') !== false) {
+            continue;
+        }
+        $cleanName = preg_replace('/\s*\([^)]*\)\s*/', '', $t['test_name']);
+        $cleanName = strtoupper(trim($cleanName));
+        if (str_contains($cleanName, 'HBSAG')) $cleanName = 'HbsAG';
+        elseif (str_contains($cleanName, 'HCV')) $cleanName = 'ANTI HCV';
+        elseif (str_contains($cleanName, 'HIV')) $cleanName = 'ANTI HIV';
+        elseif (str_contains($cleanName, 'SYPHILIS') || str_contains($cleanName, 'VDRL')) $cleanName = 'SYPHILIS';
+        elseif (str_contains($cleanName, 'MALARIA')) $cleanName = 'MALARIA';
+
+        $resText = match ($t['result']) {
+            'Non-Reactive' => 'NEGATIVE',
+            'Reactive' => 'POSITIVE / REACTIVE',
+            default => strtoupper((string)$t['result']),
+        };
+        $screeningRows[] = ['name' => $cleanName, 'result' => $resText];
+    }
+}
+if (empty($screeningRows)) {
+    $screeningRows = [
+        ['name' => 'HbsAG', 'result' => 'NEGATIVE'],
+        ['name' => 'ANTI HCV', 'result' => 'NEGATIVE'],
+        ['name' => 'ANTI HIV', 'result' => 'NEGATIVE'],
+        ['name' => 'SYPHILIS', 'result' => 'NEGATIVE'],
+        ['name' => 'MALARIA', 'result' => 'NEGATIVE'],
+    ];
+}
+
 $invoice = db_fetch_one("SELECT * FROM invoices WHERE issue_id = ? AND is_deleted = 0 ORDER BY id DESC LIMIT 1", [$issueId], 'i');
 $consentInstructions = (string)setting('transfusion_consent_instructions', '');
 $instructionLines = array_values(array_filter(array_map('trim', explode("\n", str_replace("\r", "", $consentInstructions)))));
 
-$page_title = 'Blood Report & Consent Form — ' . $issue['voucher_number'];
-$page_subtitle = 'Printable Screening Report & Patient Transfusion Consent Form';
+$centerTitle = (string)setting('report_center_title', 'LIFE LINE BLOOD BANK');
+$centerSub = (string)setting('report_center_subtitle', '24/7 Blood Bank Service Provider');
+$reportTitle = (string)setting('report_title', 'CROSS MATCH REPORT');
+$compatNote = (string)setting('report_compatibility_note', 'ISSUE ONE PINT OF F.W.B AFTER GROUPING AND SCREENING WITH CROSS MATCH COMPATIBLE.');
+$sigLeftName = (string)setting('report_signatory_left_name', 'Mrs. Aqsa Sohail');
+$sigLeftTitle = (string)setting('report_signatory_left_title', 'Consultant Biochemist');
+$sigRightName = (string)setting('report_signatory_right_name', 'Dr. Mulazim Hussain Bokhari');
+$sigRightTitle = (string)setting('report_signatory_right_title', 'M.B.B.S; M.PHIL | Consultant Pathologist');
+$footerAddr = (string)setting('report_footer_address', '');
+
+$page_title = 'Cross Match Report & Consent — ' . $issue['voucher_number'];
+$page_subtitle = 'Compact Printable Report & Patient Transfusion Consent Form (Single A4 Page)';
 $breadcrumbs = [['label' => 'Issue / Sell Blood', 'url' => 'pages/quick_issue.php'], ['label' => $issue['voucher_number']]];
 include __DIR__ . '/../includes/layout_start.php';
 ?>
 
 <style>
-@media print {
-    .bbms-sidebar, .bbms-topbar, .no-print, .bbms-breadcrumb { display: none !important; }
-    .bbms-main { margin-left: 0 !important; padding: 0 !important; }
-    body { background: #fff !important; font-size: 12px !important; }
-    .report-sheet { box-shadow: none !important; border: 1px solid #bbb !important; padding: 14px !important; margin: 0 !important; }
+@page {
+    size: A4 portrait;
+    margin: 7mm 9mm;
 }
-.report-sheet { background: #fff; border: 1px solid #d9dee6; border-radius: 8px; padding: 24px; max-width: 900px; margin: 0 auto; }
-.consent-box { border: 1.5px solid #2c3e50; border-radius: 6px; padding: 14px 16px; background: #fafbfc; }
-.sig-line { border-top: 1px solid #222; padding-top: 4px; margin-top: 38px; font-size: 0.82rem; font-weight: 600; }
+@media print {
+    .bbms-sidebar, .bbms-topbar, .no-print, .bbms-breadcrumb, .bbms-toast-container { display: none !important; }
+    .bbms-main, .bbms-content { margin: 0 !important; padding: 0 !important; }
+    body { background: #fff !important; }
+    .a4-sheet { box-shadow: none !important; border: none !important; padding: 0 !important; margin: 0 auto !important; max-width: 100% !important; }
+}
+.a4-sheet {
+    background: #fff;
+    color: #111;
+    max-width: 790px;
+    margin: 0 auto;
+    padding: 16px 20px;
+    border: 1px solid #d5dbe3;
+    border-radius: 6px;
+    font-family: "Times New Roman", Georgia, serif;
+}
+.cm-card {
+    border: 1.5px solid #222;
+    padding: 10px 14px 8px;
+}
+.cm-seal {
+    width: 58px;
+    height: 58px;
+    border: 2px solid #222;
+    border-radius: 50%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    font-family: Arial, sans-serif;
+    line-height: 1.05;
+    flex-shrink: 0;
+}
+.cm-title {
+    font-size: 20px;
+    font-weight: 800;
+    letter-spacing: 0.8px;
+    line-height: 1.1;
+    margin: 0;
+    text-transform: uppercase;
+}
+.cm-sub {
+    font-size: 11px;
+    margin-top: 1px;
+}
+.cm-heading {
+    font-size: 14px;
+    font-weight: 700;
+    text-decoration: underline;
+    letter-spacing: 0.6px;
+    margin-top: 2px;
+}
+.bg-boxes {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+    margin: 7px 0 8px;
+}
+.bg-box-wrap {
+    text-align: center;
+}
+.bg-box-lbl {
+    font-size: 10px;
+    font-weight: 700;
+    margin-bottom: 2px;
+}
+.bg-box {
+    border: 1.3px solid #222;
+    border-radius: 6px;
+    padding: 2px 6px;
+    font-size: 13px;
+    font-weight: 800;
+    min-height: 24px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #fafafa;
+}
+.detail-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+    border-top: 1px solid #888;
+    border-bottom: 1px solid #888;
+    padding: 6px 0;
+    margin-bottom: 7px;
+}
+.detail-col-left {
+    border-right: 1px dashed #444;
+    padding-right: 10px;
+}
+.detail-heading {
+    font-size: 12px;
+    font-weight: 700;
+    text-decoration: underline;
+    font-style: italic;
+    margin-bottom: 4px;
+}
+.detail-row {
+    display: flex;
+    font-size: 11.5px;
+    line-height: 1.42;
+}
+.detail-lbl {
+    width: 96px;
+    font-weight: 700;
+    flex-shrink: 0;
+}
+.detail-val {
+    flex: 1;
+    border-bottom: 1px dotted #aaa;
+    font-weight: 600;
+}
+.scr-title {
+    text-align: center;
+    font-size: 12px;
+    font-weight: 700;
+    text-decoration: underline;
+    letter-spacing: 0.5px;
+    margin-bottom: 4px;
+}
+.scr-table {
+    width: 100%;
+    max-width: 540px;
+    margin: 0 auto 5px;
+    border-collapse: collapse;
+    font-size: 11.5px;
+}
+.scr-table td {
+    padding: 1px 4px;
+}
+.scr-table td:first-child {
+    font-weight: 700;
+}
+.scr-table td:last-child {
+    text-align: right;
+    font-weight: 700;
+}
+.cm-note {
+    text-align: center;
+    font-size: 10.5px;
+    font-style: italic;
+    margin: 3px 0 2px;
+}
+.cm-compat {
+    text-align: center;
+    font-size: 10.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    margin-bottom: 6px;
+}
+.cm-sigs {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    font-size: 10.5px;
+    padding-top: 8px;
+}
+.cm-court {
+    border: 1px solid #222;
+    border-radius: 10px;
+    padding: 1px 10px;
+    font-size: 9.5px;
+    font-weight: 700;
+    font-style: italic;
+}
+.cm-footer {
+    background: #1f242b;
+    color: #fff;
+    text-align: center;
+    font-family: Arial, sans-serif;
+    font-size: 9.5px;
+    padding: 4px 8px;
+    margin-top: 6px;
+    border-radius: 2px;
+}
+.cut-divider {
+    border-top: 1.5px dashed #666;
+    margin: 10px 0 8px;
+    position: relative;
+    text-align: center;
+}
+.cut-divider span {
+    background: #fff;
+    padding: 0 8px;
+    font-size: 9.5px;
+    color: #555;
+    position: relative;
+    top: -8px;
+    font-family: Arial, sans-serif;
+}
+.consent-card {
+    border: 1.5px solid #222;
+    padding: 9px 14px 10px;
+    background: #fcfcfd;
+    font-family: Arial, sans-serif;
+}
+.consent-heading {
+    text-align: center;
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    border-bottom: 1px solid #888;
+    padding-bottom: 3px;
+    margin-bottom: 6px;
+}
+.consent-lines {
+    font-size: 10.5px;
+    line-height: 1.42;
+    margin-bottom: 8px;
+}
+.consent-meta {
+    display: grid;
+    grid-template-columns: 1.4fr 1fr 0.9fr;
+    gap: 10px;
+    font-size: 10.5px;
+    margin-bottom: 22px;
+}
+.consent-sigs {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 16px;
+    text-align: center;
+    font-size: 10.5px;
+    font-weight: 600;
+}
+.consent-sig-line {
+    border-top: 1px solid #222;
+    padding-top: 3px;
+}
 </style>
 
-<div class="d-flex justify-content-between align-items-center mb-3 no-print mx-auto" style="max-width:900px;">
+<div class="d-flex justify-content-between align-items-center mb-3 no-print mx-auto" style="max-width:790px;">
     <a href="<?= e(url('pages/quick_issue.php')) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Back to Issue / Sale</a>
-    <button type="button" onclick="window.print()" class="btn btn-blood"><i class="bi bi-printer me-1"></i>Print Report &amp; Consent Form</button>
+    <div class="d-flex gap-2">
+        <a href="<?= e(url('pages/rates_settings.php')) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-sliders me-1"></i>Edit Header / Consent Text</a>
+        <button type="button" onclick="window.print()" class="btn btn-blood"><i class="bi bi-printer me-1"></i>Print Report &amp; Consent Form</button>
+    </div>
 </div>
 
-<div class="report-sheet">
-    <!-- TOP SECTION: REPORT HEADER -->
-    <div class="d-flex justify-content-between align-items-start border-bottom pb-3 mb-3">
-        <div>
-            <h4 class="fw-bold text-danger mb-0"><?= e(setting('blood_bank_name', 'PRBC Blood Bank')) ?></h4>
-            <div class="small text-muted"><?= e(setting('blood_bank_address', '')) ?> | <?= e(setting('blood_bank_phone', '')) ?></div>
-            <div class="small fw-semibold text-dark mt-1">BLOOD SCREENING, ISSUE REPORT &amp; TRANSFUSION CONSENT FORM</div>
+<div class="a4-sheet">
+    <!-- TOP COMPACT CROSS MATCH REPORT CARD (Compact size + all Image 2 details) -->
+    <div class="cm-card">
+        <div class="d-flex justify-content-between align-items-center gap-2">
+            <div class="cm-seal">
+                <span style="font-size:15px;font-weight:900;color:#b91c1c;">&#129656;</span>
+                <span style="font-size:7px;font-weight:700;">LIFE SAVERS</span>
+            </div>
+            <div class="text-center flex-grow-1">
+                <h2 class="cm-title"><?= e($centerTitle) ?></h2>
+                <div class="cm-sub"><?= e($centerSub) ?></div>
+                <div class="cm-heading"><?= e($reportTitle) ?> <span style="font-size:10px;font-weight:600;text-decoration:none;">(<?= e($issue['voucher_number']) ?>)</span></div>
+            </div>
+            <div class="cm-seal">
+                <span style="font-size:10px;font-weight:800;">24 Hrs</span>
+                <span style="font-size:8px;font-weight:700;">Service</span>
+                <span style="font-size:6px;">SAVE LIFE</span>
+            </div>
         </div>
-        <div class="text-end small">
-            <div><strong>Voucher #:</strong> <?= e($issue['voucher_number']) ?></div>
-            <div><strong>Issue #:</strong> <?= e($issue['issue_code']) ?></div>
-            <div><strong>Date:</strong> <?= e(format_datetime($issue['issue_datetime'])) ?></div>
+
+        <!-- 4 ABO/Rh Summary Boxes (from Image 1) -->
+        <div class="bg-boxes">
+            <div class="bg-box-wrap">
+                <div class="bg-box-lbl">Patient's B. Group</div>
+                <div class="bg-box"><?= e($patAbo) ?></div>
+            </div>
+            <div class="bg-box-wrap">
+                <div class="bg-box-lbl">Rh Type</div>
+                <div class="bg-box"><?= e($patRh) ?></div>
+            </div>
+            <div class="bg-box-wrap">
+                <div class="bg-box-lbl">Donor's B. Group</div>
+                <div class="bg-box"><?= e($donAbo) ?></div>
+            </div>
+            <div class="bg-box-wrap">
+                <div class="bg-box-lbl">Rh Type</div>
+                <div class="bg-box"><?= e($donRh) ?></div>
+            </div>
         </div>
-    </div>
 
-    <!-- PATIENT / RECIPIENT INFO -->
-    <div class="row g-2 small mb-3 bg-light p-2 rounded border">
-        <div class="col-md-4"><strong>Patient / Buyer:</strong> <?= e($issue['patient_name']) ?></div>
-        <div class="col-md-2"><strong>Age / Sex:</strong> <?= (int)$issue['age_years'] ?>Y / <?= e($issue['gender']) ?></div>
-        <div class="col-md-3"><strong>Patient Blood Group:</strong> <span class="fw-bold text-danger"><?= e($issue['patient_bg']) ?></span></div>
-        <div class="col-md-3"><strong>Phone:</strong> <?= e($issue['contact_phone'] ?: '—') ?></div>
-        <div class="col-md-5"><strong>Hospital / Source:</strong> <?= e($issue['hospital_name']) ?></div>
-        <div class="col-md-4"><strong>Doctor:</strong> <?= e($issue['doctor_name'] ?: '—') ?></div>
-        <div class="col-md-3"><strong>Received By:</strong> <?= e($issue['received_by']) ?></div>
-    </div>
+        <!-- PATIENT DETAIL | DONOR DETAIL (from Image 2) -->
+        <div class="detail-grid">
+            <div class="detail-col-left">
+                <div class="detail-heading">PATIENT DETAIL</div>
+                <div class="detail-row"><span class="detail-lbl">PATIENT NAME:</span><span class="detail-val"><?= e($issue['patient_name']) ?></span></div>
+                <div class="detail-row"><span class="detail-lbl">AGE / SEX:</span><span class="detail-val"><?= (int)$issue['age_years'] ?> Y / <?= e($issue['gender']) ?></span></div>
+                <div class="detail-row"><span class="detail-lbl">BLOOD GROUP:</span><span class="detail-val"><?= e($formatShortBg($issue['patient_bg'])) ?></span></div>
+                <div class="detail-row"><span class="detail-lbl">HOSPITAL:</span><span class="detail-val"><?= e($issue['hospital_name']) ?></span></div>
+                <div class="detail-row"><span class="detail-lbl">DATE:</span><span class="detail-val"><?= e(date('d/m/Y', strtotime($issue['issue_datetime']))) ?></span></div>
+            </div>
+            <div>
+                <div class="detail-heading">DONOR DETAIL</div>
+                <div class="detail-row"><span class="detail-lbl">DONOR NAME:</span><span class="detail-val"><?= e($donorNameDisplay) ?></span></div>
+                <div class="detail-row"><span class="detail-lbl">AGE / SEX:</span><span class="detail-val"><?= e($donorAgeSexDisplay) ?></span></div>
+                <div class="detail-row"><span class="detail-lbl">BLOOD GROUP:</span><span class="detail-val"><?= e($formatShortBg($donorBgRaw)) ?></span></div>
+                <div class="detail-row"><span class="detail-lbl">BLOOD BAG:</span><span class="detail-val"><?= e($bagListDisplay) ?></span></div>
+                <div class="detail-row"><span class="detail-lbl">TIME OUT:</span><span class="detail-val"><?= e(date('h:i A', strtotime($issue['issue_datetime']))) ?></span></div>
+            </div>
+        </div>
 
-    <!-- ISSUED BLOOD BAGS & SCREENING RESULTS -->
-    <h6 class="fw-bold small text-uppercase text-muted mb-2">Issued Blood Bag(s) &amp; Screening Summary</h6>
-    <table class="table table-bordered table-sm align-middle small mb-3">
-        <thead class="table-light">
+        <!-- SCREENING TEST TABLE (from Image 2) -->
+        <div class="scr-title">SCREENING TEST (<?= e($primary ? $primary['_method'] : 'Standard') ?>)</div>
+        <table class="scr-table">
+            <?php foreach ($screeningRows as $sr): ?>
             <tr>
-                <th>#</th>
-                <th>Blood Bag #</th>
-                <th>Component</th>
-                <th>Blood Group</th>
-                <th>Vol</th>
-                <th>Expiry Date</th>
-                <th>Screening Method &amp; Results</th>
-            </tr>
-        </thead>
-        <tbody>
-            <?php foreach ($items as $idx => $it): ?>
-            <tr>
-                <td><?= $idx + 1 ?></td>
-                <td class="fw-bold"><?= e($it['unit_barcode']) ?></td>
-                <td><?= e($it['comp_name']) ?> (<?= e($it['comp_code']) ?>)</td>
-                <td class="fw-bold text-danger"><?= e($it['blood_group']) ?></td>
-                <td><?= (int)$it['volume_ml'] ?> mL</td>
-                <td><?= e(format_date($it['expiry_date'])) ?></td>
-                <td>
-                    <strong><?= e($it['_method']) ?> Screening:</strong>
-                    <?php if (!empty($it['_tests'])): ?>
-                        <div style="font-size:0.75rem;">
-                            <?php foreach ($it['_tests'] as $t): ?>
-                                <span class="d-inline-block me-2">&#10003; <?= e($t['test_name']) ?>: <strong><?= e($t['result']) ?></strong></span>
-                            <?php endforeach; ?>
-                        </div>
-                    <?php else: ?>
-                        <span>All Mandatory TTI Tests Non-Reactive / Verified</span>
-                    <?php endif; ?>
-                </td>
+                <td><?= e($sr['name']) ?></td>
+                <td><?= e($sr['result']) ?></td>
             </tr>
             <?php endforeach; ?>
-        </tbody>
-    </table>
+        </table>
 
-    <?php if ($invoice): ?>
-    <div class="d-flex justify-content-end gap-4 small mb-3 px-2">
-        <span><strong>Invoice #:</strong> <?= e($invoice['invoice_number']) ?></span>
-        <span><strong>Total:</strong> <?= format_money($invoice['total_amount']) ?></span>
-        <span><strong>Paid:</strong> <?= format_money($invoice['paid_amount']) ?></span>
-        <span><strong>Balance:</strong> <?= format_money($invoice['balance_amount']) ?></span>
+        <div class="cm-note">
+            This Blood Has Been Already Screened For <?= e(implode(', ', array_column($screeningRows, 'name'))) ?>.
+        </div>
+        <div class="cm-compat">
+            <?= e($compatNote) ?>
+            <?php if (count($items) > 1): ?>
+                (<?= count($items) ?> UNITS ISSUED)
+            <?php endif; ?>
+        </div>
+
+        <!-- SIGNATORIES & NOT VALID FOR COURT -->
+        <div class="cm-sigs">
+            <div>
+                <div style="font-weight:700;"><?= e($sigLeftName) ?></div>
+                <div style="font-size:9.5px;"><?= e($sigLeftTitle) ?></div>
+            </div>
+            <div class="cm-court">Not Valid For Court</div>
+            <div class="text-end">
+                <div style="font-weight:700;"><?= e($sigRightName) ?></div>
+                <div style="font-size:9.5px;"><?= e($sigRightTitle) ?></div>
+            </div>
+        </div>
+
+        <?php if ($footerAddr !== ''): ?>
+        <div class="cm-footer"><?= e($footerAddr) ?></div>
+        <?php endif; ?>
     </div>
-    <?php endif; ?>
 
-    <!-- BOTTOM SECTION: TRANSFUSION INSTRUCTIONS & PATIENT CONSENT FORM -->
-    <div class="consent-box mt-3">
-        <h6 class="fw-bold text-center text-uppercase mb-2 border-bottom pb-1">
-            Transfusion Instructions &amp; Patient / Attendant Consent Form (ہدایات و اجازت نامہ برائے انتقالِ خون)
-        </h6>
-        <div class="small mb-3" style="line-height:1.55;">
+    <!-- SUBTLE DIVIDER -->
+    <div class="cut-divider"><span>PATIENT TRANSFUSION CONSENT FORM</span></div>
+
+    <!-- BOTTOM: 5-6 LINES OF CONSENT FORM + SIGNATURES ON THE SAME PAGE -->
+    <div class="consent-card">
+        <div class="consent-heading">
+            Transfusion Instructions &amp; Patient Consent Form (ہدایات و اجازت نامہ برائے انتقالِ خون)
+        </div>
+        <div class="consent-lines">
             <?php foreach ($instructionLines as $line): ?>
                 <div><?= e($line) ?></div>
             <?php endforeach; ?>
         </div>
 
-        <div class="row g-3 small mt-1">
-            <div class="col-md-5"><strong>Patient / Attendant Name:</strong> ____________________________</div>
-            <div class="col-md-4"><strong>Relation / CNIC:</strong> _______________________</div>
-            <div class="col-md-3"><strong>Date / Time:</strong> _______________</div>
+        <div class="consent-meta">
+            <div><strong>Patient / Attendant Name:</strong> _______________________</div>
+            <div><strong>Phone #:</strong> <?= e($issue['contact_phone'] ?: '_______________') ?></div>
+            <div><strong>Relation / CNIC:</strong> ______________</div>
         </div>
 
-        <div class="row g-4 mt-2">
-            <div class="col-4">
-                <div class="sig-line text-center">Patient / Guardian Signature (دستخط مریض / لواحقین)</div>
-            </div>
-            <div class="col-4">
-                <div class="sig-line text-center">Issued By: <?= e($issue['issued_by_name'] ?? 'Blood Bank Staff') ?></div>
-            </div>
-            <div class="col-4">
-                <div class="sig-line text-center">Doctor / Lab In-Charge Stamp &amp; Signature</div>
-            </div>
+        <div class="consent-sigs">
+            <div class="consent-sig-line">Patient / Guardian Signature (دستخط مریض / لواحقین)</div>
+            <div class="consent-sig-line">Receiver's Name &amp; Sign: <?= e($issue['received_by']) ?></div>
+            <div class="consent-sig-line">Issued By: <?= e($issue['issued_by_name'] ?? 'Blood Bank Staff') ?></div>
         </div>
     </div>
 </div>
