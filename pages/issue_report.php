@@ -86,6 +86,19 @@ if ($primary) {
 $bagListDisplay = implode(', ', array_column($items, 'unit_barcode'));
 if ($bagListDisplay === '') $bagListDisplay = '—';
 
+$donorNames = array_values(array_unique(array_filter(array_map(function ($it) {
+    return (($it['donor_type'] ?? '') === 'External Purchase') ? 'Screened Stock' : trim((string)($it['donor_name'] ?? ''));
+}, $items))));
+if (!empty($donorNames)) {
+    $donorNameDisplay = implode(', ', $donorNames);
+}
+
+$unitCount = max(1, count($items));
+$pintWords = [1 => 'ONE PINT', 2 => 'TWO PINTS', 3 => 'THREE PINTS', 4 => 'FOUR PINTS', 5 => 'FIVE PINTS', 6 => 'SIX PINTS'];
+$pintPhrase = $pintWords[$unitCount] ?? ($unitCount . ' PINTS');
+$compCodes = array_values(array_unique(array_map(fn($i) => ($i['comp_code'] ?? 'WB') === 'WB' ? 'F.W.B' : $i['comp_code'], $items)));
+$compLabel = !empty($compCodes) ? implode(' / ', $compCodes) : 'F.W.B';
+
 // Build clean screening rows matching Image 2 (HbsAG, ANTI HCV, ANTI HIV, SYPHILIS, MALARIA, etc.)
 $screeningRows = [];
 if ($primary && !empty($primary['_tests'])) {
@@ -386,7 +399,8 @@ include __DIR__ . '/../includes/layout_start.php';
         <?php endif; ?>
     </div>
     <div class="d-flex gap-2">
-        <a href="<?= e(url('pages/rates_settings.php')) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-sliders me-1"></i>Edit Header / Consent Text</a>
+        <a href="<?= e(url('pages/issue_bill.php?id=' . $issueId)) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-receipt me-1"></i>Print Bill</a>
+        <a href="<?= e(url('pages/rates_settings.php')) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-sliders me-1"></i>Edit Header / Consent Text</a>
         <button type="button" onclick="window.print()" class="btn btn-blood"><i class="bi bi-printer me-1"></i>Print Report &amp; Consent Form</button>
     </div>
 </div>
@@ -467,12 +481,15 @@ include __DIR__ . '/../includes/layout_start.php';
         </div>
         <div class="cm-compat">
             <?php if ($isWithoutCrossmatch): ?>
-                ISSUED WITHOUT CROSS MATCH (GROUPED &amp; SCREENED STOCK).
-            <?php else: ?>
-                <?= e($compatNote) ?>
-            <?php endif; ?>
-            <?php if (count($items) > 1): ?>
-                (<?= count($items) ?> UNITS ISSUED)
+                ISSUE <?= e($pintPhrase) ?> OF <?= e($compLabel) ?> AFTER GROUPING AND SCREENING &mdash; WITHOUT CROSS MATCH.
+            <?php else:
+                if (stripos($compatNote, 'ONE PINT') !== false) {
+                    $resolvedCompat = str_ireplace(['ONE PINT', 'F.W.B'], [$pintPhrase, $compLabel], $compatNote);
+                } else {
+                    $resolvedCompat = "ISSUE {$pintPhrase} OF {$compLabel} — {$compatNote}";
+                }
+            ?>
+                <?= e($resolvedCompat) ?>
             <?php endif; ?>
         </div>
 

@@ -87,10 +87,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } else {
             $patientName = trim((string)($_POST['new_patient_name'] ?? ''));
             $patientPhone = trim((string)($_POST['new_patient_phone'] ?? ''));
-            $patientGender = trim((string)($_POST['new_patient_gender'] ?? 'Male'));
-            $patientAge = max(0, min(120, (int)($_POST['new_patient_age'] ?? 30)));
-            $patientBg = trim((string)($_POST['new_patient_blood_group'] ?? '')) ?: $firstBg;
-            $diagnosis = trim((string)($_POST['new_diagnosis'] ?? ($patientMode === 'bulk_sale' ? 'Direct / Bulk Blood Sale' : 'Blood Transfusion')));
+            $isBulkSale = ($patientMode === 'bulk_sale');
+            $patientGender = $isBulkSale ? 'Other' : trim((string)($_POST['new_patient_gender'] ?? 'Male'));
+            $patientAge = $isBulkSale ? 0 : max(0, min(120, (int)($_POST['new_patient_age'] ?? 30)));
+            $patientBg = $isBulkSale ? $firstBg : (trim((string)($_POST['new_patient_blood_group'] ?? '')) ?: $firstBg);
+            $diagnosis = $isBulkSale ? 'Direct / Bulk Blood Sale' : trim((string)($_POST['new_diagnosis'] ?? 'Blood Transfusion'));
+            if ($isBulkSale) {
+                $doctorName = 'Direct / Bulk Sale';
+            }
             $receiverName = trim((string)($_POST['received_by'] ?? '')) ?: $patientName;
 
             if ($patientName === '') {
@@ -165,8 +169,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ]);
         }
 
-        // Create Invoice & Payment Receipt (handle Due option cleanly)
-        $netTotal = max(0, $subtotal - $discount);
+        // Create Invoice & Payment Receipt (handle Due & custom total cleanly)
+        $calcNet = max(0, $subtotal - $discount);
+        $customTotalRaw = trim((string)($_POST['custom_total_amount'] ?? ''));
+        $netTotal = ($customTotalRaw !== '' && is_numeric($customTotalRaw)) ? max(0, (float)$customTotalRaw) : $calcNet;
+        $invSubtotal = ($netTotal > $subtotal) ? $netTotal : $subtotal;
+        $invDiscount = ($netTotal < $invSubtotal) ? round($invSubtotal - $netTotal, 2) : 0.0;
         $isDueMode = (stripos($paymentMethod, 'Due') !== false);
         $actualPaid = $isDueMode ? 0.0 : min($netTotal, $paidAmount);
         $balance = max(0, $netTotal - $actualPaid);
@@ -177,7 +185,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $invId = db_insert(
             "INSERT INTO invoices (invoice_number, invoice_date, hospital_id, patient_id, request_id, issue_id, subtotal, discount_amount, tax_amount, total_amount, paid_amount, balance_amount, status, notes, created_by)
              VALUES (?, CURDATE(), ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)",
-            [$invNo, $hospitalId, $patientId, $reqId, $issueId, $subtotal, $discount, $netTotal, $actualPaid, $balance, $invStatus, $invNotes, $uid]
+            [$invNo, $hospitalId, $patientId, $reqId, $issueId, $invSubtotal, $invDiscount, $netTotal, $actualPaid, $balance, $invStatus, $invNotes, $uid]
         );
         foreach ($selectedUnits as $u) {
             $method = bbms_unit_screening_method((int)$u['id']);
@@ -201,7 +209,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         db_commit();
         $dueText = $balance > 0 ? ' | Due Balance: ' . format_money($balance) : '';
         set_flash('success', "Issued {$qty} blood bag(s) ({$issueCode}, {$xmLabel})! Stock updated (-{$qty}){$dueText}.");
-        redirect('pages/issue_report.php?id=' . $issueId);
+        $submitAction = $_POST['submit_action'] ?? 'issue_only';
+        if ($submitAction === 'issue_bill') {
+            redirect('pages/issue_bill.php?id=' . $issueId);
+        } elseif ($submitAction === 'issue_report') {
+            redirect('pages/issue_report.php?id=' . $issueId);
+        }
+        redirect('pages/quick_issue.php?issued_id=' . $issueId);
     } catch (Throwable $e) {
         db_rollback();
         set_flash('danger', $e->getMessage());
@@ -244,6 +258,17 @@ $breadcrumbs = [['label' => 'Issue / Sell Blood']];
 include __DIR__ . '/../includes/layout_start.php';
 ?>
 
+<?php $justIssuedId = (int)($_GET['issued_id'] ?? 0); ?>
+<?php if ($justIssuedId > 0): ?>
+<div class="alert alert-success d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <div><i class="bi bi-check-circle-fill me-2"></i><strong>Blood Bag Issued Successfully!</strong> Stock deducted and payment/due recorded.</div>
+    <div class="d-flex gap-2">
+        <a href="<?= e(url('pages/issue_bill.php?id=' . $justIssuedId)) ?>" class="btn btn-sm btn-dark"><i class="bi bi-receipt me-1"></i>Print Bill</a>
+        <a href="<?= e(url('pages/issue_report.php?id=' . $justIssuedId)) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-file-earmark-medical me-1"></i>Print Cross Match Report</a>
+    </div>
+</div>
+<?php endif; ?>
+
 <form method="post" id="quickIssueForm">
     <?= csrf_field() ?>
     <input type="hidden" name="sub_token" value="<?= e(issue_submission_token('quick_issue')) ?>">
@@ -272,24 +297,24 @@ include __DIR__ . '/../includes/layout_start.php';
                         <label class="form-label small fw-semibold">Phone</label>
                         <input type="text" name="new_patient_phone" class="form-control form-control-sm" placeholder="0300-...">
                     </div>
-                    <div class="col-md-4">
+                    <div class="col-md-4" id="newPatBgWrap">
                         <label class="form-label small fw-semibold">Blood Group</label>
                         <select name="new_patient_blood_group" id="newPatBg" class="form-select form-select-sm">
                             <option value="">Auto / Any</option>
                             <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>"><?= e($bg) ?></option><?php endforeach; ?>
                         </select>
                     </div>
-                    <div class="col-md-4">
+                    <div class="col-md-4" id="newPatGenderWrap">
                         <label class="form-label small fw-semibold">Gender</label>
                         <select name="new_patient_gender" class="form-select form-select-sm">
                             <option value="Male">Male</option><option value="Female">Female</option><option value="Other">Other</option>
                         </select>
                     </div>
-                    <div class="col-md-4">
+                    <div class="col-md-4" id="newPatAgeWrap">
                         <label class="form-label small fw-semibold">Age</label>
                         <input type="number" name="new_patient_age" class="form-control form-control-sm" value="32" min="0" max="120">
                     </div>
-                    <div class="col-12">
+                    <div class="col-12" id="newPatDiagWrap">
                         <label class="form-label small fw-semibold">Diagnosis / Sale Note</label>
                         <input type="text" name="new_diagnosis" class="form-control form-control-sm" placeholder="e.g. Surgery / Anemia / Direct Sale">
                     </div>
@@ -316,7 +341,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         </select>
                         <input type="text" name="custom_hospital_name" id="qiCustomHospital" class="form-control form-control-sm" placeholder="Or type hospital name directly (ہسپتال کا نام)">
                     </div>
-                    <div class="col-md-6">
+                    <div class="col-md-6" id="qiDoctorWrap">
                         <label class="form-label small fw-semibold">Doctor / Attendant</label>
                         <input type="text" name="doctor_name" class="form-control form-control-sm" value="Attending Physician">
                     </div>
@@ -414,8 +439,8 @@ include __DIR__ . '/../includes/layout_start.php';
                     </div>
                 </div>
                 <div class="d-flex justify-content-between align-items-center border-top pt-2 mb-2">
-                    <span class="fw-bold">Net Total (<?= e(setting('currency_symbol', 'PKR')) ?>):</span>
-                    <span class="fs-5 fw-bold text-dark" id="sumNet">0.00</span>
+                    <span class="fw-bold">Net / Bill Total (<?= e(setting('currency_symbol', 'PKR')) ?>):</span>
+                    <input type="number" step="0.01" min="0" name="custom_total_amount" id="sumNet" class="form-control form-control-sm fw-bold text-end" style="width:130px;font-size:1.05rem;" value="0.00">
                 </div>
                 <div class="row g-2 mb-3">
                     <div class="col-6">
@@ -427,9 +452,23 @@ include __DIR__ . '/../includes/layout_start.php';
                         <input type="text" id="sumDue" class="form-control form-control-sm fw-bold text-danger bg-light" value="0.00" readonly>
                     </div>
                 </div>
-                <button type="submit" class="btn btn-blood btn-lg w-100">
-                    <i class="bi bi-printer me-2"></i>Issue Blood &amp; Print Report + Consent
-                </button>
+                <div class="d-grid gap-2">
+                    <div class="row g-2">
+                        <div class="col-6">
+                            <button type="submit" name="submit_action" value="issue_only" class="btn btn-blood w-100 fw-semibold py-2">
+                                <i class="bi bi-check2-circle me-1"></i>Issue Blood Bag
+                            </button>
+                        </div>
+                        <div class="col-6">
+                            <button type="submit" name="submit_action" value="issue_bill" class="btn btn-dark w-100 fw-semibold py-2">
+                                <i class="bi bi-receipt me-1"></i>Issue &amp; Print Bill
+                            </button>
+                        </div>
+                    </div>
+                    <button type="submit" name="submit_action" value="issue_report" class="btn btn-outline-secondary btn-sm w-100">
+                        <i class="bi bi-file-earmark-medical me-1"></i>Issue &amp; Print Cross Match Report + Consent
+                    </button>
+                </div>
             </div>
 
             <div class="bbms-card p-3">
@@ -452,7 +491,12 @@ include __DIR__ . '/../includes/layout_start.php';
                                     <div><span class="badge bg-danger-subtle text-danger">Due: <?= number_format((float)$ri['balance_amount'], 0) ?></span></div>
                                     <?php endif; ?>
                                 </td>
-                                <td><a href="<?= e(url('pages/issue_report.php?id=' . (int)$ri['id'])) ?>" class="btn btn-sm btn-outline-danger py-0 px-2"><i class="bi bi-printer"></i></a></td>
+                                <td>
+                                    <div class="d-flex gap-1">
+                                        <a href="<?= e(url('pages/issue_bill.php?id=' . (int)$ri['id'])) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" title="Print Bill"><i class="bi bi-receipt"></i></a>
+                                        <a href="<?= e(url('pages/issue_report.php?id=' . (int)$ri['id'])) ?>" class="btn btn-sm btn-outline-danger py-0 px-2" title="Print Cross Match Report"><i class="bi bi-printer"></i></a>
+                                    </div>
+                                </td>
                             </tr>
                             <?php endforeach; ?>
                             <?php if (empty($recentIssues)): ?><tr><td colspan="5" class="text-center text-muted py-3">No blood issues recorded yet.</td></tr><?php endif; ?>
@@ -473,12 +517,22 @@ document.addEventListener("DOMContentLoaded", function(){
     const newBox = document.getElementById("newPatFields");
     const exBox = document.getElementById("existingPatFields");
     const lblName = document.getElementById("lblPatName");
+    const newBgWrap = document.getElementById("newPatBgWrap");
+    const newGenderWrap = document.getElementById("newPatGenderWrap");
+    const newAgeWrap = document.getElementById("newPatAgeWrap");
+    const newDiagWrap = document.getElementById("newPatDiagWrap");
+    const doctorWrap = document.getElementById("qiDoctorWrap");
     function syncPatMode() {
+        const isBulk = pmBulk.checked;
         exBox.classList.toggle("d-none", !pmEx.checked);
         newBox.classList.toggle("d-none", pmEx.checked);
-        lblName.textContent = pmBulk.checked ? "Buyer / Hospital / Person Name *" : "Patient Full Name *";
+        lblName.textContent = isBulk ? "Buyer / Hospital / Person Name *" : "Patient Full Name *";
+        [newBgWrap, newGenderWrap, newAgeWrap, newDiagWrap, doctorWrap].forEach(function(el){
+            if (el) el.classList.toggle("d-none", isBulk);
+        });
     }
     [pmNew, pmEx, pmBulk].forEach(el => el.addEventListener("change", syncPatMode));
+    syncPatMode();
 
     // Hospital custom name UX helper
     const hospSel = document.getElementById("qiHospitalSelect");
@@ -522,14 +576,27 @@ document.addEventListener("DOMContentLoaded", function(){
     });
 
     const discEl = document.getElementById("inDiscount");
+    const netEl = document.getElementById("sumNet");
     const paidEl = document.getElementById("inPaid");
     const dueEl = document.getElementById("sumDue");
     const payMethodEl = document.getElementById("inPayMethod");
     let paidEdited = false;
+    let netEdited = false;
     paidEl.addEventListener("input", function(){ paidEdited = true; updateDue(); });
+    netEl.addEventListener("input", function(){
+        netEdited = true;
+        const net = Math.max(0, parseFloat(netEl.value || "0"));
+        const isDue = payMethodEl.value.toLowerCase().indexOf("due") !== -1;
+        if (isDue) {
+            paidEl.value = "0.00";
+        } else if (!paidEdited) {
+            paidEl.value = net.toFixed(2);
+        }
+        updateDue();
+    });
 
     function updateDue() {
-        const net = parseFloat(document.getElementById("sumNet").textContent || "0");
+        const net = Math.max(0, parseFloat(netEl.value || "0"));
         const paid = Math.max(0, Math.min(net, parseFloat(paidEl.value || "0")));
         dueEl.value = Math.max(0, net - paid).toFixed(2);
     }
@@ -541,10 +608,13 @@ document.addEventListener("DOMContentLoaded", function(){
             sub += parseFloat(cb.getAttribute("data-price") || "0");
         });
         const disc = Math.max(0, parseFloat(discEl.value || "0"));
-        const net = Math.max(0, sub - disc);
+        const calcNet = Math.max(0, sub - disc);
         document.getElementById("sumCount").textContent = count;
         document.getElementById("sumSubtotal").textContent = sub.toFixed(2);
-        document.getElementById("sumNet").textContent = net.toFixed(2);
+        if (!netEdited) {
+            netEl.value = calcNet.toFixed(2);
+        }
+        const net = Math.max(0, parseFloat(netEl.value || "0"));
         const isDue = payMethodEl.value.toLowerCase().indexOf("due") !== -1;
         if (isDue) {
             paidEl.value = "0.00";
@@ -563,16 +633,16 @@ document.addEventListener("DOMContentLoaded", function(){
         recalcTotals();
     });
     document.getElementById("availBagsTable").addEventListener("change", function(e){
-        if (e.target.classList.contains("bag-chk")) recalcTotals();
+        if (e.target.classList.contains("bag-chk")) { netEdited = false; recalcTotals(); }
     });
-    discEl.addEventListener("input", recalcTotals);
+    discEl.addEventListener("input", function(){ netEdited = false; recalcTotals(); });
 
     // Allow clicking row to toggle checkbox
     document.getElementById("availBagsTable").addEventListener("click", function(e){
         const tr = e.target.closest("tr.bag-row");
         if (!tr || e.target.tagName === "INPUT") return;
         const cb = tr.querySelector(".bag-chk");
-        if (cb) { cb.checked = !cb.checked; recalcTotals(); }
+        if (cb) { cb.checked = !cb.checked; netEdited = false; recalcTotals(); }
     });
 });
 </script>';

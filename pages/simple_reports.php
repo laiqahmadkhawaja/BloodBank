@@ -242,7 +242,12 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td class="text-end fw-semibold"><?= format_money($sr['total_amount']) ?></td>
                     <td class="text-end text-success"><?= format_money($sr['paid_amount']) ?></td>
                     <td class="text-end fw-bold <?= (float)$sr['balance_amount'] > 0 ? 'text-danger' : 'text-muted' ?>"><?= (float)$sr['balance_amount'] > 0 ? format_money($sr['balance_amount']) : '—' ?></td>
-                    <td><a href="<?= e(url('pages/issue_report.php?id=' . (int)$sr['issue_id'])) ?>" class="btn btn-sm btn-outline-danger py-0 px-2"><i class="bi bi-printer"></i></a></td>
+                    <td>
+                        <div class="d-flex gap-1">
+                            <a href="<?= e(url('pages/issue_bill.php?id=' . (int)$sr['issue_id'])) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" title="Print Bill"><i class="bi bi-receipt"></i></a>
+                            <a href="<?= e(url('pages/issue_report.php?id=' . (int)$sr['issue_id'])) ?>" class="btn btn-sm btn-outline-danger py-0 px-2" title="Print Report"><i class="bi bi-printer"></i></a>
+                        </div>
+                    </td>
                 </tr>
                 <?php endforeach; ?>
                 <?php if (empty($salesRows)): ?><tr><td colspan="9" class="text-center text-muted py-4">No sales/issues in selected date range.</td></tr><?php endif; ?>
@@ -270,7 +275,10 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td>
                         <code><?= e($di['invoice_number']) ?></code>
                         <?php if ($di['issue_id']): ?>
-                        <div><a href="<?= e(url('pages/issue_report.php?id=' . (int)$di['issue_id'])) ?>" class="small text-decoration-none"><?= e($di['voucher_number']) ?></a></div>
+                        <div class="d-flex gap-2 align-items-center">
+                            <a href="<?= e(url('pages/issue_bill.php?id=' . (int)$di['issue_id'])) ?>" class="small text-decoration-none"><i class="bi bi-receipt"></i> Bill</a>
+                            <a href="<?= e(url('pages/issue_report.php?id=' . (int)$di['issue_id'])) ?>" class="small text-decoration-none text-danger"><?= e($di['voucher_number']) ?></a>
+                        </div>
                         <?php endif; ?>
                     </td>
                     <td>

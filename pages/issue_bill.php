@@ -1,0 +1,203 @@
+<?php
+require_once __DIR__ . '/../includes/init.php';
+require_once __DIR__ . '/../includes/simple_ops.php';
+require_perm('issues.view');
+
+bbms_simple_defaults_ensure();
+$issueId = (int)($_GET['id'] ?? 0);
+$issue = db_fetch_one(
+    "SELECT bi.*, p.patient_code, p.full_name AS patient_name, p.gender, p.age_years, p.blood_group AS patient_bg, p.contact_phone,
+            h.hospital_name, u.full_name AS issued_by_name, br.request_code, br.special_requirements
+     FROM blood_issues bi
+     INNER JOIN patients p ON p.id = bi.patient_id
+     INNER JOIN hospitals h ON h.id = bi.hospital_id
+     INNER JOIN blood_requests br ON br.id = bi.request_id
+     LEFT JOIN users u ON u.id = bi.issued_by
+     WHERE bi.id = ?",
+    [$issueId],
+    'i'
+);
+
+if (!$issue) {
+    set_flash('warning', 'Issue record not found.');
+    redirect('pages/quick_issue.php');
+}
+
+$items = db_fetch_all(
+    "SELECT bii.*, bc.name AS comp_name, bc.short_code AS comp_code, bc.default_price, bu.volume_ml
+     FROM blood_issue_items bii
+     INNER JOIN blood_components bc ON bc.id = bii.component_id
+     INNER JOIN blood_units bu ON bu.id = bii.blood_unit_id
+     WHERE bii.issue_id = ?
+     ORDER BY bii.id ASC",
+    [$issueId],
+    'i'
+);
+foreach ($items as &$it) {
+    $it['_method'] = bbms_unit_screening_method((int)$it['blood_unit_id']);
+}
+unset($it);
+
+$invoice = db_fetch_one("SELECT * FROM invoices WHERE issue_id = ? AND is_deleted = 0 ORDER BY id DESC LIMIT 1", [$issueId], 'i');
+$invItems = $invoice ? db_fetch_all("SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY id ASC", [(int)$invoice['id']], 'i') : [];
+$invItemByUnit = [];
+foreach ($invItems as $ii) {
+    if (!empty($ii['blood_unit_id'])) {
+        $invItemByUnit[(int)$ii['blood_unit_id']] = (float)$ii['line_total'];
+    }
+}
+$payments = $invoice ? db_fetch_all("SELECT * FROM payments WHERE invoice_id = ? AND status != 'Voided' ORDER BY id ASC", [(int)$invoice['id']], 'i') : [];
+
+$centerTitle = (string)setting('report_center_title', setting('blood_bank_name', 'LIFE LINE BLOOD BANK'));
+$centerSub = (string)setting('report_center_subtitle', '24/7 Blood Bank Service Provider');
+$footerAddr = (string)setting('report_footer_address', setting('blood_bank_address', ''));
+$cur = (string)setting('currency_symbol', 'PKR');
+
+$payStatus = $invoice ? $invoice['status'] : 'Paid';
+$statusClass = match ($payStatus) {
+    'Paid' => 'border-success text-success',
+    'Partially Paid' => 'border-warning text-warning',
+    default => 'border-danger text-danger',
+};
+$statusLabel = match ($payStatus) {
+    'Paid' => 'PAID',
+    'Partially Paid' => 'PARTIALLY PAID (DUE)',
+    default => 'DUE / UNPAID',
+};
+
+$page_title = 'Blood Issue Bill — ' . ($invoice['invoice_number'] ?? $issue['voucher_number']);
+$page_subtitle = 'Printable Blood Issue Bill & Payment Summary';
+$breadcrumbs = [['label' => 'Issue / Sell Blood', 'url' => 'pages/quick_issue.php'], ['label' => 'Bill ' . ($invoice['invoice_number'] ?? $issue['voucher_number'])]];
+include __DIR__ . '/../includes/layout_start.php';
+?>
+
+<style>
+@page { size: A4 portrait; margin: 10mm; }
+@media print {
+    .bbms-sidebar, .bbms-topbar, .no-print, .bbms-breadcrumb, .bbms-toast-container { display: none !important; }
+    .bbms-main, .bbms-content { margin: 0 !important; padding: 0 !important; }
+    body { background: #fff !important; }
+    .bill-sheet { box-shadow: none !important; border: 1.5px solid #222 !important; max-width: 100% !important; }
+}
+.bill-sheet {
+    background: #fff;
+    border: 1.5px solid #2c3e50;
+    border-radius: 6px;
+    padding: 20px 24px;
+    max-width: 760px;
+    margin: 0 auto;
+    color: #111;
+}
+.pay-stamp {
+    display: inline-block;
+    border: 2px solid;
+    border-radius: 6px;
+    padding: 3px 12px;
+    font-weight: 800;
+    font-size: 0.9rem;
+    letter-spacing: 0.6px;
+}
+</style>
+
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3 no-print mx-auto" style="max-width:760px;">
+    <a href="<?= e(url('pages/quick_issue.php')) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Back to Issue / Sale</a>
+    <div class="d-flex gap-2">
+        <a href="<?= e(url('pages/issue_report.php?id=' . $issueId)) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-file-earmark-medical me-1"></i>Cross Match Report + Consent</a>
+        <button type="button" onclick="window.print()" class="btn btn-blood"><i class="bi bi-printer me-1"></i>Print Bill</button>
+    </div>
+</div>
+
+<div class="bill-sheet">
+    <div class="d-flex justify-content-between align-items-start border-bottom border-dark pb-2 mb-3">
+        <div>
+            <h4 class="fw-bold text-uppercase mb-0"><?= e($centerTitle) ?></h4>
+            <div class="small text-muted"><?= e($centerSub) ?></div>
+            <?php if ($footerAddr !== ''): ?>
+            <div class="small text-muted" style="font-size:0.78rem;"><?= e($footerAddr) ?></div>
+            <?php endif; ?>
+        </div>
+        <div class="text-end">
+            <div class="fw-bold text-uppercase text-danger" style="font-size:1.05rem;">BLOOD ISSUE BILL</div>
+            <div class="small"><strong>Bill #:</strong> <?= e($invoice['invoice_number'] ?? $issue['voucher_number']) ?></div>
+            <div class="small"><strong>Issue #:</strong> <?= e($issue['issue_code']) ?></div>
+            <div class="small"><strong>Date:</strong> <?= e(format_datetime($issue['issue_datetime'])) ?></div>
+        </div>
+    </div>
+
+    <div class="row g-2 small bg-light border rounded p-2 mb-3">
+        <div class="col-md-6"><strong>Hospital / Counter:</strong> <?= e($issue['hospital_name']) ?></div>
+        <div class="col-md-6"><strong>Buyer / Patient:</strong> <?= e($issue['patient_name']) ?></div>
+        <div class="col-md-4"><strong>Phone:</strong> <?= e($issue['contact_phone'] ?: '—') ?></div>
+        <div class="col-md-4"><strong>Received By:</strong> <?= e($issue['received_by']) ?></div>
+        <div class="col-md-4"><strong>Cross Match:</strong> <?= e($issue['special_requirements'] ?: 'Cross Match Compatible') ?></div>
+    </div>
+
+    <table class="table table-bordered table-sm align-middle small mb-3">
+        <thead class="table-light">
+            <tr>
+                <th>#</th>
+                <th>Bag #</th>
+                <th>Blood Group</th>
+                <th>Component</th>
+                <th>Screening</th>
+                <th>Expiry Date</th>
+                <th class="text-end">Amount (<?= e($cur) ?>)</th>
+            </tr>
+        </thead>
+        <tbody>
+            <?php foreach ($items as $idx => $it):
+                $lineAmt = $invItemByUnit[(int)$it['blood_unit_id']] ?? ((float)$it['default_price']);
+            ?>
+            <tr>
+                <td><?= $idx + 1 ?></td>
+                <td class="fw-bold"><?= e($it['unit_barcode']) ?></td>
+                <td class="fw-bold text-danger"><?= e($it['blood_group']) ?></td>
+                <td><?= e($it['comp_name']) ?> (<?= e($it['comp_code']) ?>)</td>
+                <td><?= e($it['_method']) ?></td>
+                <td><?= e(format_date($it['expiry_date'])) ?></td>
+                <td class="text-end fw-semibold"><?= number_format($lineAmt, 2) ?></td>
+            </tr>
+            <?php endforeach; ?>
+        </tbody>
+    </table>
+
+    <div class="row align-items-end g-3">
+        <div class="col-md-7">
+            <div class="pay-stamp <?= $statusClass ?> mb-2"><?= e($statusLabel) ?></div>
+            <?php if (!empty($payments)): ?>
+            <div class="small text-muted">
+                <strong>Payments:</strong>
+                <?php foreach ($payments as $p): ?>
+                    <div><?= e($p['receipt_number']) ?> &mdash; <?= e($p['payment_method']) ?>: <?= format_money($p['amount']) ?> (<?= e(format_date($p['payment_date'])) ?>)</div>
+                <?php endforeach; ?>
+            </div>
+            <?php endif; ?>
+            <?php if (!empty($issue['notes'])): ?>
+            <div class="small text-muted mt-1"><strong>Note:</strong> <?= e($issue['notes']) ?></div>
+            <?php endif; ?>
+        </div>
+        <div class="col-md-5">
+            <table class="table table-sm table-borderless small mb-0">
+                <tr><td class="text-muted">Total Bags:</td><td class="text-end fw-bold"><?= count($items) ?></td></tr>
+                <tr><td class="text-muted">Subtotal:</td><td class="text-end"><?= format_money($invoice['subtotal'] ?? 0) ?></td></tr>
+                <?php if ((float)($invoice['discount_amount'] ?? 0) > 0): ?>
+                <tr><td class="text-muted">Discount:</td><td class="text-end">- <?= format_money($invoice['discount_amount']) ?></td></tr>
+                <?php endif; ?>
+                <tr class="border-top"><td class="fw-bold">Net Total:</td><td class="text-end fw-bold fs-6"><?= format_money($invoice['total_amount'] ?? 0) ?></td></tr>
+                <tr><td class="text-success fw-semibold">Paid Amount:</td><td class="text-end text-success fw-bold"><?= format_money($invoice['paid_amount'] ?? 0) ?></td></tr>
+                <tr><td class="text-danger fw-bold">Due / Balance:</td><td class="text-end text-danger fw-bold fs-6"><?= format_money($invoice['balance_amount'] ?? 0) ?></td></tr>
+            </table>
+        </div>
+    </div>
+
+    <div class="row mt-4 pt-2 small">
+        <div class="col-6">
+            <div class="border-top pt-1 text-center" style="max-width:220px;">Receiver Signature</div>
+        </div>
+        <div class="col-6 text-end">
+            <div class="border-top pt-1 text-center ms-auto" style="max-width:220px;">Issued By: <?= e($issue['issued_by_name'] ?? 'Staff') ?></div>
+        </div>
+    </div>
+</div>
+
+<?php include __DIR__ . '/../includes/layout_end.php'; ?>
