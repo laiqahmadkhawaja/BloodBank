@@ -190,10 +190,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         foreach ($selectedUnits as $u) {
             $method = bbms_unit_screening_method((int)$u['id']);
             $uBg = $u['confirmed_blood_group'] ?: $u['initial_blood_group'];
+            $dispBag = bbms_display_bag_no($u['barcode']);
+            $bagDescPart = $dispBag !== '' ? " - Bag {$dispBag}" : " - No Bag #";
             db_insert(
                 "INSERT INTO invoice_items (invoice_id, item_type, description, blood_unit_id, quantity, unit_price, line_total)
                  VALUES (?, 'Blood Unit', ?, ?, 1, ?, ?)",
-                [$invId, "{$u['comp_name']} ({$uBg}) - Bag {$u['barcode']} [{$method}]", (int)$u['id'], $u['_sale_price'], $u['_sale_price']]
+                [$invId, "{$u['comp_name']} ({$uBg}){$bagDescPart} [{$method}]", (int)$u['id'], $u['_sale_price'], $u['_sale_price']]
             );
         }
         if ($actualPaid > 0) {
@@ -382,12 +384,12 @@ include __DIR__ . '/../includes/layout_start.php';
                             </tr>
                         </thead>
                         <tbody>
-                            <?php foreach ($availableUnits as $au): ?>
-                            <tr class="bag-row" data-bg="<?= e($au['_bg']) ?>" data-search="<?= e(strtolower($au['barcode'] . ' ' . $au['_bg'] . ' ' . $au['comp_code'] . ' ' . $au['_method'])) ?>">
+                            <?php foreach ($availableUnits as $au): $dispBag = bbms_display_bag_no($au['barcode']); ?>
+                            <tr class="bag-row" data-bg="<?= e($au['_bg']) ?>" data-search="<?= e(strtolower(($dispBag !== '' ? $dispBag : 'no bag') . ' ' . $au['_bg'] . ' ' . $au['comp_code'] . ' ' . $au['_method'])) ?>">
                                 <td>
                                     <input type="checkbox" class="form-check-input bag-chk" name="unit_ids[]" value="<?= (int)$au['id'] ?>" data-price="<?= e($au['_price']) ?>">
                                 </td>
-                                <td><code><?= e($au['barcode']) ?></code></td>
+                                <td><?= $dispBag !== '' ? '<code>' . e($dispBag) . '</code>' : '<span class="text-muted">—</span>' ?></td>
                                 <td><?= blood_group_badge($au['_bg']) ?></td>
                                 <td><?= e($au['comp_code']) ?> <span class="text-muted">(<?= (int)$au['volume_ml'] ?>mL)</span></td>
                                 <td><span class="badge bg-light text-dark border"><?= e($au['_method']) ?></span></td>
@@ -434,7 +436,10 @@ include __DIR__ . '/../includes/layout_start.php';
                     <div class="col-6">
                         <label class="form-label small mb-0">Payment Method</label>
                         <select name="payment_method" id="inPayMethod" class="form-select form-select-sm">
-                            <?php foreach ($paymentMethods as $pm): ?><option value="<?= e($pm['item_label']) ?>"><?= e($pm['item_label']) ?></option><?php endforeach; ?>
+                            <?php foreach ($paymentMethods as $pm):
+                                $pmLabel = $pm['item_label'];
+                                $pmText = (strcasecmp($pmLabel, 'Due') === 0) ? 'Due — Receivable (رقم لینی ہے)' : $pmLabel;
+                            ?><option value="<?= e($pmLabel) ?>"><?= e($pmText) ?></option><?php endforeach; ?>
                         </select>
                     </div>
                 </div>
@@ -488,7 +493,7 @@ include __DIR__ . '/../includes/layout_start.php';
                                 <td>
                                     <?= format_money($ri['total_amount'] ?? 0) ?>
                                     <?php if ((float)($ri['balance_amount'] ?? 0) > 0): ?>
-                                    <div><span class="badge bg-danger-subtle text-danger">Due: <?= number_format((float)$ri['balance_amount'], 0) ?></span></div>
+                                    <div><span class="badge bg-primary-subtle text-primary border border-primary-subtle">Receivable Due: <?= number_format((float)$ri['balance_amount'], 0) ?></span></div>
                                     <?php endif; ?>
                                 </td>
                                 <td>

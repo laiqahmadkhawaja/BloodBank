@@ -292,7 +292,12 @@ include __DIR__ . '/../includes/layout_start.php';
                         <td><strong><?= e($inv['hospital_name']) ?></strong><div class="text-muted"><?= e($inv['patient_name'] ?: '') ?></div></td>
                         <td><?= format_money($inv['total_amount']) ?></td>
                         <td class="text-success"><?= format_money($inv['paid_amount']) ?></td>
-                        <td class="fw-bold text-danger"><?= format_money($inv['balance_amount']) ?></td>
+                        <td class="fw-bold <?= (float)$inv['balance_amount'] > 0 ? 'text-primary' : 'text-muted' ?>">
+                            <?= format_money($inv['balance_amount']) ?>
+                            <?php if ((float)$inv['balance_amount'] > 0): ?>
+                                <div><span class="badge bg-primary-subtle text-primary border border-primary-subtle" style="font-size:0.65rem;">Receivable (لینے ہیں)</span></div>
+                            <?php endif; ?>
+                        </td>
                         <td><?= status_badge($inv['status']) ?></td>
                         <td><a href="<?= e(url('pages/finance.php?print_invoice=' . $inv['id'])) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-printer"></i></a></td>
                     </tr>
@@ -361,7 +366,7 @@ include __DIR__ . '/../includes/layout_start.php';
                 </div>
                 <div class="row g-2 mb-2">
                     <div class="col-6"><label class="form-label small fw-semibold">Amount *</label><input type="number" step="0.01" name="amount" class="form-control form-control-sm" required></div>
-                    <div class="col-6"><label class="form-label small fw-semibold">Paid Through</label><select name="payment_method" class="form-select form-select-sm"><?php foreach ($payMethods as $pm): ?><option value="<?= e($pm['item_label']) ?>"><?= e($pm['item_label']) ?></option><?php endforeach; ?></select></div>
+                    <div class="col-6"><label class="form-label small fw-semibold">Paid Through</label><select name="payment_method" class="form-select form-select-sm"><?php foreach ($payMethods as $pm): $pmL = $pm['item_label']; $pmT = strcasecmp($pmL, 'Due') === 0 ? 'Due — Payable (رقم دینی ہے)' : $pmL; ?><option value="<?= e($pmL) ?>"><?= e($pmT) ?></option><?php endforeach; ?></select></div>
                 </div>
                 <div class="mb-2"><label class="form-label small fw-semibold">Vendor / Payee</label><input type="text" name="vendor_name" class="form-control form-control-sm"></div>
                 <div class="mb-2"><label class="form-label small fw-semibold">Reference #</label><input type="text" name="reference_no" class="form-control form-control-sm"></div>
@@ -391,7 +396,12 @@ include __DIR__ . '/../includes/layout_start.php';
                         <td><?= e($ex['category']) ?></td>
                         <td><strong><?= e($ex['vendor_name'] ?: '—') ?></strong><div class="text-muted"><?= e($ex['description']) ?></div></td>
                         <td class="fw-bold"><?= format_money($ex['amount']) ?></td>
-                        <td><?= status_badge($ex['status']) ?></td>
+                        <td>
+                            <?= status_badge($ex['status']) ?>
+                            <?php if (stripos((string)($ex['payment_method'] ?? ''), 'Due') !== false): ?>
+                                <div class="mt-1"><span class="badge bg-danger-subtle text-danger border border-danger-subtle" style="font-size:0.65rem;">Payable Due (دینے ہیں)</span></div>
+                            <?php endif; ?>
+                        </td>
                         <td>
                             <?php if ($ex['status'] === 'Pending Approval' && has_perm('finance.approve')): ?>
                             <form method="post"><?= csrf_field() ?><input type="hidden" name="action" value="approve_expense"><input type="hidden" name="expense_id" value="<?= (int)$ex['id'] ?>"><button class="btn btn-sm btn-success">Approve</button></form>

@@ -49,9 +49,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $gender = trim((string)($_POST['new_gender'] ?? 'Male'));
             $dobInput = trim((string)($_POST['new_dob'] ?? ''));
             $age = (int)($_POST['new_age'] ?? 26);
-
-            if ($dobInput !== '' && strtotime($dobInput) !== false) {
-                $dob = date('Y-m-d', strtotime($dobInput));
+            $parsedDob = bbms_parse_date($dobInput);
+            if ($parsedDob !== null) {
+                $dob = $parsedDob;
             } else {
                 $age = max(18, min(65, $age ?: 26));
                 $dob = date('Y-m-d', strtotime("-{$age} years"));
@@ -104,9 +104,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         $shelfDays = (int)($comp['default_shelf_life_days'] ?? 35);
-        $expDate = ($expDateInput !== '' && strtotime($expDateInput) !== false)
-            ? date('Y-m-d', strtotime($expDateInput))
-            : date('Y-m-d', strtotime("+{$shelfDays} days"));
+        $expDate = bbms_parse_date($expDateInput, date('Y-m-d', strtotime("+{$shelfDays} days")))
+            ?: date('Y-m-d', strtotime("+{$shelfDays} days"));
         $mainLocId = bbms_get_main_available_location_id();
         $qr = json_encode(['unit' => $bagCode, 'don' => $donCode, 'bg' => $donor['blood_group'], 'exp' => $expDate, 'method' => $screeningMethod]);
 
@@ -222,8 +221,8 @@ include __DIR__ . '/../includes/layout_start.php';
                                 <input type="number" name="new_age" id="qdAge" class="form-control" value="26" min="18" max="65">
                             </div>
                             <div class="col-md-3">
-                                <label class="form-label small fw-semibold">Date of Birth</label>
-                                <input type="date" name="new_dob" id="qdDob" class="form-control" value="<?= e(date('Y-m-d', strtotime('-26 years'))) ?>">
+                                <label class="form-label small fw-semibold">Date of Birth (DD/MM/YYYY)</label>
+                                <input type="text" name="new_dob" id="qdDob" data-pk-date="1" class="form-control" value="<?= e(date('d/m/Y', strtotime('-26 years'))) ?>" placeholder="DD/MM/YYYY">
                             </div>
                             <div class="col-md-4">
                                 <label class="form-label small fw-semibold">City</label>
@@ -267,8 +266,8 @@ include __DIR__ . '/../includes/layout_start.php';
                             </select>
                         </div>
                         <div class="col-md-4">
-                            <label class="form-label small fw-semibold">Expiry Date</label>
-                            <input type="date" name="expiry_date" id="qdExpiry" class="form-control" value="<?= e(date('Y-m-d', strtotime('+35 days'))) ?>" required>
+                            <label class="form-label small fw-semibold">Expiry Date (DD/MM/YYYY)</label>
+                            <input type="text" name="expiry_date" id="qdExpiry" data-pk-date="1" class="form-control" value="<?= e(date('d/m/Y', strtotime('+35 days'))) ?>" placeholder="DD/MM/YYYY" required>
                         </div>
                         <div class="col-md-4">
                             <label class="form-label small">Bag Volume (mL)</label>
@@ -342,9 +341,9 @@ include __DIR__ . '/../includes/layout_start.php';
                 <table class="table table-sm align-middle mb-0" style="font-size:0.8rem;">
                     <thead><tr><th>Bag #</th><th>Donor / BG</th><th>Method</th><th>Status</th></tr></thead>
                     <tbody>
-                        <?php foreach ($recentDonations as $rd): ?>
+                        <?php foreach ($recentDonations as $rd): $rdBag = bbms_display_bag_no($rd['barcode']); ?>
                         <tr>
-                            <td class="fw-semibold"><code><?= e($rd['barcode']) ?></code><br><span class="text-muted" style="font-size:0.7rem;">Exp: <?= e(format_date($rd['expiry_date'])) ?></span></td>
+                            <td class="fw-semibold"><?= $rdBag !== '' ? '<code>' . e($rdBag) . '</code>' : '<span class="text-muted">No Bag #</span>' ?><br><span class="text-muted" style="font-size:0.7rem;">Exp: <?= e(format_date($rd['expiry_date'])) ?></span></td>
                             <td><?= e($rd['donor_name']) ?><br><?= blood_group_badge($rd['confirmed_blood_group'] ?: $rd['initial_blood_group']) ?></td>
                             <td><span class="badge bg-light text-dark border"><?= e(bbms_unit_screening_method((int)$rd['unit_id'])) ?></span></td>
                             <td><?= status_badge($rd['inventory_status']) ?></td>
@@ -381,6 +380,25 @@ document.addEventListener("DOMContentLoaded", function(){
     mNew.addEventListener("change", syncDonorMode);
     mEx.addEventListener("change", syncDonorMode);
 
+    function fmtPkDate(d) {
+        return String(d.getDate()).padStart(2, "0") + "/" + String(d.getMonth() + 1).padStart(2, "0") + "/" + d.getFullYear();
+    }
+    function parsePkDate(val) {
+        const m = String(val || "").trim().match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+        if (m) {
+            let y = parseInt(m[3], 10);
+            if (y < 100) y += 2000;
+            const d = new Date(y, parseInt(m[2], 10) - 1, parseInt(m[1], 10));
+            return isNaN(d.getTime()) ? null : d;
+        }
+        const iso = String(val || "").trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (iso) {
+            const d = new Date(parseInt(iso[1], 10), parseInt(iso[2], 10) - 1, parseInt(iso[3], 10));
+            return isNaN(d.getTime()) ? null : d;
+        }
+        return null;
+    }
+
     const ageEl = document.getElementById("qdAge");
     const dobEl = document.getElementById("qdDob");
     ageEl.addEventListener("input", function(){
@@ -388,12 +406,13 @@ document.addEventListener("DOMContentLoaded", function(){
         if (a >= 16 && a <= 80) {
             const d = new Date();
             d.setFullYear(d.getFullYear() - a);
-            dobEl.value = d.toISOString().slice(0, 10);
+            dobEl.value = fmtPkDate(d);
+            dobEl.dispatchEvent(new Event("change", { bubbles: true }));
         }
     });
     dobEl.addEventListener("change", function(){
-        if (!this.value) return;
-        const b = new Date(this.value);
+        const b = parsePkDate(this.value);
+        if (!b) return;
         const now = new Date();
         let age = now.getFullYear() - b.getFullYear();
         const m = now.getMonth() - b.getMonth();
@@ -408,7 +427,8 @@ document.addEventListener("DOMContentLoaded", function(){
         const days = parseInt(opt.getAttribute("data-shelf") || "35", 10);
         const d = new Date();
         d.setDate(d.getDate() + days);
-        expEl.value = d.toISOString().slice(0, 10);
+        expEl.value = fmtPkDate(d);
+        expEl.dispatchEvent(new Event("change", { bubbles: true }));
     });
 
     const stepsMap = ' . $methodsJson . ';

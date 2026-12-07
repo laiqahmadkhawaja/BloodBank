@@ -132,12 +132,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 $roles = db_fetch_all("SELECT * FROM roles ORDER BY id ASC");
 $users = db_fetch_all(
-    "SELECT u.*, GROUP_CONCAT(r.role_name ORDER BY r.id SEPARATOR ', ') AS role_names, GROUP_CONCAT(r.id) AS role_id_list
+    "SELECT u.*,
+            (SELECT GROUP_CONCAT(r.role_name ORDER BY r.id SEPARATOR ', ') FROM user_roles ur INNER JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id) AS role_names,
+            (SELECT GROUP_CONCAT(r.id ORDER BY r.id) FROM user_roles ur INNER JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id) AS role_id_list
      FROM users u
-     LEFT JOIN user_roles ur ON ur.user_id = u.id
-     LEFT JOIN roles r ON r.id = ur.role_id
      WHERE u.is_deleted = 0
-     GROUP BY u.id
      ORDER BY u.id ASC"
 );
 

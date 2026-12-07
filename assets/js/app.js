@@ -192,4 +192,78 @@
     document.querySelectorAll('[data-qrcode]').forEach(function (el) {
         window.renderQrSVG(el, el.getAttribute('data-qrcode'), parseInt(el.getAttribute('data-qr-cell') || '3', 10));
     });
+
+    // Pakistani DD/MM/YYYY Date Input Enhancer (never flips to US MM/DD/YYYY)
+    window.initPkDates = function (root) {
+        (root || document).querySelectorAll('input[data-pk-date="1"]').forEach(function (inp) {
+            if (inp.dataset.pkWired === '1') return;
+            inp.dataset.pkWired = '1';
+            inp.setAttribute('placeholder', 'dd/mm/yyyy');
+
+            const mIso = (inp.value || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+            if (mIso) {
+                inp.value = mIso[3] + '/' + mIso[2] + '/' + mIso[1];
+            }
+
+            let wrap = inp.closest('.pk-date-wrap');
+            let btn, picker;
+            if (!wrap) {
+                wrap = document.createElement('div');
+                wrap.className = 'input-group input-group-sm pk-date-wrap';
+                inp.parentNode.insertBefore(wrap, inp);
+                wrap.appendChild(inp);
+
+                picker = document.createElement('input');
+                picker.type = 'date';
+                picker.tabIndex = -1;
+                picker.style.cssText = 'position:absolute;opacity:0;width:0;height:0;pointer-events:none;';
+                btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'btn btn-outline-secondary';
+                btn.title = 'Pick Date';
+                btn.innerHTML = '<i class="bi bi-calendar3"></i>';
+                wrap.appendChild(btn);
+                wrap.appendChild(picker);
+            } else {
+                btn = wrap.querySelector('button');
+                picker = wrap.querySelector('input[type="date"]');
+            }
+
+            function toIso(dmy) {
+                const m = (dmy || '').trim().match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+                if (!m) return '';
+                let y = parseInt(m[3], 10);
+                if (y < 100) y += 2000;
+                return y + '-' + String(m[2]).padStart(2, '0') + '-' + String(m[1]).padStart(2, '0');
+            }
+
+            if (btn && picker) {
+                btn.addEventListener('click', function () {
+                    const iso = toIso(inp.value);
+                    if (iso) picker.value = iso;
+                    if (picker.showPicker) {
+                        picker.showPicker();
+                    } else {
+                        picker.click();
+                    }
+                });
+                picker.addEventListener('change', function () {
+                    const m = (picker.value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+                    if (m) {
+                        inp.value = m[3] + '/' + m[2] + '/' + m[1];
+                        inp.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
+                });
+            }
+            inp.addEventListener('blur', function () {
+                const m = (inp.value || '').trim().match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+                if (m) {
+                    let y = parseInt(m[3], 10);
+                    if (y < 100) y += 2000;
+                    inp.value = String(m[1]).padStart(2, '0') + '/' + String(m[2]).padStart(2, '0') + '/' + y;
+                }
+            });
+        });
+    };
+    window.initPkDates(document);
 })();

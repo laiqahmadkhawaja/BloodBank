@@ -71,8 +71,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-$fromDate = trim((string)($_GET['from'] ?? date('Y-m-01')));
-$toDate = trim((string)($_GET['to'] ?? date('Y-m-d')));
+$fromDate = bbms_parse_date((string)($_GET['from'] ?? ''), date('Y-m-01')) ?: date('Y-m-01');
+$toDate = bbms_parse_date((string)($_GET['to'] ?? ''), date('Y-m-d')) ?: date('Y-m-d');
 $tab = trim((string)($_GET['tab'] ?? 'sales')); // sales | due | stock | purchases
 
 // Sales / Issues Summary (ONLY_FULL_GROUP_BY safe)
@@ -158,16 +158,16 @@ $stockInRows = db_fetch_all(
 
 if (isset($_GET['export']) && $_GET['export'] === 'csv') {
     if ($tab === 'stock') {
-        $csv = array_map(fn($r) => [$r['barcode'], $r['confirmed_blood_group'] ?: $r['initial_blood_group'], $r['comp_code'], bbms_unit_screening_method((int)$r['id']), $r['source_name'], $r['expiry_date'], $r['days_left'], $r['inventory_status']], $stockRows);
+        $csv = array_map(fn($r) => [bbms_display_bag_no($r['barcode']), $r['confirmed_blood_group'] ?: $r['initial_blood_group'], $r['comp_code'], bbms_unit_screening_method((int)$r['id']), $r['source_name'], format_date($r['expiry_date']), $r['days_left'], $r['inventory_status']], $stockRows);
         stream_csv('stock_expiry_report.csv', ['Bag #', 'Blood Group', 'Component', 'Screening', 'Source', 'Expiry Date', 'Days Left', 'Status'], $csv);
     } elseif ($tab === 'purchases') {
-        $csv = array_map(fn($r) => [$r['collection_datetime'], $r['barcode'], $r['confirmed_blood_group'] ?: $r['initial_blood_group'], $r['comp_code'], $r['donor_type'], $r['source_name'], $r['expiry_date'], $r['inventory_status']], $stockInRows);
+        $csv = array_map(fn($r) => [format_date($r['collection_datetime']), bbms_display_bag_no($r['barcode']), $r['confirmed_blood_group'] ?: $r['initial_blood_group'], $r['comp_code'], $r['donor_type'], $r['source_name'], format_date($r['expiry_date']), $r['inventory_status']], $stockInRows);
         stream_csv('stock_in_report.csv', ['Date', 'Bag #', 'Blood Group', 'Component', 'Type', 'Donor/Supplier', 'Expiry', 'Status'], $csv);
     } elseif ($tab === 'due') {
-        $csv = array_map(fn($r) => [$r['invoice_date'], $r['invoice_number'], $r['voucher_number'] ?? '', $r['patient_name'] ?? '', $r['contact_phone'] ?? '', $r['hospital_name'], $r['bags_list'] ?? '', $r['total_amount'], $r['paid_amount'], $r['balance_amount']], $dueInvoices);
-        stream_csv('due_payments_report.csv', ['Date', 'Invoice #', 'Voucher #', 'Patient/Buyer', 'Phone', 'Hospital', 'Bags', 'Total', 'Paid', 'Due Balance'], $csv);
+        $csv = array_map(fn($r) => [format_date($r['invoice_date']), $r['invoice_number'], $r['voucher_number'] ?? '', $r['patient_name'] ?? '', $r['contact_phone'] ?? '', $r['hospital_name'], bbms_format_bags_list($r['bags_list'] ?? ''), $r['total_amount'], $r['paid_amount'], $r['balance_amount']], $dueInvoices);
+        stream_csv('due_payments_report.csv', ['Date', 'Invoice #', 'Voucher #', 'Patient/Buyer', 'Phone', 'Hospital', 'Bags', 'Total', 'Paid', 'Receivable Due Balance'], $csv);
     } else {
-        $csv = array_map(fn($r) => [$r['issue_datetime'], $r['voucher_number'], $r['patient_name'], $r['hospital_name'], $r['bags_list'], $r['bag_qty'], $r['total_amount'], $r['paid_amount'], $r['balance_amount']], $salesRows);
+        $csv = array_map(fn($r) => [format_date($r['issue_datetime']), $r['voucher_number'], $r['patient_name'], $r['hospital_name'], bbms_format_bags_list($r['bags_list'] ?? ''), $r['bag_qty'], $r['total_amount'], $r['paid_amount'], $r['balance_amount']], $salesRows);
         stream_csv('sales_issues_report.csv', ['Date', 'Voucher #', 'Patient/Buyer', 'Hospital', 'Bags', 'Qty', 'Total', 'Paid', 'Due Balance'], $csv);
     }
 }
@@ -182,12 +182,12 @@ include __DIR__ . '/../includes/layout_start.php';
     <form method="get" class="row g-2 align-items-end">
         <input type="hidden" name="tab" value="<?= e($tab) ?>">
         <div class="col-md-3">
-            <label class="form-label small fw-semibold mb-1">From Date</label>
-            <input type="date" name="from" class="form-control form-control-sm" value="<?= e($fromDate) ?>">
+            <label class="form-label small fw-semibold mb-1">From Date (DD/MM/YYYY)</label>
+            <input type="text" name="from" data-pk-date="1" class="form-control form-control-sm" value="<?= e(date('d/m/Y', strtotime($fromDate))) ?>" placeholder="DD/MM/YYYY">
         </div>
         <div class="col-md-3">
-            <label class="form-label small fw-semibold mb-1">To Date</label>
-            <input type="date" name="to" class="form-control form-control-sm" value="<?= e($toDate) ?>">
+            <label class="form-label small fw-semibold mb-1">To Date (DD/MM/YYYY)</label>
+            <input type="text" name="to" data-pk-date="1" class="form-control form-control-sm" value="<?= e(date('d/m/Y', strtotime($toDate))) ?>" placeholder="DD/MM/YYYY">
         </div>
         <div class="col-md-6 d-flex gap-2">
             <button type="submit" class="btn btn-sm btn-blood"><i class="bi bi-funnel me-1"></i>Apply Filter</button>
@@ -237,7 +237,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td><?= e(format_datetime($sr['issue_datetime'])) ?></td>
                     <td><code><?= e($sr['voucher_number']) ?></code></td>
                     <td><?= e($sr['patient_name']) ?><div class="text-muted" style="font-size:0.72rem;"><?= e($sr['hospital_name']) ?> <?= $sr['contact_phone'] ? ' &bull; ' . e($sr['contact_phone']) : '' ?></div></td>
-                    <td><?= e($sr['bags_list']) ?></td>
+                    <td><?= e(bbms_format_bags_list($sr['bags_list'] ?? '')) ?></td>
                     <td><?= (int)$sr['bag_qty'] ?></td>
                     <td class="text-end fw-semibold"><?= format_money($sr['total_amount']) ?></td>
                     <td class="text-end text-success"><?= format_money($sr['paid_amount']) ?></td>
@@ -256,18 +256,41 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
 </div>
 
-<?php elseif ($tab === 'due'): ?>
+<?php elseif ($tab === 'due'):
+    $netDue = $totalDueReceivable - $totalDuePayable;
+?>
 <div class="row g-2 mb-3">
-    <div class="col-md-4"><div class="bbms-stat-card py-2 px-3 border-danger-subtle"><div class="small text-muted">Due Issue / Sale Invoices</div><div class="fs-4 fw-bold text-danger"><?= count($dueInvoices) ?> <span class="fs-6 text-muted">(<?= format_money($totalDueReceivable) ?>)</span></div></div></div>
-    <div class="col-md-4"><div class="bbms-stat-card py-2 px-3 border-warning-subtle"><div class="small text-muted">Due Stock Purchases</div><div class="fs-4 fw-bold text-warning"><?= count($duePurchases) ?> <span class="fs-6 text-muted">(<?= format_money($totalDuePayable) ?>)</span></div></div></div>
-    <div class="col-md-4"><div class="bbms-stat-card py-2 px-3"><div class="small text-muted">Net Receivable Due</div><div class="fs-4 fw-bold text-dark"><?= format_money($totalDueReceivable) ?></div></div></div>
+    <div class="col-md-4">
+        <div class="bbms-stat-card py-2 px-3 border-start border-4 border-primary bg-primary-subtle bg-opacity-10">
+            <div class="small fw-bold text-primary"><i class="bi bi-arrow-down-left-circle me-1"></i>RECEIVABLE DUE (پیسے لینے ہیں)</div>
+            <div class="fs-4 fw-bold text-primary"><?= format_money($totalDueReceivable) ?> <span class="fs-6 text-muted fw-normal">(<?= count($dueInvoices) ?> sales)</span></div>
+            <div class="text-muted" style="font-size:0.74rem;">Patients / Hospitals owe this to Blood Bank</div>
+        </div>
+    </div>
+    <div class="col-md-4">
+        <div class="bbms-stat-card py-2 px-3 border-start border-4 border-danger bg-danger-subtle bg-opacity-10">
+            <div class="small fw-bold text-danger"><i class="bi bi-arrow-up-right-circle me-1"></i>PAYABLE DUE (پیسے دینے ہیں)</div>
+            <div class="fs-4 fw-bold text-danger"><?= format_money($totalDuePayable) ?> <span class="fs-6 text-muted fw-normal">(<?= count($duePurchases) ?> purchases)</span></div>
+            <div class="text-muted" style="font-size:0.74rem;">Blood Bank owes this to Suppliers (Stock In)</div>
+        </div>
+    </div>
+    <div class="col-md-4">
+        <div class="bbms-stat-card py-2 px-3 border-start border-4 border-dark">
+            <div class="small fw-bold text-dark">NET DUE POSITION</div>
+            <div class="fs-4 fw-bold <?= $netDue >= 0 ? 'text-primary' : 'text-danger' ?>"><?= format_money(abs($netDue)) ?> <span class="fs-6 fw-normal"><?= $netDue >= 0 ? '(Net Receivable)' : '(Net Payable)' ?></span></div>
+            <div class="text-muted" style="font-size:0.74rem;">Receivable minus Payable</div>
+        </div>
+    </div>
 </div>
 
-<div class="bbms-card mb-3">
-    <div class="bbms-card-header text-danger"><span><i class="bi bi-receipt me-2"></i>Due Blood Issue / Sale Records (Receivable)</span></div>
+<div class="bbms-card mb-3 border border-primary-subtle">
+    <div class="bbms-card-header bg-primary-subtle text-primary fw-bold">
+        <span><i class="bi bi-arrow-down-left-circle-fill me-2"></i>RECEIVABLE DUE — پیسے لینے ہیں (Blood Issue / Sales to Patients &amp; Hospitals)</span>
+        <span class="badge bg-primary"><?= count($dueInvoices) ?> Pending</span>
+    </div>
     <div class="table-responsive">
         <table class="table table-sm table-hover align-middle mb-0 small">
-            <thead class="table-light"><tr><th>Date</th><th>Invoice / Voucher</th><th>Patient / Buyer &amp; Hospital</th><th>Bags</th><th class="text-end">Total</th><th class="text-end">Paid</th><th class="text-end">Due Balance</th><th class="bbms-no-print">Collect Payment</th></tr></thead>
+            <thead class="table-light"><tr><th>Date</th><th>Invoice / Voucher</th><th>Patient / Buyer &amp; Hospital</th><th>Bags</th><th class="text-end">Total</th><th class="text-end">Paid</th><th class="text-end text-primary">Receivable Due</th><th class="bbms-no-print">Collect Payment</th></tr></thead>
             <tbody>
                 <?php foreach ($dueInvoices as $di): ?>
                 <tr>
@@ -285,10 +308,10 @@ include __DIR__ . '/../includes/layout_start.php';
                         <strong><?= e($di['patient_name'] ?: '—') ?></strong> <?= $di['contact_phone'] ? '<span class="text-muted">(' . e($di['contact_phone']) . ')</span>' : '' ?>
                         <div class="text-muted" style="font-size:0.75rem;"><?= e($di['hospital_name']) ?><?= $di['received_by'] ? ' &bull; Recv: ' . e($di['received_by']) : '' ?></div>
                     </td>
-                    <td><?= e($di['bags_list'] ?: '—') ?></td>
+                    <td><?= e(bbms_format_bags_list($di['bags_list'] ?? '') ?: '—') ?></td>
                     <td class="text-end"><?= format_money($di['total_amount']) ?></td>
                     <td class="text-end text-success"><?= format_money($di['paid_amount']) ?></td>
-                    <td class="text-end fw-bold text-danger"><?= format_money($di['balance_amount']) ?></td>
+                    <td class="text-end fw-bold text-primary"><?= format_money($di['balance_amount']) ?></td>
                     <td class="bbms-no-print">
                         <form method="post" class="d-flex gap-1 align-items-center">
                             <?= csrf_field() ?>
@@ -298,23 +321,25 @@ include __DIR__ . '/../includes/layout_start.php';
                             <select name="payment_method" class="form-select form-select-sm" style="width:105px;">
                                 <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
                             </select>
-                            <button type="submit" class="btn btn-sm btn-success text-nowrap">Pay</button>
+                            <button type="submit" class="btn btn-sm btn-primary text-nowrap">Collect</button>
                         </form>
                     </td>
                 </tr>
                 <?php endforeach; ?>
-                <?php if (empty($dueInvoices)): ?><tr><td colspan="8" class="text-center text-muted py-4">No due patient/hospital invoices pending.</td></tr><?php endif; ?>
+                <?php if (empty($dueInvoices)): ?><tr><td colspan="8" class="text-center text-muted py-4">No receivable due from patients/hospitals.</td></tr><?php endif; ?>
             </tbody>
         </table>
     </div>
 </div>
 
-<?php if (!empty($duePurchases)): ?>
-<div class="bbms-card">
-    <div class="bbms-card-header text-warning"><span><i class="bi bi-box-seam me-2"></i>Due Stock Purchases (Payable to Suppliers)</span></div>
+<div class="bbms-card border border-danger-subtle">
+    <div class="bbms-card-header bg-danger-subtle text-danger fw-bold">
+        <span><i class="bi bi-arrow-up-right-circle-fill me-2"></i>PAYABLE DUE — پیسے دینے ہیں (Stock In / Purchases from Suppliers)</span>
+        <span class="badge bg-danger"><?= count($duePurchases) ?> Pending</span>
+    </div>
     <div class="table-responsive">
         <table class="table table-sm table-hover align-middle mb-0 small">
-            <thead class="table-light"><tr><th>Code</th><th>Date</th><th>Supplier</th><th>Description</th><th class="text-end">Amount Due</th><th class="bbms-no-print">Settle</th></tr></thead>
+            <thead class="table-light"><tr><th>Code</th><th>Date</th><th>Supplier</th><th>Description</th><th class="text-end text-danger">Payable Due</th><th class="bbms-no-print">Pay Supplier</th></tr></thead>
             <tbody>
                 <?php foreach ($duePurchases as $dp): ?>
                 <tr>
@@ -331,16 +356,16 @@ include __DIR__ . '/../includes/layout_start.php';
                             <select name="payment_method" class="form-select form-select-sm" style="width:110px;">
                                 <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
                             </select>
-                            <button type="submit" class="btn btn-sm btn-dark text-nowrap">Mark Paid</button>
+                            <button type="submit" class="btn btn-sm btn-danger text-nowrap">Mark Paid</button>
                         </form>
                     </td>
                 </tr>
                 <?php endforeach; ?>
+                <?php if (empty($duePurchases)): ?><tr><td colspan="6" class="text-center text-muted py-4">No payable due to suppliers.</td></tr><?php endif; ?>
             </tbody>
         </table>
     </div>
 </div>
-<?php endif; ?>
 
 <?php elseif ($tab === 'stock'): ?>
 <div class="bbms-card">
@@ -353,7 +378,8 @@ include __DIR__ . '/../includes/layout_start.php';
                     $expBadge = $days < 0 ? '<span class="badge bg-danger">Expired</span>' : ($days <= 7 ? '<span class="badge bg-warning text-dark">' . $days . 'd left</span>' : '<span class="badge bg-success-subtle text-success">' . $days . 'd</span>');
                 ?>
                 <tr>
-                    <td><code><?= e($st['barcode']) ?></code></td>
+                    <?php $stBag = bbms_display_bag_no($st['barcode']); ?>
+                    <td><?= $stBag !== '' ? '<code>' . e($stBag) . '</code>' : '<span class="text-muted">—</span>' ?></td>
                     <td><?= blood_group_badge($st['confirmed_blood_group'] ?: $st['initial_blood_group']) ?></td>
                     <td><?= e($st['comp_code']) ?></td>
                     <td><span class="badge bg-light text-dark border"><?= e(bbms_unit_screening_method((int)$st['id'])) ?></span></td>
@@ -378,7 +404,8 @@ include __DIR__ . '/../includes/layout_start.php';
                 <?php foreach ($stockInRows as $si): ?>
                 <tr>
                     <td><?= e(format_datetime($si['collection_datetime'])) ?></td>
-                    <td><code><?= e($si['barcode']) ?></code></td>
+                    <?php $siBag = bbms_display_bag_no($si['barcode']); ?>
+                    <td><?= $siBag !== '' ? '<code>' . e($siBag) . '</code>' : '<span class="text-muted">—</span>' ?></td>
                     <td><?= blood_group_badge($si['confirmed_blood_group'] ?: $si['initial_blood_group']) ?></td>
                     <td><?= e($si['comp_code']) ?></td>
                     <td><span class="badge bg-light text-dark border"><?= e(bbms_unit_screening_method((int)$si['id'])) ?></span></td>

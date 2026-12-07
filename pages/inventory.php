@@ -458,7 +458,8 @@ include __DIR__ . '/../includes/layout_start.php';
             ?>
                 <tr>
                     <td>
-                        <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="fw-bold text-decoration-none"><code><?= e($u['barcode']) ?></code></a>
+                        <?php $invBag = bbms_display_bag_no($u['barcode']); ?>
+                        <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="fw-bold text-decoration-none"><?= $invBag !== '' ? '<code>' . e($invBag) . '</code>' : '<span class="text-muted">No Bag #</span>' ?></a>
                         <div class="text-muted"><?= e($u['donation_code']) ?></div>
                     </td>
                     <td><?= blood_group_badge($u['confirmed_blood_group'] ?: $u['initial_blood_group']) ?></td>

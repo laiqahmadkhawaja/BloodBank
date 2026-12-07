@@ -8,6 +8,59 @@ function e($val): string
     return htmlspecialchars((string)$val, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
+function bbms_display_bag_no(?string $barcode): string
+{
+    $b = trim((string)$barcode);
+    if ($b === '' || stripos($b, 'NOBAG-') === 0) {
+        return '';
+    }
+    return $b;
+}
+
+function bbms_format_bags_list(?string $rawList): string
+{
+    $rawList = trim((string)$rawList);
+    if ($rawList === '') {
+        return '—';
+    }
+    $parts = array_map('trim', explode(',', $rawList));
+    $clean = [];
+    foreach ($parts as $p) {
+        if (preg_match('/^NOBAG-[A-Za-z0-9-]+\s*\(([^)]+)\)$/i', $p, $m)) {
+            $clean[] = 'No Bag # (' . $m[1] . ')';
+        } elseif (stripos($p, 'NOBAG-') === 0) {
+            $clean[] = '—';
+        } else {
+            $clean[] = $p;
+        }
+    }
+    return implode(', ', $clean);
+}
+
+function bbms_parse_date(?string $input, ?string $fallback = null): ?string
+{
+    $s = trim((string)$input);
+    if ($s === '') {
+        return $fallback;
+    }
+    if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $s, $m)) {
+        return checkdate((int)$m[2], (int)$m[3], (int)$m[1]) ? $s : $fallback;
+    }
+    if (preg_match('/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/', $s, $m)) {
+        $d = (int)$m[1];
+        $mo = (int)$m[2];
+        $y = (int)$m[3];
+        if ($y < 100) {
+            $y += 2000;
+        }
+        if (checkdate($mo, $d, $y)) {
+            return sprintf('%04d-%02d-%02d', $y, $mo, $d);
+        }
+    }
+    $ts = strtotime($s);
+    return $ts !== false ? date('Y-m-d', $ts) : $fallback;
+}
+
 function format_date(?string $dateStr): string
 {
     if (!$dateStr || $dateStr === '0000-00-00') {
@@ -17,7 +70,7 @@ function format_date(?string $dateStr): string
     if ($ts === false) {
         return e($dateStr);
     }
-    return date((string)setting('date_format', 'd M Y'), $ts);
+    return date((string)setting('date_format', 'd/m/Y'), $ts);
 }
 
 function format_datetime(?string $dtStr): string
@@ -29,7 +82,7 @@ function format_datetime(?string $dtStr): string
     if ($ts === false) {
         return e($dtStr);
     }
-    return date((string)setting('datetime_format', 'd M Y h:i A'), $ts);
+    return date((string)setting('datetime_format', 'd/m/Y h:i A'), $ts);
 }
 
 function format_money($amount): string

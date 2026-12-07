@@ -165,6 +165,14 @@ function bbms_simple_defaults_ensure(): void
              VALUES ('payment_method', 'DUE', 'Due', NULL, 5, 1, 0)"
         );
     }
+
+    // Switch legacy 'd M Y' to routine Pakistani DD/MM/YYYY ('d/m/Y') automatically
+    $curDateFmt = (string)setting('date_format', 'd/m/Y');
+    if ($curDateFmt === 'd M Y') {
+        db_exec("UPDATE system_settings SET setting_value = 'd/m/Y' WHERE setting_key = 'date_format' AND setting_value = 'd M Y'");
+        db_exec("UPDATE system_settings SET setting_value = 'd/m/Y h:i A' WHERE setting_key = 'datetime_format' AND setting_value = 'd M Y h:i A'");
+        load_settings(true);
+    }
 }
 
 function bbms_get_screening_methods(): array

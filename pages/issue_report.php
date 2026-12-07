@@ -83,8 +83,8 @@ if ($primary) {
     }
 }
 
-$bagListDisplay = implode(', ', array_column($items, 'unit_barcode'));
-if ($bagListDisplay === '') $bagListDisplay = '—';
+$visibleBags = array_values(array_filter(array_map('bbms_display_bag_no', array_column($items, 'unit_barcode')), fn($b) => $b !== ''));
+$bagListDisplay = !empty($visibleBags) ? implode(', ', $visibleBags) : '—';
 
 $donorNames = array_values(array_unique(array_filter(array_map(function ($it) {
     return (($it['donor_type'] ?? '') === 'External Purchase') ? 'Screened Stock' : trim((string)($it['donor_name'] ?? ''));

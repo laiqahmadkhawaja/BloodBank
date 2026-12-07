@@ -150,7 +150,7 @@ include __DIR__ . '/../includes/layout_start.php';
             ?>
             <tr>
                 <td><?= $idx + 1 ?></td>
-                <td class="fw-bold"><?= e($it['unit_barcode']) ?></td>
+                <td class="fw-bold"><?= e(bbms_display_bag_no($it['unit_barcode']) ?: '—') ?></td>
                 <td class="fw-bold text-danger"><?= e($it['blood_group']) ?></td>
                 <td><?= e($it['comp_name']) ?> (<?= e($it['comp_code']) ?>)</td>
                 <td><?= e($it['_method']) ?></td>
