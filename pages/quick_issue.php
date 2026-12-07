@@ -103,13 +103,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!in_array($patientBg, $bloodGroups, true)) {
                 $patientBg = $firstBg;
             }
-            $patCode = next_document_number('patient');
-            $patientId = db_insert(
-                "INSERT INTO patients (patient_code, full_name, gender, age_years, hospital_id, consultant_name, blood_group, diagnosis, contact_phone, status, created_by)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?)",
-                [$patCode, $patientName, $patientGender, $patientAge, $hospitalId, $doctorName, $patientBg, $diagnosis, $patientPhone, $uid]
-            );
-            audit_log('PATIENT_CREATED', 'patients', $patientId, $patCode);
+            $linkKhata = !empty($_POST['link_existing_khata']);
+            $matchedPat = $linkKhata
+                ? bbms_find_matching_party_patient($patientName, $patientPhone, $hospitalId, $isBulkSale || $linkKhata)
+                : null;
+            if ($matchedPat) {
+                $patientId = (int)$matchedPat['id'];
+                if ($patientPhone !== '' && empty($matchedPat['contact_phone'])) {
+                    db_exec("UPDATE patients SET contact_phone = ? WHERE id = ?", [$patientPhone, $patientId], 'si');
+                }
+            } else {
+                $patCode = next_document_number('patient');
+                $patientId = db_insert(
+                    "INSERT INTO patients (patient_code, full_name, gender, age_years, hospital_id, consultant_name, blood_group, diagnosis, contact_phone, status, created_by)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?)",
+                    [$patCode, $patientName, $patientGender, $patientAge, $hospitalId, $doctorName, $patientBg, $diagnosis, $patientPhone, $uid]
+                );
+                audit_log('PATIENT_CREATED', 'patients', $patientId, $patCode);
+            }
         }
 
         // Auto-create & fulfill request for clean traceability (records Cross Match option)
@@ -241,8 +252,22 @@ foreach ($availableUnits as &$au) {
 }
 unset($au);
 
-$patients = db_fetch_all("SELECT id, patient_code, full_name, blood_group, contact_phone, age_years, gender FROM patients WHERE is_deleted = 0 ORDER BY id DESC LIMIT 150");
-$hospitals = db_fetch_all("SELECT id, hospital_name FROM hospitals WHERE is_deleted = 0 AND status = 'Active' ORDER BY hospital_name ASC");
+$patients = db_fetch_all(
+    "SELECT p.id, p.patient_code, p.full_name, p.blood_group, p.contact_phone, p.age_years, p.gender,
+            p.hospital_id, COALESCE(h.hospital_name, '') AS hospital_name,
+            COALESCE((SELECT SUM(inv.balance_amount) FROM invoices inv WHERE inv.patient_id = p.id AND inv.is_deleted = 0 AND inv.status IN ('Unpaid','Partially Paid')), 0) AS due_balance
+     FROM patients p
+     LEFT JOIN hospitals h ON h.id = p.hospital_id
+     WHERE p.is_deleted = 0
+     ORDER BY p.id DESC LIMIT 200"
+);
+$hospitals = db_fetch_all(
+    "SELECT h.id, h.hospital_code, h.hospital_name,
+            COALESCE((SELECT SUM(inv.balance_amount) FROM invoices inv WHERE inv.hospital_id = h.id AND inv.is_deleted = 0 AND inv.status IN ('Unpaid','Partially Paid')), 0) AS due_balance
+     FROM hospitals h
+     WHERE h.is_deleted = 0 AND h.status = 'Active'
+     ORDER BY h.hospital_name ASC"
+);
 $recentIssues = db_fetch_all(
     "SELECT bi.id, bi.issue_code, bi.voucher_number, bi.issue_datetime, bi.received_by, p.full_name AS patient_name,
             (SELECT COUNT(*) FROM blood_issue_items bii WHERE bii.issue_id = bi.id) AS qty,
@@ -285,7 +310,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <input type="radio" class="btn-check" name="patient_mode" id="pmNew" value="new" checked>
                     <label class="btn btn-sm btn-outline-danger" for="pmNew">New Patient</label>
                     <input type="radio" class="btn-check" name="patient_mode" id="pmExisting" value="existing">
-                    <label class="btn btn-sm btn-outline-primary" for="pmExisting">Existing Patient</label>
+                    <label class="btn btn-sm btn-outline-primary" for="pmExisting">Regular Party / Existing (کھاتہ)</label>
                     <input type="radio" class="btn-check" name="patient_mode" id="pmBulk" value="bulk_sale">
                     <label class="btn btn-sm btn-outline-dark" for="pmBulk">Direct / Bulk Sale</label>
                 </div>
@@ -320,26 +345,54 @@ include __DIR__ . '/../includes/layout_start.php';
                         <label class="form-label small fw-semibold">Diagnosis / Sale Note</label>
                         <input type="text" name="new_diagnosis" class="form-control form-control-sm" placeholder="e.g. Surgery / Anemia / Direct Sale">
                     </div>
+                    <div class="col-12">
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" name="link_existing_khata" id="chkLinkKhata" value="1" checked>
+                            <label class="form-check-label small text-primary fw-semibold" for="chkLinkKhata">
+                                Link to existing Khata if same Party/Phone already exists (پرانے کھاتے میں جوڑیں)
+                            </label>
+                        </div>
+                    </div>
                 </div>
 
                 <div id="existingPatFields" class="d-none">
-                    <input type="text" class="form-control form-control-sm mb-2" placeholder="Search patient..." data-filter-select="qiExistingPat">
+                    <input type="text" class="form-control form-control-sm mb-2" placeholder="Search by Name, Phone, or Code (PAT-...)..." data-filter-select="qiExistingPat">
                     <select name="existing_patient_id" id="qiExistingPat" class="form-select form-select-sm">
-                        <option value="">-- Select Patient --</option>
-                        <?php foreach ($patients as $pt): ?>
-                        <option value="<?= (int)$pt['id'] ?>" data-bg="<?= e($pt['blood_group']) ?>"><?= e($pt['full_name']) ?> (<?= e($pt['blood_group']) ?>) &mdash; <?= e($pt['contact_phone'] ?: $pt['patient_code']) ?></option>
+                        <option value="">-- Select Regular Party / Existing Patient --</option>
+                        <?php foreach ($patients as $pt):
+                            $ptDue = (float)($pt['due_balance'] ?? 0);
+                            $ptKey = bbms_party_key_from_row((string)$pt['full_name'], $pt['contact_phone'] ?? '', (int)($pt['hospital_id'] ?? 0));
+                        ?>
+                        <option value="<?= (int)$pt['id'] ?>"
+                                data-bg="<?= e($pt['blood_group']) ?>"
+                                data-hosp="<?= (int)($pt['hospital_id'] ?? 0) ?>"
+                                data-due="<?= e(number_format($ptDue, 2, '.', '')) ?>"
+                                data-code="<?= e($pt['patient_code']) ?>"
+                                data-khata="<?= e(url('pages/party_ledger.php?mode=buyer&key=' . urlencode($ptKey))) ?>">
+                            <?= e($pt['full_name']) ?> [<?= e($pt['patient_code']) ?>] (<?= e($pt['blood_group']) ?>)<?= $pt['contact_phone'] ? ' — ' . e($pt['contact_phone']) : '' ?><?= $pt['hospital_name'] ? ' • ' . e($pt['hospital_name']) : '' ?><?= $ptDue > 0 ? ' [Due: PKR ' . number_format($ptDue, 0) . ']' : '' ?>
+                        </option>
                         <?php endforeach; ?>
                     </select>
+                    <div id="qiPartyKhataBanner" class="alert alert-info py-2 px-3 small mt-2 mb-0 d-none d-flex justify-content-between align-items-center flex-wrap gap-2">
+                        <div>
+                            <i class="bi bi-journal-text me-1"></i>
+                            <strong>Khata Code:</strong> <code id="qiKhataCode"></code> &bull;
+                            <strong>Previous Due (سابقہ بقایا):</strong> <span id="qiKhataDue" class="fw-bold text-primary"></span>
+                        </div>
+                        <a href="#" id="qiKhataLink" target="_blank" class="btn btn-sm btn-primary py-0 px-2">View Khata / Collect</a>
+                    </div>
                 </div>
 
                 <hr class="my-3">
                 <div class="row g-2">
                     <div class="col-md-6">
-                        <label class="form-label small fw-semibold">Hospital / Counter</label>
+                        <label class="form-label small fw-semibold">Hospital / Party Account (ہسپتال / پارٹی)</label>
                         <select name="hospital_id" id="qiHospitalSelect" class="form-select form-select-sm mb-1">
                             <option value="0">Walk-In / Direct Counter</option>
-                            <option value="__custom__">+ Type Custom Hospital Name (خود نام لکھیں)</option>
-                            <?php foreach ($hospitals as $hp): ?><option value="<?= (int)$hp['id'] ?>"><?= e($hp['hospital_name']) ?></option><?php endforeach; ?>
+                            <option value="__custom__">+ Type Custom Hospital / Party Name (خود نام لکھیں)</option>
+                            <?php foreach ($hospitals as $hp):
+                                $hpDue = (float)($hp['due_balance'] ?? 0);
+                            ?><option value="<?= (int)$hp['id'] ?>"><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= $hpDue > 0 ? ' (Due: PKR ' . number_format($hpDue, 0) . ')' : '' ?></option><?php endforeach; ?>
                         </select>
                         <input type="text" name="custom_hospital_name" id="qiCustomHospital" class="form-control form-control-sm" placeholder="Or type hospital name directly (ہسپتال کا نام)">
                     </div>
@@ -578,6 +631,22 @@ document.addEventListener("DOMContentLoaded", function(){
         const opt = this.options[this.selectedIndex];
         const bg = opt ? (opt.getAttribute("data-bg") || "") : "";
         if (bg) { bgFilter.value = bg; filterBags(); }
+        const hospId = opt ? (opt.getAttribute("data-hosp") || "") : "";
+        if (hospId && parseInt(hospId, 10) > 0 && hospSel) {
+            hospSel.value = hospId;
+            hospCustom.value = "";
+            hospCustom.classList.remove("border-primary");
+        }
+        const banner = document.getElementById("qiPartyKhataBanner");
+        if (banner && opt && opt.value) {
+            document.getElementById("qiKhataCode").textContent = opt.getAttribute("data-code") || "";
+            const dueVal = parseFloat(opt.getAttribute("data-due") || "0");
+            document.getElementById("qiKhataDue").textContent = "PKR " + dueVal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+            document.getElementById("qiKhataLink").href = opt.getAttribute("data-khata") || "#";
+            banner.classList.remove("d-none");
+        } else if (banner) {
+            banner.classList.add("d-none");
+        }
     });
 
     const discEl = document.getElementById("inDiscount");

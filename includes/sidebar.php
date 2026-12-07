@@ -36,6 +36,7 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" class="bbms-nav-link<?= ($currentPage === 'simple_reports.php' && ($_GET['tab'] ?? '') === 'due') ? ' active' : '' ?>">
                 <i class="bi bi-exclamation-circle text-warning"></i><span>Due Payments (Udhar)</span>
             </a>
+            <?= $navItem('party_ledger.php', 'bi-journal-text', 'Party Khata (کھاتہ)', 'reports.view') ?>
             <?php endif; ?>
             <?= $navItem('donors.php', 'bi-people', 'Donors List', 'donors.view') ?>
             <?= $navItem('patients.php', 'bi-person-vcard', 'Patients List', 'patients.view') ?>
@@ -103,6 +104,7 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?php if (setting('billing_enabled', true)): ?>
                 <?= $navItem('finance.php', 'bi-cash-stack', 'Finance & Billing', 'finance.view') ?>
             <?php endif; ?>
+            <?= $navItem('party_ledger.php', 'bi-journal-text', 'Party Khata (Ledger)', 'reports.view') ?>
             <?= $navItem('notifications.php', 'bi-chat-dots', 'Notifications Log', 'notifications.view') ?>
             <?= $navItem('reports.php', 'bi-bar-chart-line', 'Reports & Analytics', 'reports.view') ?>
             <?php endif; ?>

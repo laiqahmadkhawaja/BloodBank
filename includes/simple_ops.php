@@ -347,3 +347,275 @@ function bbms_calculate_unit_sale_price(array $unit): float
         : (float)setting('screening_simple_rate', 1500);
     return $basePrice + $scrRate;
 }
+
+/**
+ * Deterministic key linking repeat invoices for the same Buyer/Party even across separate patient rows.
+ */
+function bbms_party_key_from_row(string $name, ?string $phone, int $hospitalId): string
+{
+    $normName = strtolower(trim(preg_replace('/\s+/', ' ', $name)));
+    $normPhone = preg_replace('/[^0-9]/', '', (string)$phone);
+    if ($normName === '') {
+        return 'H:' . $hospitalId;
+    }
+    if ($normPhone !== '') {
+        return 'NP:' . $normName . '|' . $normPhone;
+    }
+    return 'NH:' . $normName . '|H' . $hospitalId;
+}
+
+/**
+ * Fetch all active sales invoices with patient, hospital, and bag summaries (ONLY_FULL_GROUP_BY safe).
+ */
+function bbms_fetch_all_sales_invoices(): array
+{
+    return db_fetch_all(
+        "SELECT inv.id AS invoice_id, inv.invoice_number, inv.invoice_date, inv.hospital_id, inv.patient_id,
+                inv.issue_id, inv.subtotal, inv.discount_amount, inv.total_amount, inv.paid_amount, inv.balance_amount,
+                inv.status, inv.notes,
+                h.hospital_code, h.hospital_name,
+                p.patient_code, p.full_name AS patient_name, p.contact_phone, p.blood_group AS patient_bg,
+                bi.issue_code, bi.voucher_number, bi.issue_datetime, bi.received_by,
+                COALESCE((SELECT GROUP_CONCAT(CONCAT(bii.unit_barcode, ' (', bii.blood_group, ')') SEPARATOR ', ')
+                          FROM blood_issue_items bii WHERE bii.issue_id = bi.id), '') AS bags_list
+         FROM invoices inv
+         INNER JOIN hospitals h ON h.id = inv.hospital_id
+         LEFT JOIN patients p ON p.id = inv.patient_id
+         LEFT JOIN blood_issues bi ON bi.id = inv.issue_id
+         WHERE inv.is_deleted = 0 AND inv.status != 'Voided'
+         ORDER BY inv.invoice_date DESC, inv.id DESC"
+    );
+}
+
+/**
+ * Group receivable sales invoices into Party Khatas ('buyer' or 'hospital').
+ */
+function bbms_get_receivable_khatas(string $mode = 'buyer', bool $onlyWithDue = false): array
+{
+    $rows = bbms_fetch_all_sales_invoices();
+    $groups = [];
+    foreach ($rows as $r) {
+        $hospId = (int)$r['hospital_id'];
+        if ($mode === 'hospital') {
+            $key = (string)$hospId;
+            $displayName = (string)$r['hospital_name'];
+            $subLabel = (string)$r['hospital_code'];
+            $code = (string)$r['hospital_code'];
+        } else {
+            $pName = trim((string)($r['patient_name'] ?: $r['hospital_name']));
+            $key = bbms_party_key_from_row($pName, $r['contact_phone'] ?? '', $hospId);
+            $displayName = $pName;
+            $subLabel = (string)$r['hospital_name'];
+            $code = (string)($r['patient_code'] ?: '');
+        }
+        if (!isset($groups[$key])) {
+            $groups[$key] = [
+                'key' => $key,
+                'mode' => $mode,
+                'name' => $displayName,
+                'sub_label' => $subLabel,
+                'phone' => trim((string)($r['contact_phone'] ?? '')),
+                'hospital_id' => $hospId,
+                'hospital_name' => (string)$r['hospital_name'],
+                'codes' => [],
+                'patient_ids' => [],
+                'bill_count' => 0,
+                'due_bill_count' => 0,
+                'total_amount' => 0.0,
+                'paid_amount' => 0.0,
+                'balance_amount' => 0.0,
+                'last_date' => $r['invoice_date'],
+                'invoices' => [],
+            ];
+        }
+        $g = &$groups[$key];
+        if ($code !== '' && !in_array($code, $g['codes'], true)) {
+            $g['codes'][] = $code;
+        }
+        if (!empty($r['patient_id']) && !in_array((int)$r['patient_id'], $g['patient_ids'], true)) {
+            $g['patient_ids'][] = (int)$r['patient_id'];
+        }
+        if ($g['phone'] === '' && !empty($r['contact_phone'])) {
+            $g['phone'] = trim((string)$r['contact_phone']);
+        }
+        $g['bill_count']++;
+        if (in_array($r['status'], ['Unpaid', 'Partially Paid'], true) && (float)$r['balance_amount'] > 0) {
+            $g['due_bill_count']++;
+        }
+        $g['total_amount'] += (float)$r['total_amount'];
+        $g['paid_amount'] += (float)$r['paid_amount'];
+        $g['balance_amount'] += (float)$r['balance_amount'];
+        if ($r['invoice_date'] > $g['last_date']) {
+            $g['last_date'] = $r['invoice_date'];
+        }
+        $g['invoices'][] = $r;
+        unset($g);
+    }
+
+    if ($onlyWithDue) {
+        $groups = array_filter($groups, fn($g) => $g['balance_amount'] > 0.009);
+    }
+
+    usort($groups, function ($a, $b) {
+        $balCmp = $b['balance_amount'] <=> $a['balance_amount'];
+        if ($balCmp !== 0) {
+            return $balCmp;
+        }
+        return strcmp((string)$b['last_date'], (string)$a['last_date']);
+    });
+    return array_values($groups);
+}
+
+/**
+ * Find an existing patient/party record to prevent duplicate Khata entries when requested.
+ */
+function bbms_find_matching_party_patient(string $name, string $phone, int $hospitalId, bool $allowHospitalMatch): ?array
+{
+    $normName = strtolower(trim(preg_replace('/\s+/', ' ', $name)));
+    if ($normName === '') {
+        return null;
+    }
+    $normPhone = preg_replace('/[^0-9]/', '', $phone);
+    $candidates = db_fetch_all(
+        "SELECT * FROM patients WHERE is_deleted = 0 AND LOWER(TRIM(full_name)) = ? ORDER BY id ASC",
+        [$normName]
+    );
+    foreach ($candidates as $c) {
+        $cPhone = preg_replace('/[^0-9]/', '', (string)($c['contact_phone'] ?? ''));
+        if ($normPhone !== '' && $cPhone !== '' && $normPhone === $cPhone) {
+            return $c;
+        }
+        if ($allowHospitalMatch && $normPhone === '' && (int)($c['hospital_id'] ?? 0) === $hospitalId) {
+            return $c;
+        }
+    }
+    return null;
+}
+
+/**
+ * Apply a single lump-sum payment across all open invoices of a Party Khata (oldest bill first / FIFO).
+ */
+function bbms_collect_khata_lumpsum(
+    string $mode,
+    string $key,
+    float $amount,
+    string $paymentMethod,
+    string $payDate,
+    string $referenceNo,
+    string $notes,
+    int $uid
+): array {
+    $amount = round($amount, 2);
+    if ($amount <= 0) {
+        throw new RuntimeException('Payment amount must be greater than zero.');
+    }
+    if (stripos($paymentMethod, 'Due') !== false) {
+        $paymentMethod = 'Cash';
+    }
+    $parsedDate = bbms_parse_date($payDate, date('Y-m-d')) ?: date('Y-m-d');
+
+    $khatas = bbms_get_receivable_khatas($mode, false);
+    $target = null;
+    foreach ($khatas as $k) {
+        if ($k['key'] === $key) {
+            $target = $k;
+            break;
+        }
+    }
+    if (!$target) {
+        throw new RuntimeException('Selected Party Khata was not found.');
+    }
+
+    $invIds = array_map(fn($inv) => (int)$inv['invoice_id'], $target['invoices']);
+    if (empty($invIds)) {
+        throw new RuntimeException('No invoices found for this Party.');
+    }
+
+    db_begin();
+    try {
+        $placeholders = implode(',', array_fill(0, count($invIds), '?'));
+        $openInvoices = db_fetch_all(
+            "SELECT * FROM invoices
+             WHERE id IN ({$placeholders}) AND is_deleted = 0 AND status IN ('Unpaid','Partially Paid') AND balance_amount > 0
+             ORDER BY invoice_date ASC, id ASC FOR UPDATE",
+            $invIds
+        );
+
+        $totalOpen = 0.0;
+        foreach ($openInvoices as $oi) {
+            $totalOpen += (float)$oi['balance_amount'];
+        }
+        $totalOpen = round($totalOpen, 2);
+        if ($totalOpen <= 0.009) {
+            throw new RuntimeException('No due balance remaining for ' . $target['name'] . '.');
+        }
+        if ($amount > $totalOpen + 0.01) {
+            throw new RuntimeException('Payment (' . format_money($amount) . ') cannot exceed total remaining Khata balance (' . format_money($totalOpen) . ').');
+        }
+
+        $remainingToApply = min($amount, $totalOpen);
+        $receipts = [];
+        $settledCount = 0;
+        $batchRef = $referenceNo !== '' ? " [Ref: {$referenceNo}]" : '';
+        $extraNote = $notes !== '' ? " - {$notes}" : '';
+
+        foreach ($openInvoices as $oi) {
+            if ($remainingToApply <= 0.009) {
+                break;
+            }
+            $invBal = round((float)$oi['balance_amount'], 2);
+            if ($invBal <= 0) {
+                continue;
+            }
+            $apply = round(min($invBal, $remainingToApply), 2);
+            $newPaid = round((float)$oi['paid_amount'] + $apply, 2);
+            $newBal = max(0.0, round((float)$oi['total_amount'] - $newPaid, 2));
+            $newStatus = $newBal <= 0.009 ? 'Paid' : 'Partially Paid';
+
+            $rcptNo = next_document_number('receipt');
+            db_insert(
+                "INSERT INTO payments (receipt_number, invoice_id, hospital_id, payment_date, payment_method, amount, payment_type, reference_no, notes, received_by, status)
+                 VALUES (?, ?, ?, ?, ?, ?, 'Invoice Payment', ?, ?, ?, 'Completed')",
+                [
+                    $rcptNo,
+                    (int)$oi['id'],
+                    (int)$oi['hospital_id'],
+                    $parsedDate,
+                    $paymentMethod,
+                    $apply,
+                    $referenceNo ?: null,
+                    "Khata Lump-Sum ({$target['name']} / {$oi['invoice_number']}){$batchRef}{$extraNote}",
+                    $uid,
+                ]
+            );
+            db_exec(
+                "UPDATE invoices SET paid_amount = ?, balance_amount = ?, status = ? WHERE id = ?",
+                [$newPaid, $newBal, $newStatus, (int)$oi['id']],
+                'ddsi'
+            );
+            audit_log('KHATA_LUMPSUM_COLLECTED', 'finance', (int)$oi['id'], $oi['invoice_number'], null, [
+                'party' => $target['name'],
+                'applied' => $apply,
+                'remaining_inv_bal' => $newBal,
+                'method' => $paymentMethod,
+                'receipt' => $rcptNo,
+            ]);
+
+            $receipts[] = $rcptNo;
+            $settledCount++;
+            $remainingToApply = round($remainingToApply - $apply, 2);
+        }
+
+        db_commit();
+        return [
+            'party_name' => $target['name'],
+            'applied' => min($amount, $totalOpen),
+            'receipts' => $receipts,
+            'settled_invoices' => $settledCount,
+            'remaining_due' => max(0.0, round($totalOpen - min($amount, $totalOpen), 2)),
+        ];
+    } catch (Throwable $e) {
+        db_rollback();
+        throw $e;
+    }
+}

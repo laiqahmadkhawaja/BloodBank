@@ -68,6 +68,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             set_flash('success', "Purchase payable {$exp['expense_code']} marked Paid via {$payMethod}.");
         }
         redirect('pages/simple_reports.php?tab=due');
+    } elseif ($action === 'collect_khata_lumpsum') {
+        require_any_perm(['finance.create', 'issues.issue']);
+        $postMode = in_array($_POST['mode'] ?? 'buyer', ['buyer', 'hospital'], true) ? $_POST['mode'] : 'buyer';
+        $postKey = trim((string)($_POST['party_key'] ?? ''));
+        $payAmt = (float)($_POST['pay_amount'] ?? 0);
+        $payMethod = trim((string)($_POST['payment_method'] ?? 'Cash'));
+        try {
+            $res = bbms_collect_khata_lumpsum($postMode, $postKey, $payAmt, $payMethod, date('Y-m-d'), '', 'Collected from Due Report', $uid);
+            set_flash(
+                'success',
+                "Received " . format_money($res['applied']) . " from {$res['party_name']} via {$payMethod} across {$res['settled_invoices']} bill(s). Remaining Khata Due: " . format_money($res['remaining_due'])
+            );
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+        }
+        redirect('pages/simple_reports.php?tab=due');
     }
 }
 
@@ -103,7 +119,7 @@ foreach ($salesRows as $sr) {
 
 // Separate Due Payments Record (ONLY_FULL_GROUP_BY safe)
 $dueInvoices = db_fetch_all(
-    "SELECT inv.id AS invoice_id, inv.invoice_number, inv.invoice_date, inv.total_amount, inv.paid_amount, inv.balance_amount, inv.status, inv.notes,
+    "SELECT inv.id AS invoice_id, inv.invoice_number, inv.invoice_date, inv.hospital_id, inv.patient_id, inv.total_amount, inv.paid_amount, inv.balance_amount, inv.status, inv.notes,
             bi.id AS issue_id, bi.issue_code, bi.voucher_number, bi.issue_datetime, bi.received_by,
             p.full_name AS patient_name, p.contact_phone, h.hospital_name,
             COALESCE((SELECT GROUP_CONCAT(CONCAT(bii.unit_barcode, ' (', bii.blood_group, ')') SEPARATOR ', ')
@@ -115,6 +131,7 @@ $dueInvoices = db_fetch_all(
      WHERE inv.is_deleted = 0 AND inv.status IN ('Unpaid', 'Partially Paid') AND inv.balance_amount > 0
      ORDER BY inv.invoice_date DESC, inv.id DESC"
 );
+$dueKhatas = bbms_get_receivable_khatas('buyer', true);
 $totalDueReceivable = 0.0;
 foreach ($dueInvoices as $di) {
     $totalDueReceivable += (float)$di['balance_amount'];
@@ -283,6 +300,64 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
 </div>
 
+<?php if (!empty($dueKhatas)): ?>
+<div class="bbms-card mb-3 border border-info-subtle">
+    <div class="bbms-card-header bg-info-subtle text-dark fw-bold">
+        <span><i class="bi bi-journal-text text-primary me-2"></i>PARTY KHATA SUMMARY — پارٹی وار کھاتہ اور اکٹھی وصولی (Combined Due per Party)</span>
+        <a href="<?= e(url('pages/party_ledger.php')) ?>" class="btn btn-sm btn-primary py-0 px-2 bbms-no-print"><i class="bi bi-journal-text me-1"></i>Open Full Khata Module</a>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-0 small">
+            <thead class="table-light">
+                <tr>
+                    <th>Party / Customer</th>
+                    <th>Hospital</th>
+                    <th class="text-center">Due Bills</th>
+                    <th class="text-end">Total Billed</th>
+                    <th class="text-end text-success">Paid</th>
+                    <th class="text-end text-primary">Total Party Due</th>
+                    <th class="bbms-no-print">Receive Lump-Sum (اکٹھی وصولی)</th>
+                    <th class="bbms-no-print">Khata</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php foreach ($dueKhatas as $dk): ?>
+                <tr>
+                    <td>
+                        <a href="<?= e(url('pages/party_ledger.php?mode=buyer&key=' . urlencode($dk['key']))) ?>" class="fw-bold text-decoration-none text-dark"><?= e($dk['name']) ?></a>
+                        <?= $dk['phone'] !== '' ? '<div class="text-muted" style="font-size:0.72rem;">' . e($dk['phone']) . '</div>' : '' ?>
+                    </td>
+                    <td>
+                        <a href="<?= e(url('pages/party_ledger.php?mode=hospital&key=' . urlencode((string)$dk['hospital_id']))) ?>" class="text-decoration-none"><?= e($dk['hospital_name']) ?></a>
+                    </td>
+                    <td class="text-center"><span class="badge bg-primary"><?= (int)$dk['due_bill_count'] ?> Bill(s)</span></td>
+                    <td class="text-end"><?= format_money($dk['total_amount']) ?></td>
+                    <td class="text-end text-success"><?= format_money($dk['paid_amount']) ?></td>
+                    <td class="text-end fw-bold text-primary"><?= format_money($dk['balance_amount']) ?></td>
+                    <td class="bbms-no-print">
+                        <form method="post" class="d-flex gap-1 align-items-center">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="action" value="collect_khata_lumpsum">
+                            <input type="hidden" name="mode" value="buyer">
+                            <input type="hidden" name="party_key" value="<?= e($dk['key']) ?>">
+                            <input type="number" step="0.01" min="0.01" max="<?= e(number_format($dk['balance_amount'], 2, '.', '')) ?>" name="pay_amount" class="form-control form-control-sm" style="width:92px;" value="<?= e(number_format($dk['balance_amount'], 2, '.', '')) ?>" required>
+                            <select name="payment_method" class="form-select form-select-sm" style="width:105px;">
+                                <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
+                            </select>
+                            <button type="submit" class="btn btn-sm btn-primary text-nowrap" title="Auto-settle oldest bills first">Collect</button>
+                        </form>
+                    </td>
+                    <td class="bbms-no-print">
+                        <a href="<?= e(url('pages/party_ledger.php?mode=buyer&key=' . urlencode($dk['key']))) ?>" class="btn btn-sm btn-outline-primary py-0 px-2 text-nowrap">Khata</a>
+                    </td>
+                </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+    </div>
+</div>
+<?php endif; ?>
+
 <div class="bbms-card mb-3 border border-primary-subtle">
     <div class="bbms-card-header bg-primary-subtle text-primary fw-bold">
         <span><i class="bi bi-arrow-down-left-circle-fill me-2"></i>RECEIVABLE DUE — پیسے لینے ہیں (Blood Issue / Sales to Patients &amp; Hospitals)</span>
@@ -305,8 +380,9 @@ include __DIR__ . '/../includes/layout_start.php';
                         <?php endif; ?>
                     </td>
                     <td>
-                        <strong><?= e($di['patient_name'] ?: '—') ?></strong> <?= $di['contact_phone'] ? '<span class="text-muted">(' . e($di['contact_phone']) . ')</span>' : '' ?>
-                        <div class="text-muted" style="font-size:0.75rem;"><?= e($di['hospital_name']) ?><?= $di['received_by'] ? ' &bull; Recv: ' . e($di['received_by']) : '' ?></div>
+                        <?php $rowKhataKey = bbms_party_key_from_row((string)($di['patient_name'] ?: $di['hospital_name']), $di['contact_phone'] ?? '', (int)$di['hospital_id']); ?>
+                        <a href="<?= e(url('pages/party_ledger.php?mode=buyer&key=' . urlencode($rowKhataKey))) ?>" class="fw-bold text-decoration-none text-dark"><?= e($di['patient_name'] ?: '—') ?></a> <?= $di['contact_phone'] ? '<span class="text-muted">(' . e($di['contact_phone']) . ')</span>' : '' ?>
+                        <div class="text-muted" style="font-size:0.75rem;"><a href="<?= e(url('pages/party_ledger.php?mode=hospital&key=' . urlencode((string)$di['hospital_id']))) ?>" class="text-muted text-decoration-none"><?= e($di['hospital_name']) ?></a><?= $di['received_by'] ? ' &bull; Recv: ' . e($di['received_by']) : '' ?></div>
                     </td>
                     <td><?= e(bbms_format_bags_list($di['bags_list'] ?? '') ?: '—') ?></td>
                     <td class="text-end"><?= format_money($di['total_amount']) ?></td>
