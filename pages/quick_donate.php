@@ -20,6 +20,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     $donorMode = $_POST['donor_mode'] ?? 'new';
+    $submitAction = $_POST['submit_action'] ?? 'donate';
+    $isRegisterOnly = ($submitAction === 'register_only' || $donorMode === 'register_only');
     $donorId = (int)($_POST['existing_donor_id'] ?? 0);
     $compId = (int)($_POST['component_id'] ?? 0);
     $volume = max(50, (int)($_POST['volume_ml'] ?? 450));
@@ -29,17 +31,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $screeningOutcome = ($_POST['screening_outcome'] ?? 'Non-Reactive') === 'Reactive' ? 'Reactive' : 'Non-Reactive';
     $weight = max(35, (float)($_POST['weight_kg'] ?? 65));
     $hb = max(6, (float)($_POST['hemoglobin_gdl'] ?? 13.5));
+    $refPatientId = (int)($_POST['patient_id'] ?? 0);
+    $refPatientNote = trim((string)($_POST['patient_ref_note'] ?? ''));
 
     db_begin();
     try {
         $uid = (int)current_user()['id'];
-        $comp = db_fetch_one("SELECT * FROM blood_components WHERE id = ? AND is_deleted = 0", [$compId], 'i')
-            ?: db_fetch_one("SELECT * FROM blood_components WHERE code = 'WB' AND is_deleted = 0 LIMIT 1");
-        if (!$comp) {
-            throw new RuntimeException('No active blood component configuration found.');
-        }
 
-        if ($donorMode === 'new') {
+        if ($donorMode === 'new' || $donorMode === 'register_only') {
             require_perm('donors.create');
             $fullName = trim((string)($_POST['new_full_name'] ?? ''));
             $mobile = trim((string)($_POST['new_mobile'] ?? ''));
@@ -65,12 +64,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new RuntimeException("Phone {$mobile} already exists under {$dup['donor_code']} ({$dup['full_name']}). Select Existing Donor instead.");
             }
             $donorCode = next_document_number('donor');
+            $dTypeSave = $isRegisterOnly ? 'Grouping Only' : 'Voluntary';
+            $dNotesSave = $isRegisterOnly ? 'Registered via Blood Grouping / Call-Later Registry (No bag collected)' : null;
             $donorId = db_insert(
-                "INSERT INTO donors (donor_code, full_name, gender, dob, mobile, address, city, blood_group, donor_type, registration_date, status, contact_permission, whatsapp_opt_in, consent_signed, consent_date, created_by)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Voluntary', CURDATE(), 'Active', 1, 1, 1, NOW(), ?)",
-                [$donorCode, $fullName, $gender, $dob, $mobile, ($address !== '' ? $address : $city), $city, $bg, $uid]
+                "INSERT INTO donors (donor_code, full_name, gender, dob, mobile, address, city, blood_group, blood_group_confirmed, donor_type, registration_date, status, contact_permission, whatsapp_opt_in, consent_signed, consent_date, notes, created_by)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, CURDATE(), 'Active', 1, 1, 1, NOW(), ?, ?)",
+                [$donorCode, $fullName, $gender, $dob, $mobile, ($address !== '' ? $address : $city), $city, $bg, $dTypeSave, $dNotesSave, $uid]
             );
-            audit_log('DONOR_CREATED', 'donors', $donorId, $donorCode);
+            audit_log($isRegisterOnly ? 'DONOR_GROUPING_REGISTERED' : 'DONOR_CREATED', 'donors', $donorId, $donorCode);
+
+            if ($isRegisterOnly) {
+                db_commit();
+                set_flash('success', "Donor {$fullName} ({$bg}) added to Donor List ({$donorCode}) for Grouping / Call-Later! No blood bag was added to stock.");
+                redirect('pages/quick_donate.php?registered_id=' . $donorId);
+            }
+        } elseif ($isRegisterOnly) {
+            throw new RuntimeException('Selected Existing Donor is already in the Donor List.');
+        }
+
+        $comp = db_fetch_one("SELECT * FROM blood_components WHERE id = ? AND is_deleted = 0", [$compId], 'i')
+            ?: db_fetch_one("SELECT * FROM blood_components WHERE code = 'WB' AND is_deleted = 0 LIMIT 1");
+        if (!$comp) {
+            throw new RuntimeException('No active blood component configuration found.');
         }
 
         $donor = db_fetch_one("SELECT * FROM donors WHERE id = ? AND is_deleted = 0", [$donorId], 'i');
@@ -81,6 +96,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             throw new RuntimeException("Donor {$donor['donor_code']} is currently {$donor['status']} and cannot donate.");
         }
 
+        $patientAttachParts = [];
+        if ($refPatientId > 0) {
+            $refPat = db_fetch_one("SELECT patient_code, full_name FROM patients WHERE id = ? AND is_deleted = 0", [$refPatientId], 'i');
+            if ($refPat) {
+                $patientAttachParts[] = "Patient: {$refPat['full_name']} ({$refPat['patient_code']})";
+            }
+        }
+        if ($refPatientNote !== '') {
+            $patientAttachParts[] = $refPatientNote;
+        }
+        $patientAttachNote = implode(' | ', $patientAttachParts);
+
         // Auto-approved health check
         $scrId = db_insert(
             "INSERT INTO donor_screenings (donor_id, screening_date, bp_systolic, bp_diastolic, temperature_c, pulse_bpm, weight_kg, hemoglobin_gdl, questionnaire_json, eligibility_status, medical_officer_id, medical_officer_remarks, approved_by, approved_at, created_by)
@@ -90,9 +117,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $donCode = next_document_number('donation');
         $donId = db_insert(
-            "INSERT INTO donations (donation_code, donor_id, screening_id, donation_date, donation_time, donation_type, collection_location, collection_staff_id, medical_officer_id, status, reaction_recorded, created_by)
-             VALUES (?, ?, ?, CURDATE(), CURTIME(), ?, 'Main Donor Counter', ?, ?, 'Collected', 1, ?)",
-            [$donCode, $donorId, $scrId, $comp['name'], $uid, $uid, $uid]
+            "INSERT INTO donations (donation_code, donor_id, screening_id, donation_date, donation_time, donation_type, collection_location, collection_staff_id, medical_officer_id, status, reaction_recorded, notes, created_by)
+             VALUES (?, ?, ?, CURDATE(), CURTIME(), ?, 'Main Donor Counter', ?, ?, 'Collected', 1, ?, ?)",
+            [$donCode, $donorId, $scrId, $comp['name'], $uid, $uid, ($patientAttachNote !== '' ? $patientAttachNote : null), $uid]
         );
 
         $bagCode = $customBagNo !== '' ? $customBagNo : next_document_number('blood_bag');
@@ -110,9 +137,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $qr = json_encode(['unit' => $bagCode, 'don' => $donCode, 'bg' => $donor['blood_group'], 'exp' => $expDate, 'method' => $screeningMethod]);
 
         $unitId = db_insert(
-            "INSERT INTO blood_units (unit_code, barcode, qr_data, donation_id, donor_id, component_id, is_component, collection_datetime, collection_staff_id, bag_type, anticoagulant_type, volume_ml, initial_blood_group, group_status, testing_status, processing_status, inventory_status, storage_location_id, expiry_date, is_quarantined)
-             VALUES (?, ?, ?, ?, ?, ?, 0, NOW(), ?, 'Single/Triple Bag', 'CPDA-1', ?, ?, 'Pending', 'Pending', 'Not Applicable', 'Testing Pending', ?, ?, 0)",
-            [$bagCode, $bagCode, $qr, $donId, $donorId, (int)$comp['id'], $uid, $volume, $donor['blood_group'], $mainLocId, $expDate]
+            "INSERT INTO blood_units (unit_code, barcode, qr_data, donation_id, donor_id, component_id, is_component, collection_datetime, collection_staff_id, bag_type, anticoagulant_type, volume_ml, initial_blood_group, group_status, testing_status, processing_status, inventory_status, storage_location_id, expiry_date, is_quarantined, notes)
+             VALUES (?, ?, ?, ?, ?, ?, 0, NOW(), ?, 'Single/Triple Bag', 'CPDA-1', ?, ?, 'Pending', 'Pending', 'Not Applicable', 'Testing Pending', ?, ?, 0, ?)",
+            [$bagCode, $bagCode, $qr, $donId, $donorId, (int)$comp['id'], $uid, $volume, $donor['blood_group'], $mainLocId, $expDate, ($patientAttachNote !== '' ? $patientAttachNote : null)]
         );
 
         // Auto-apply selected screening method steps (Simple or ELISA) & move straight to Available Stock
@@ -158,7 +185,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-$activeDonors = db_fetch_all("SELECT id, donor_code, full_name, mobile, blood_group, city FROM donors WHERE is_deleted = 0 AND status = 'Active' AND donor_type != 'External Purchase' ORDER BY id DESC LIMIT 200");
+$preselectDonorId = (int)($_GET['donor_id'] ?? 0);
+$activeDonors = db_fetch_all("SELECT id, donor_code, full_name, mobile, blood_group, city, donor_type FROM donors WHERE is_deleted = 0 AND status = 'Active' AND donor_type != 'External Purchase' ORDER BY id DESC LIMIT 200");
+$recentPatients = db_fetch_all("SELECT id, patient_code, full_name, blood_group, contact_phone FROM patients WHERE is_deleted = 0 ORDER BY id DESC LIMIT 120");
+$recentRegistryDonors = db_fetch_all("SELECT id, donor_code, full_name, mobile, blood_group, city, registration_date FROM donors WHERE is_deleted = 0 AND donor_type = 'Grouping Only' ORDER BY id DESC LIMIT 8");
 $recentDonations = db_fetch_all(
     "SELECT bu.id AS unit_id, bu.barcode, bu.confirmed_blood_group, bu.initial_blood_group, bu.inventory_status, bu.expiry_date, bu.collection_datetime,
             d.full_name AS donor_name, d.mobile, bc.short_code AS comp_code
@@ -185,10 +215,12 @@ include __DIR__ . '/../includes/layout_start.php';
                 <div class="mb-3">
                     <label class="form-label fw-bold small">1. Donor Details (ڈونر کی تفصیلات)</label>
                     <div class="btn-group w-100 mb-2" role="group">
-                        <input type="radio" class="btn-check" name="donor_mode" id="modeNew" value="new" checked>
-                        <label class="btn btn-outline-danger" for="modeNew"><i class="bi bi-person-plus me-1"></i>New Donor</label>
-                        <input type="radio" class="btn-check" name="donor_mode" id="modeExisting" value="existing">
-                        <label class="btn btn-outline-primary" for="modeExisting"><i class="bi bi-people me-1"></i>Existing Donor</label>
+                        <input type="radio" class="btn-check" name="donor_mode" id="modeNew" value="new" <?= $preselectDonorId <= 0 ? 'checked' : '' ?>>
+                        <label class="btn btn-sm btn-outline-danger" for="modeNew"><i class="bi bi-person-plus me-1"></i>New Donor + Bag</label>
+                        <input type="radio" class="btn-check" name="donor_mode" id="modeExisting" value="existing" <?= $preselectDonorId > 0 ? 'checked' : '' ?>>
+                        <label class="btn btn-sm btn-outline-primary" for="modeExisting"><i class="bi bi-people me-1"></i>Existing Donor</label>
+                        <input type="radio" class="btn-check" name="donor_mode" id="modeRegisterOnly" value="register_only">
+                        <label class="btn btn-sm btn-outline-dark" for="modeRegisterOnly"><i class="bi bi-person-check me-1"></i>Grouping Only (صرف ڈونر رجسٹر)</label>
                     </div>
 
                     <div id="newDonorFields" class="border rounded p-3 bg-light">
@@ -233,6 +265,12 @@ include __DIR__ . '/../includes/layout_start.php';
                                 <input type="text" name="new_address" class="form-control" placeholder="House / Street / Area">
                             </div>
                         </div>
+                        <div id="quickRegOnlyBar" class="mt-3 pt-2 border-top d-flex justify-content-between align-items-center flex-wrap gap-2">
+                            <span class="small text-muted"><i class="bi bi-info-circle text-primary me-1"></i>Only Blood Grouping / Call-Later? Save straight to <strong>Donors List</strong> without taking a bag:</span>
+                            <button type="submit" name="submit_action" value="register_only" formnovalidate class="btn btn-sm btn-primary fw-semibold text-nowrap">
+                                <i class="bi bi-person-check me-1"></i>Add to Donor List Only (صرف رجسٹر)
+                            </button>
+                        </div>
                     </div>
 
                     <div id="existingDonorFields" class="border rounded p-3 bg-light d-none">
@@ -241,13 +279,13 @@ include __DIR__ . '/../includes/layout_start.php';
                         <select name="existing_donor_id" id="qdExistingSelect" class="form-select">
                             <option value="">-- Choose Donor --</option>
                             <?php foreach ($activeDonors as $ad): ?>
-                            <option value="<?= (int)$ad['id'] ?>"><?= e($ad['full_name']) ?> (<?= e($ad['blood_group']) ?>) &mdash; <?= e($ad['mobile']) ?> [<?= e($ad['city']) ?>]</option>
+                            <option value="<?= (int)$ad['id'] ?>" <?= $preselectDonorId === (int)$ad['id'] ? 'selected' : '' ?>><?= e($ad['full_name']) ?> (<?= e($ad['blood_group']) ?>) &mdash; <?= e($ad['mobile']) ?> [<?= e($ad['city']) ?>]</option>
                             <?php endforeach; ?>
                         </select>
                     </div>
                 </div>
 
-                <div class="mb-3">
+                <div class="mb-3" id="bagSectionWrap">
                     <label class="form-label fw-bold small">2. Blood Bag &amp; Collection Details</label>
                     <div class="row g-2 border rounded p-3 bg-light mx-0">
                         <div class="col-md-4">
@@ -281,10 +319,23 @@ include __DIR__ . '/../includes/layout_start.php';
                             <label class="form-label small">Hemoglobin (g/dL)</label>
                             <input type="number" step="0.1" name="hemoglobin_gdl" class="form-control" value="13.5" min="8" max="20">
                         </div>
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold">For Patient / Reference <span class="text-muted fw-normal">(Optional — اگر کسی مریض کے لیے ہو)</span></label>
+                            <select name="patient_id" class="form-select form-select-sm">
+                                <option value="0">-- General Stock (No Specific Patient) --</option>
+                                <?php foreach ($recentPatients as $rp): ?>
+                                <option value="<?= (int)$rp['id'] ?>"><?= e($rp['full_name']) ?> [<?= e($rp['patient_code']) ?>]<?= $rp['contact_phone'] ? ' — ' . e($rp['contact_phone']) : '' ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold">Patient Reference Note <span class="text-muted fw-normal">(Optional)</span></label>
+                            <input type="text" name="patient_ref_note" class="form-control form-control-sm" placeholder="e.g. Replacement for Patient / Slip #">
+                        </div>
                     </div>
                 </div>
 
-                <div class="mb-3">
+                <div class="mb-3" id="screeningSectionWrap">
                     <label class="form-label fw-bold small">3. Select Screening Method (آٹومیٹڈ اسکریننگ طریقہ منتخب کریں)</label>
                     <div class="row g-2">
                         <div class="col-md-6">
@@ -327,8 +378,8 @@ include __DIR__ . '/../includes/layout_start.php';
                     </div>
                 </div>
 
-                <button type="submit" class="btn btn-blood btn-lg w-100">
-                    <i class="bi bi-plus-circle me-2"></i>Save Donor, Auto-Screen &amp; Add Bag to Stock
+                <button type="submit" name="submit_action" value="donate" id="qdMainSubmitBtn" class="btn btn-blood btn-lg w-100">
+                    <i class="bi bi-plus-circle me-2"></i><span id="qdMainSubmitLbl">Save Donor, Auto-Screen &amp; Add Bag to Stock</span>
                 </button>
             </form>
         </div>
@@ -354,6 +405,27 @@ include __DIR__ . '/../includes/layout_start.php';
                 </table>
             </div>
         </div>
+        <div class="bbms-card p-3 mb-3">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+                <span class="fw-bold small"><i class="bi bi-person-check text-primary me-1"></i>Grouping / Call-Later Donors</span>
+                <a href="<?= e(url('pages/donors.php')) ?>" class="small text-decoration-none">All Donors</a>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-sm align-middle mb-0" style="font-size:0.78rem;">
+                    <thead><tr><th>Donor</th><th>Group</th><th>Action</th></tr></thead>
+                    <tbody>
+                        <?php foreach ($recentRegistryDonors as $rg): ?>
+                        <tr>
+                            <td><strong><?= e($rg['full_name']) ?></strong><div class="text-muted"><?= e($rg['mobile']) ?></div></td>
+                            <td><?= blood_group_badge($rg['blood_group']) ?></td>
+                            <td><a href="<?= e(url('pages/quick_donate.php?donor_id=' . (int)$rg['id'])) ?>" class="btn btn-sm btn-outline-danger py-0 px-2">Donate</a></td>
+                        </tr>
+                        <?php endforeach; ?>
+                        <?php if (empty($recentRegistryDonors)): ?><tr><td colspan="3" class="text-muted text-center py-2">No grouping-only donors yet.</td></tr><?php endif; ?>
+                    </tbody>
+                </table>
+            </div>
+        </div>
         <div class="bbms-card p-3">
             <div class="fw-bold small mb-2">Quick Links</div>
             <div class="d-grid gap-2">
@@ -371,14 +443,37 @@ $extra_scripts = '<script>
 document.addEventListener("DOMContentLoaded", function(){
     const mNew = document.getElementById("modeNew");
     const mEx = document.getElementById("modeExisting");
+    const mReg = document.getElementById("modeRegisterOnly");
     const bNew = document.getElementById("newDonorFields");
     const bEx = document.getElementById("existingDonorFields");
+    const regBar = document.getElementById("quickRegOnlyBar");
+    const bagWrap = document.getElementById("bagSectionWrap");
+    const scrWrap = document.getElementById("screeningSectionWrap");
+    const expInput = document.getElementById("qdExpiry");
+    const mainBtn = document.getElementById("qdMainSubmitBtn");
+    const mainLbl = document.getElementById("qdMainSubmitLbl");
     function syncDonorMode() {
-        bNew.classList.toggle("d-none", mEx.checked);
-        bEx.classList.toggle("d-none", !mEx.checked);
+        const isEx = mEx.checked;
+        const isReg = mReg.checked;
+        bNew.classList.toggle("d-none", isEx);
+        bEx.classList.toggle("d-none", !isEx);
+        if (regBar) regBar.classList.toggle("d-none", isEx || isReg);
+        if (bagWrap) bagWrap.classList.toggle("d-none", isReg);
+        if (scrWrap) scrWrap.classList.toggle("d-none", isReg);
+        if (expInput) expInput.required = !isReg;
+        if (mainBtn && mainLbl) {
+            mainBtn.value = isReg ? "register_only" : "donate";
+            mainBtn.classList.toggle("btn-blood", !isReg);
+            mainBtn.classList.toggle("btn-primary", isReg);
+            mainLbl.textContent = isReg
+                ? "Save Donor to Donor List Only (صرف ڈونر رجسٹر کریں)"
+                : "Save Donor, Auto-Screen & Add Bag to Stock";
+        }
     }
     mNew.addEventListener("change", syncDonorMode);
     mEx.addEventListener("change", syncDonorMode);
+    mReg.addEventListener("change", syncDonorMode);
+    syncDonorMode();
 
     function fmtPkDate(d) {
         return String(d.getDate()).padStart(2, "0") + "/" + String(d.getMonth() + 1).padStart(2, "0") + "/" + d.getFullYear();

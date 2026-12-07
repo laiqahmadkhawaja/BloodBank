@@ -568,6 +568,9 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td>
                         <div class="d-flex gap-1 flex-wrap">
                             <a href="<?= e(url('pages/donors.php?view=' . $d['id'])) ?>" class="btn btn-sm btn-outline-dark">Profile</a>
+                            <?php if (has_perm('donations.create') && $d['status'] === 'Active'): ?>
+                            <a href="<?= e(url('pages/quick_donate.php?donor_id=' . $d['id'])) ?>" class="btn btn-sm btn-outline-danger">Donate</a>
+                            <?php endif; ?>
                             <?php if (has_perm('donor_screening.create')): ?>
                             <a href="<?= e(url('pages/donor_screening.php?donor_id=' . $d['id'])) ?>" class="btn btn-sm btn-outline-primary">Screen</a>
                             <?php endif; ?>
