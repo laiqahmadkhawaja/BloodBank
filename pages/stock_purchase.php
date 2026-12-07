@@ -11,11 +11,54 @@ $paymentMethods = get_lookups('payment_method');
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verify_csrf();
+    $postAction = $_POST['action'] ?? '';
+    $uid = (int)current_user()['id'];
+
+    if ($postAction === 'approve_pending_unit') {
+        try {
+            $cnt = bbms_approve_pending_purchase_units([(int)($_POST['unit_id'] ?? 0)], $uid);
+            set_flash('success', "Approved {$cnt} Pending Stock bag into Available Stock.");
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+        }
+        redirect('pages/stock_purchase.php');
+    } elseif ($postAction === 'approve_pending_bulk') {
+        try {
+            $cnt = bbms_approve_pending_purchase_units($_POST['pending_unit_ids'] ?? [], $uid);
+            set_flash('success', "Approved {$cnt} Pending Stock bag(s) into Available Stock.");
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+        }
+        redirect('pages/stock_purchase.php');
+    } elseif ($postAction === 'discard_pending_unit') {
+        $unitId = (int)($_POST['unit_id'] ?? 0);
+        $u = db_fetch_one("SELECT * FROM blood_units WHERE id = ? AND is_deleted = 0 AND inventory_status = 'Testing Pending'", [$unitId], 'i');
+        if ($u) {
+            db_exec("UPDATE blood_units SET inventory_status = 'Discarded', testing_status = 'Rejected', is_quarantined = 0, quarantine_reason = 'Rejected during Pending Stock verification' WHERE id = ?", [$unitId], 'i');
+            record_inventory_movement([
+                'blood_unit_id' => $unitId,
+                'from_status' => 'Testing Pending',
+                'to_status' => 'Discarded',
+                'from_location_id' => $u['storage_location_id'],
+                'to_location_id' => null,
+                'transaction_type' => 'Discard',
+                'reference_type' => 'pending_rejection',
+                'reference_code' => (string)$u['unit_code'],
+                'reason' => 'Rejected / discarded from Pending Stock',
+            ]);
+            audit_log('PENDING_STOCK_DISCARDED', 'inventory', $unitId, (string)$u['unit_code']);
+            set_flash('warning', 'Pending bag rejected and marked Discarded.');
+        }
+        redirect('pages/stock_purchase.php');
+    }
+
     $subToken = $_POST['sub_token'] ?? '';
     if (!consume_submission_token('stock_purchase', $subToken)) {
         set_flash('warning', 'Duplicate submission prevented.');
         redirect('pages/stock_purchase.php');
     }
+
+    $stockDestination = (($_POST['stock_destination'] ?? 'available') === 'pending') ? 'pending' : 'available';
 
     $supplierName = trim((string)($_POST['supplier_name'] ?? 'External Blood Bank'));
     $purchaseDate = bbms_parse_date((string)($_POST['purchase_date'] ?? ''), date('Y-m-d'));
@@ -86,25 +129,53 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
 
                 $qr = json_encode(['unit' => $bagCode, 'src' => 'purchase', 'supplier' => $supplierName, 'bg' => $bg, 'exp' => $expDate]);
+                $abo = preg_replace('/[+-]/', '', $bg);
+                $rh = str_ends_with($bg, '-') ? 'Negative' : 'Positive';
+                $mLabel = ($methodKey === 'elisa') ? 'ELISA' : 'Simple';
+                $isPendingSave = ($stockDestination === 'pending');
+
                 $unitId = db_insert(
-                    "INSERT INTO blood_units (unit_code, barcode, qr_data, donation_id, donor_id, component_id, is_component, collection_datetime, collection_staff_id, bag_type, anticoagulant_type, volume_ml, initial_blood_group, group_status, testing_status, processing_status, inventory_status, storage_location_id, expiry_date, is_quarantined, notes)
-                     VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 'Purchased Bag', 'CPDA-1', 450, ?, 'Pending', 'Pending', 'Not Applicable', 'Testing Pending', ?, ?, 0, ?)",
-                    [$bagCode, $bagCode, $qr, $donId, $donorId, (int)$comp['id'], $purchaseDate . ' ' . date('H:i:s'), $uid, $bg, $mainLocId, $expDate, 'Purchased from ' . $supplierName . ($unitRate > 0 ? ' @ ' . $unitRate : '')]
+                    "INSERT INTO blood_units (unit_code, barcode, qr_data, donation_id, donor_id, component_id, is_component, collection_datetime, collection_staff_id, bag_type, anticoagulant_type, volume_ml, initial_blood_group, confirmed_blood_group, abo_group, rh_factor, group_status, testing_status, processing_status, inventory_status, storage_location_id, expiry_date, is_quarantined, quarantine_reason, notes)
+                     VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 'Purchased Bag', 'CPDA-1', 450, ?, ?, ?, ?, ?, ?, 'Not Applicable', ?, ?, ?, ?, ?, ?)",
+                    [
+                        $bagCode,
+                        $bagCode,
+                        $qr,
+                        $donId,
+                        $donorId,
+                        (int)$comp['id'],
+                        $purchaseDate . ' ' . date('H:i:s'),
+                        $uid,
+                        $bg,
+                        $isPendingSave ? $bg : null,
+                        $isPendingSave ? $abo : null,
+                        $isPendingSave ? $rh : null,
+                        $isPendingSave ? 'Confirmed' : 'Pending',
+                        'Pending',
+                        'Testing Pending',
+                        $mainLocId,
+                        $expDate,
+                        $isPendingSave ? 1 : 0,
+                        $isPendingSave ? 'Pending Stock Verification / Inspection' : null,
+                        ($isPendingSave ? 'Pending Stock' : 'Purchased') . ' from ' . $supplierName . " [Method: {$mLabel}]" . ($unitRate > 0 ? ' @ ' . $unitRate : ''),
+                    ]
                 );
 
-                bbms_apply_unit_screening_steps($unitId, $bagCode, $bg, $methodKey, 'Non-Reactive', $uid);
+                if (!$isPendingSave) {
+                    bbms_apply_unit_screening_steps($unitId, $bagCode, $bg, $methodKey, 'Non-Reactive', $uid);
+                }
 
                 record_inventory_movement([
                     'blood_unit_id' => $unitId,
                     'from_status' => null,
-                    'to_status' => 'Available',
+                    'to_status' => $isPendingSave ? 'Testing Pending' : 'Available',
                     'from_location_id' => null,
                     'to_location_id' => $mainLocId,
                     'transaction_type' => 'Collection',
                     'reference_type' => 'purchase',
                     'reference_id' => $donId,
                     'reference_code' => $donCode,
-                    'reason' => "Bulk purchase from {$supplierName}" . ($invoiceRef !== '' ? " (Ref: {$invoiceRef})" : ''),
+                    'reason' => ($isPendingSave ? 'Pending stock entry' : 'Bulk purchase') . " from {$supplierName}" . ($invoiceRef !== '' ? " (Ref: {$invoiceRef})" : ''),
                 ]);
 
                 $totalBagsAdded++;
@@ -132,9 +203,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             );
         }
 
-        audit_log('BULK_STOCK_PURCHASE', 'inventory', null, $supplierName, null, ['bags' => $totalBagsAdded, 'cost' => $totalCost]);
+        audit_log('BULK_STOCK_PURCHASE', 'inventory', null, $supplierName, null, ['bags' => $totalBagsAdded, 'cost' => $totalCost, 'destination' => $stockDestination]);
         db_commit();
-        set_flash('success', "Added {$totalBagsAdded} purchased blood bag(s) directly to Available Stock: " . implode(', ', $addedCodes));
+        if ($stockDestination === 'pending') {
+            set_flash('warning', "Saved {$totalBagsAdded} bag(s) to PENDING STOCK (not yet in Available Stock). Approve them below after verification: " . implode(', ', $addedCodes));
+        } else {
+            set_flash('success', "Added {$totalBagsAdded} purchased blood bag(s) directly to Available Stock: " . implode(', ', $addedCodes));
+        }
         redirect('pages/stock_purchase.php');
     } catch (Throwable $e) {
         db_rollback();
@@ -142,6 +217,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         redirect('pages/stock_purchase.php');
     }
 }
+
+$pendingStockUnits = db_fetch_all(
+    "SELECT bu.id, bu.barcode, bu.confirmed_blood_group, bu.initial_blood_group, bu.expiry_date, bu.collection_datetime, bu.notes,
+            d.full_name AS supplier_name, bc.short_code AS comp_code
+     FROM blood_units bu
+     INNER JOIN donors d ON d.id = bu.donor_id
+     INNER JOIN blood_components bc ON bc.id = bu.component_id
+     WHERE bu.is_deleted = 0 AND bu.inventory_status = 'Testing Pending'
+     ORDER BY bu.id DESC"
+);
 
 $recentPurchases = db_fetch_all(
     "SELECT bu.id, bu.barcode, bu.confirmed_blood_group, bu.initial_blood_group, bu.expiry_date, bu.inventory_status, bu.collection_datetime,
@@ -258,11 +343,86 @@ include __DIR__ . '/../includes/layout_start.php';
                     <input type="text" name="notes" class="form-control form-control-sm" placeholder="Optional remarks about this stock purchase...">
                 </div>
 
-                <button type="submit" class="btn btn-blood btn-lg w-100">
-                    <i class="bi bi-box-arrow-in-down me-2"></i>Add Purchased Bags to Available Stock
-                </button>
+                <div class="d-flex flex-column flex-md-row gap-2">
+                    <button type="submit" name="stock_destination" value="available" class="btn btn-blood btn-lg flex-fill">
+                        <i class="bi bi-box-arrow-in-down me-2"></i>Add Purchased Bags to Available Stock
+                    </button>
+                    <button type="submit" name="stock_destination" value="pending" class="btn btn-warning text-dark btn-lg fw-semibold flex-fill">
+                        <i class="bi bi-hourglass-split me-2"></i>Save as Pending Stock (پینڈنگ اسٹاک)
+                    </button>
+                </div>
             </form>
         </div>
+
+        <?php if (!empty($pendingStockUnits)): ?>
+        <div class="bbms-card mt-3 border border-warning" id="pendingStockSection">
+            <div class="bbms-card-header bg-warning-subtle text-dark fw-bold d-flex justify-content-between align-items-center flex-wrap gap-2">
+                <span><i class="bi bi-hourglass-split text-warning me-2"></i>Pending Stock Awaiting Approval (پینڈنگ اسٹاک — منظور کر کے دستیاب کریں)</span>
+                <span class="badge bg-warning text-dark"><?= count($pendingStockUnits) ?> Pending</span>
+            </div>
+            <form method="post" id="pendingBulkForm">
+                <?= csrf_field() ?>
+                <input type="hidden" name="action" value="approve_pending_bulk">
+                <div class="p-2 bg-light border-bottom d-flex justify-content-between align-items-center flex-wrap gap-2">
+                    <div class="form-check ms-2 mb-0">
+                        <input class="form-check-input" type="checkbox" id="chkAllPending" checked>
+                        <label class="form-check-label small fw-semibold" for="chkAllPending">Select All Pending Bags</label>
+                    </div>
+                    <button type="submit" class="btn btn-sm btn-success fw-semibold">
+                        <i class="bi bi-check2-circle me-1"></i>Approve Selected &rarr; Move to Available Stock
+                    </button>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-sm table-hover align-middle mb-0 small">
+                        <thead class="table-light">
+                            <tr>
+                                <th style="width:30px;">Pick</th>
+                                <th>Date</th>
+                                <th>Bag #</th>
+                                <th>Group / Comp</th>
+                                <th>Supplier</th>
+                                <th>Expiry</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <?php foreach ($pendingStockUnits as $pu):
+                                $pBag = bbms_display_bag_no($pu['barcode']);
+                                $pBg = $pu['confirmed_blood_group'] ?: $pu['initial_blood_group'];
+                            ?>
+                            <tr>
+                                <td><input type="checkbox" class="form-check-input pending-chk" name="pending_unit_ids[]" value="<?= (int)$pu['id'] ?>" checked></td>
+                                <td><?= e(format_date($pu['collection_datetime'])) ?></td>
+                                <td><?= $pBag !== '' ? '<code>' . e($pBag) . '</code>' : '<span class="text-muted">—</span>' ?></td>
+                                <td><?= blood_group_badge($pBg) ?> <span class="badge bg-light text-dark border"><?= e($pu['comp_code']) ?></span></td>
+                                <td><?= e($pu['supplier_name']) ?></td>
+                                <td><?= e(format_date($pu['expiry_date'])) ?></td>
+                                <td>
+                                    <div class="d-flex gap-1">
+                                        <button type="submit" form="approveSingle<?= (int)$pu['id'] ?>" class="btn btn-sm btn-success py-0 px-2 text-nowrap">Approve</button>
+                                        <button type="submit" form="discardSingle<?= (int)$pu['id'] ?>" class="btn btn-sm btn-outline-danger py-0 px-2" title="Reject / Discard" onclick="return confirm('Discard this pending bag?');"><i class="bi bi-trash"></i></button>
+                                    </div>
+                                </td>
+                            </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </form>
+            <?php foreach ($pendingStockUnits as $pu): ?>
+            <form method="post" id="approveSingle<?= (int)$pu['id'] ?>" class="d-none">
+                <?= csrf_field() ?>
+                <input type="hidden" name="action" value="approve_pending_unit">
+                <input type="hidden" name="unit_id" value="<?= (int)$pu['id'] ?>">
+            </form>
+            <form method="post" id="discardSingle<?= (int)$pu['id'] ?>" class="d-none">
+                <?= csrf_field() ?>
+                <input type="hidden" name="action" value="discard_pending_unit">
+                <input type="hidden" name="unit_id" value="<?= (int)$pu['id'] ?>">
+            </form>
+            <?php endforeach; ?>
+        </div>
+        <?php endif; ?>
     </div>
 
     <div class="col-lg-4">
@@ -332,6 +492,13 @@ document.addEventListener("DOMContentLoaded", function(){
     });
     tbody.addEventListener("input", recalc);
     recalc();
+
+    const chkAllPend = document.getElementById("chkAllPending");
+    if (chkAllPend) {
+        chkAllPend.addEventListener("change", function(){
+            document.querySelectorAll(".pending-chk").forEach(cb => cb.checked = chkAllPend.checked);
+        });
+    }
 });
 </script>';
 include __DIR__ . '/../includes/layout_end.php';

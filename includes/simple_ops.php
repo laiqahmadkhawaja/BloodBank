@@ -619,3 +619,72 @@ function bbms_collect_khata_lumpsum(
         throw $e;
     }
 }
+
+/**
+ * Approve one or more Pending Stock ('Testing Pending') bags into Available Stock.
+ */
+function bbms_approve_pending_purchase_units(array $unitIds, int $uid): int
+{
+    $ids = array_values(array_unique(array_filter(array_map('intval', $unitIds), fn($id) => $id > 0)));
+    if (empty($ids)) {
+        throw new RuntimeException('Please select at least one pending bag to approve.');
+    }
+
+    db_begin();
+    try {
+        $ph = implode(',', array_fill(0, count($ids), '?'));
+        $units = db_fetch_all(
+            "SELECT * FROM blood_units WHERE id IN ({$ph}) AND is_deleted = 0 AND inventory_status = 'Testing Pending' FOR UPDATE",
+            $ids
+        );
+        if (empty($units)) {
+            throw new RuntimeException('No eligible Pending Stock bags found to approve.');
+        }
+
+        $mainLocId = bbms_get_main_available_location_id();
+        $approvedCount = 0;
+
+        foreach ($units as $u) {
+            $unitId = (int)$u['id'];
+            $bg = (string)($u['confirmed_blood_group'] ?: $u['initial_blood_group']);
+            $methodKey = (stripos((string)($u['notes'] ?? ''), 'ELISA') !== false) ? 'elisa' : 'simple';
+
+            $existingTests = (int)db_fetch_val("SELECT COUNT(*) FROM blood_unit_tests WHERE blood_unit_id = ?", [$unitId], 'i');
+            if ($existingTests === 0) {
+                bbms_apply_unit_screening_steps($unitId, (string)$u['barcode'], $bg, $methodKey, 'Non-Reactive', $uid);
+            } else {
+                $abo = preg_replace('/[+-]/', '', $bg);
+                $rh = str_ends_with($bg, '-') ? 'Negative' : 'Positive';
+                db_exec(
+                    "UPDATE blood_units
+                     SET confirmed_blood_group = ?, abo_group = ?, rh_factor = ?, group_status = 'Confirmed',
+                         testing_status = 'Approved', processing_status = 'Not Applicable',
+                         inventory_status = 'Available', storage_location_id = ?, is_quarantined = 0, quarantine_reason = NULL
+                     WHERE id = ?",
+                    [$bg, $abo, $rh, $mainLocId, $unitId]
+                );
+            }
+
+            record_inventory_movement([
+                'blood_unit_id' => $unitId,
+                'from_status' => 'Testing Pending',
+                'to_status' => 'Available',
+                'from_location_id' => $u['storage_location_id'],
+                'to_location_id' => $mainLocId,
+                'transaction_type' => 'Testing',
+                'reference_type' => 'pending_approval',
+                'reference_id' => (int)$u['donation_id'],
+                'reference_code' => (string)$u['unit_code'],
+                'reason' => 'Approved from Pending Stock into Available Stock',
+            ]);
+            audit_log('PENDING_STOCK_APPROVED', 'inventory', $unitId, (string)$u['unit_code'], null, ['bg' => $bg]);
+            $approvedCount++;
+        }
+
+        db_commit();
+        return $approvedCount;
+    } catch (Throwable $e) {
+        db_rollback();
+        throw $e;
+    }
+}

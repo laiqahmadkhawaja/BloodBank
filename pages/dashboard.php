@@ -94,6 +94,7 @@ $issueStats = db_fetch_one(
 
 $wastageTotal = (int)db_fetch_val("SELECT COUNT(*) FROM blood_units WHERE is_deleted = 0 AND inventory_status IN ('Discarded','Expired')");
 $openTempAlerts = (int)db_fetch_val("SELECT COUNT(*) FROM temperature_alerts WHERE status != 'Resolved'");
+$pendingStockCount = (int)db_fetch_val("SELECT COUNT(*) FROM blood_units WHERE is_deleted = 0 AND inventory_status = 'Testing Pending'");
 
 $recentRequests = db_fetch_all(
     "SELECT br.id, br.request_code, br.blood_group, br.units_requested, br.units_fulfilled, br.priority, br.status, br.request_datetime,
@@ -118,6 +119,13 @@ include __DIR__ . '/../includes/layout_start.php';
 <div class="alert alert-danger d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
     <div><i class="bi bi-thermometer-high me-2"></i><strong>Cold Chain Alert:</strong> <?= $openTempAlerts ?> unresolved temperature alert(s).</div>
     <?php if (has_perm('cold_chain.view')): ?><a href="<?= e(url('pages/storage_locations.php')) ?>" class="btn btn-sm btn-danger">Check Cold Chain</a><?php endif; ?>
+</div>
+<?php endif; ?>
+
+<?php if ($pendingStockCount > 0 && $simpleMode): ?>
+<div class="alert alert-warning d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
+    <div><i class="bi bi-hourglass-split me-2"></i><strong>Pending Stock (پینڈنگ اسٹاک):</strong> <?= $pendingStockCount ?> blood bag(s) waiting for verification before entering Available Stock.</div>
+    <?php if (has_perm('inventory.create')): ?><a href="<?= e(url('pages/stock_purchase.php#pendingStockSection')) ?>" class="btn btn-sm btn-dark">Review &amp; Approve</a><?php endif; ?>
 </div>
 <?php endif; ?>
 

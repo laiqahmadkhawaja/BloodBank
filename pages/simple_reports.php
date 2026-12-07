@@ -84,6 +84,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             set_flash('danger', $e->getMessage());
         }
         redirect('pages/simple_reports.php?tab=due');
+    } elseif ($action === 'approve_pending_unit') {
+        require_any_perm(['inventory.create', 'inventory.approve', 'laboratory.approve']);
+        try {
+            $cnt = bbms_approve_pending_purchase_units([(int)($_POST['unit_id'] ?? 0)], $uid);
+            set_flash('success', "Approved {$cnt} Pending Stock bag into Available Stock.");
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+        }
+        redirect('pages/simple_reports.php?tab=stock');
     }
 }
 
@@ -159,6 +168,16 @@ $stockRows = db_fetch_all(
      INNER JOIN donors d ON d.id = bu.donor_id
      WHERE bu.is_deleted = 0 AND bu.inventory_status IN ('Available','Reserved','Expired','Quarantine')
      ORDER BY FIELD(bu.inventory_status, 'Expired','Available','Reserved','Quarantine'), bu.expiry_date ASC"
+);
+
+$pendingStockRows = db_fetch_all(
+    "SELECT bu.id, bu.barcode, bu.confirmed_blood_group, bu.initial_blood_group, bu.expiry_date, bu.collection_datetime,
+            bc.short_code AS comp_code, d.donor_type, d.full_name AS source_name
+     FROM blood_units bu
+     INNER JOIN blood_components bc ON bc.id = bu.component_id
+     INNER JOIN donors d ON d.id = bu.donor_id
+     WHERE bu.is_deleted = 0 AND bu.inventory_status = 'Testing Pending'
+     ORDER BY bu.id DESC"
 );
 
 // Purchases & Donations Stock-In Summary
@@ -444,6 +463,41 @@ include __DIR__ . '/../includes/layout_start.php';
 </div>
 
 <?php elseif ($tab === 'stock'): ?>
+<?php if (!empty($pendingStockRows)): ?>
+<div class="bbms-card mb-3 border border-warning">
+    <div class="bbms-card-header bg-warning-subtle text-dark fw-bold">
+        <span><i class="bi bi-hourglass-split text-warning me-2"></i>Pending Stock Awaiting Approval (پینڈنگ اسٹاک — ابھی دستیاب اسٹاک میں شامل نہیں)</span>
+        <span class="badge bg-warning text-dark"><?= count($pendingStockRows) ?> Pending</span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-0 small">
+            <thead class="table-light"><tr><th>Date</th><th>Bag #</th><th>Group</th><th>Comp</th><th>Source</th><th>Expiry</th><th class="bbms-no-print">Approve</th></tr></thead>
+            <tbody>
+                <?php foreach ($pendingStockRows as $ps): $psBag = bbms_display_bag_no($ps['barcode']); ?>
+                <tr>
+                    <td><?= e(format_date($ps['collection_datetime'])) ?></td>
+                    <td><?= $psBag !== '' ? '<code>' . e($psBag) . '</code>' : '<span class="text-muted">—</span>' ?></td>
+                    <td><?= blood_group_badge($ps['confirmed_blood_group'] ?: $ps['initial_blood_group']) ?></td>
+                    <td><?= e($ps['comp_code']) ?></td>
+                    <td><?= e($ps['source_name']) ?></td>
+                    <td><?= e(format_date($ps['expiry_date'])) ?></td>
+                    <td class="bbms-no-print">
+                        <?php if (has_any_perm(['inventory.create', 'inventory.approve', 'laboratory.approve'])): ?>
+                        <form method="post" class="d-inline">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="action" value="approve_pending_unit">
+                            <input type="hidden" name="unit_id" value="<?= (int)$ps['id'] ?>">
+                            <button type="submit" class="btn btn-sm btn-success py-0 px-2">Approve &rarr; Available</button>
+                        </form>
+                        <?php endif; ?>
+                    </td>
+                </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+    </div>
+</div>
+<?php endif; ?>
 <div class="bbms-card">
     <div class="table-responsive">
         <table class="table table-sm table-hover align-middle mb-0 small">
