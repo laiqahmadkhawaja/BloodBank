@@ -66,7 +66,7 @@
         }
     };
 
-    // Double-submit prevention
+    // Double-submit prevention (preserves clicked submit button name/value before disabling)
     document.addEventListener('submit', function (e) {
         const form = e.target;
         if (!form || form.dataset.noDoubleGuard === '1') return;
@@ -76,14 +76,28 @@
                 return;
             }
             form.dataset.submitting = '1';
+
+            const oldMirror = form.querySelector('input[data-submitter-mirror="1"]');
+            if (oldMirror) oldMirror.remove();
+            if (e.submitter && e.submitter.name) {
+                const mirror = document.createElement('input');
+                mirror.type = 'hidden';
+                mirror.name = e.submitter.name;
+                mirror.value = e.submitter.value || '';
+                mirror.dataset.submitterMirror = '1';
+                form.appendChild(mirror);
+            }
+
             const btns = form.querySelectorAll('button[type="submit"], input[type="submit"]');
-            btns.forEach(function (btn) {
-                btn.disabled = true;
-                if (btn.tagName === 'BUTTON' && !btn.dataset.origHtml) {
-                    btn.dataset.origHtml = btn.innerHTML;
-                    btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Processing...';
-                }
-            });
+            setTimeout(function () {
+                btns.forEach(function (btn) {
+                    btn.disabled = true;
+                    if (btn.tagName === 'BUTTON' && !btn.dataset.origHtml) {
+                        btn.dataset.origHtml = btn.innerHTML;
+                        btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Processing...';
+                    }
+                });
+            }, 0);
         }
     });
 
@@ -110,19 +124,30 @@
         const selectEl = document.getElementById(selectId);
         if (!selectEl) return;
         const origOptions = Array.from(selectEl.options).map(function (o) {
-            return { value: o.value, text: o.text, selected: o.selected };
+            const parentGroup = (o.parentElement && o.parentElement.tagName === 'OPTGROUP')
+                ? o.parentElement.getAttribute('label') : '';
+            return { node: o.cloneNode(true), value: o.value, text: o.text, group: parentGroup };
         });
         input.addEventListener('input', function () {
             const q = input.value.trim().toLowerCase();
             const currentVal = selectEl.value;
             selectEl.innerHTML = '';
-            origOptions.forEach(function (opt) {
-                if (opt.value === '' || opt.text.toLowerCase().indexOf(q) !== -1) {
-                    const o = document.createElement('option');
-                    o.value = opt.value;
-                    o.text = opt.text;
-                    if (opt.value === currentVal) o.selected = true;
-                    selectEl.appendChild(o);
+            const groupMap = {};
+            origOptions.forEach(function (item) {
+                if (item.value === '' || item.text.toLowerCase().indexOf(q) !== -1) {
+                    const o = item.node.cloneNode(true);
+                    o.selected = (item.value === currentVal);
+                    if (item.group) {
+                        if (!groupMap[item.group]) {
+                            const og = document.createElement('optgroup');
+                            og.label = item.group;
+                            groupMap[item.group] = og;
+                            selectEl.appendChild(og);
+                        }
+                        groupMap[item.group].appendChild(o);
+                    } else {
+                        selectEl.appendChild(o);
+                    }
                 }
             });
         });

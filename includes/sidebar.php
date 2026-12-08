@@ -1,13 +1,16 @@
 <?php
+require_once __DIR__ . '/simple_ops.php';
 $currentPage = basename($_SERVER['PHP_SELF'] ?? '');
 $simpleMode = is_simple_mode();
-$navItem = function (string $file, string $icon, string $label, ?string $perm = null) use ($currentPage): string {
+$sidebarPendingCount = has_perm('inventory.view') ? bbms_get_pending_stock_count() : 0;
+$navItem = function (string $file, string $icon, string $label, ?string $perm = null, int $badgeCount = 0) use ($currentPage): string {
     if ($perm !== null && !has_perm($perm)) {
         return '';
     }
     $active = ($currentPage === basename($file)) ? ' active' : '';
+    $badge = $badgeCount > 0 ? '<span class="badge bg-warning text-dark ms-auto rounded-pill">' . $badgeCount . '</span>' : '';
     return '<a href="' . e(url('pages/' . $file)) . '" class="bbms-nav-link' . $active . '">'
-        . '<i class="bi ' . e($icon) . '"></i><span>' . e($label) . '</span></a>';
+        . '<i class="bi ' . e($icon) . '"></i><span>' . e($label) . '</span>' . $badge . '</a>';
 };
 $toggleTarget = $simpleMode ? 'full' : 'simple';
 $curScript = basename($_SERVER['PHP_SELF'] ?? 'dashboard.php');
@@ -16,7 +19,12 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
 <div class="bbms-sidebar-backdrop" id="bbmsSidebarBackdrop"></div>
 <aside class="bbms-sidebar" id="bbmsSidebar" aria-label="Main Navigation">
     <a href="<?= e(url('pages/dashboard.php')) ?>" class="bbms-brand">
+        <?php $sidebarLogoUrl = bbms_logo_url(); ?>
+        <?php if ($sidebarLogoUrl !== ''): ?>
+        <span class="bbms-brand-icon bg-white p-1 overflow-hidden"><img src="<?= e($sidebarLogoUrl) ?>" alt="Logo" style="width:100%;height:100%;object-fit:contain;"></span>
+        <?php else: ?>
         <span class="bbms-brand-icon"><i class="bi bi-droplet-fill"></i></span>
+        <?php endif; ?>
         <div class="lh-sm overflow-hidden">
             <div class="fw-bold text-truncate" style="font-size:0.95rem;"><?= e(setting('blood_bank_short_name', 'PRBC Blood Bank')) ?></div>
             <small class="text-secondary" style="font-size:0.72rem;"><?= $simpleMode ? 'Easy Blood Bank' : 'Full ERP & Lab' ?></small>
@@ -27,9 +35,10 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
         <?php if ($simpleMode): ?>
             <div class="bbms-nav-section">Main Menu</div>
             <?= $navItem('dashboard.php', 'bi-house-heart', 'Home', 'dashboard.view') ?>
-            <?= $navItem('quick_donate.php', 'bi-heart-pulse', 'Donate Blood (In)', 'donations.create') ?>
-            <?= $navItem('stock_purchase.php', 'bi-bag-plus', 'Buy Stock (Bulk In)', 'inventory.create') ?>
-            <?= $navItem('quick_issue.php', 'bi-truck', 'Issue / Sell Blood (Out)', 'issues.view') ?>
+            <?= $navItem('stock_purchase.php', 'bi-bag-plus', 'Stock In (Bulk Buy)', 'inventory.create') ?>
+            <?= $navItem('pending_stock.php', 'bi-hourglass-split', 'Pending Stock', 'inventory.view', $sidebarPendingCount) ?>
+            <?= $navItem('quick_issue.php', 'bi-truck', 'Stock Out (Issue / Sell)', 'issues.view') ?>
+            <?= $navItem('quick_donate.php', 'bi-heart-pulse', 'Donor Entry (New Donor)', 'donations.create') ?>
             <?= $navItem('inventory.php', 'bi-droplet-half', 'Blood Stock & Expiry', 'inventory.view') ?>
             <?= $navItem('simple_reports.php', 'bi-bar-chart-line', 'Sales & Reports', 'reports.view') ?>
             <?php if (has_perm('reports.view')): ?>
@@ -78,6 +87,7 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?php if (has_any_perm(['inventory.view', 'cold_chain.view', 'reservations.view'])): ?>
             <div class="bbms-nav-section">Inventory & Cold Chain</div>
             <?= $navItem('inventory.php', 'bi-box-seam', 'Blood Inventory', 'inventory.view') ?>
+            <?= $navItem('pending_stock.php', 'bi-hourglass-split', 'Pending Stock', 'inventory.view', $sidebarPendingCount) ?>
             <?= $navItem('storage_locations.php', 'bi-thermometer-snow', 'Storage & Cold Chain', 'cold_chain.view') ?>
             <?= $navItem('reservations.php', 'bi-bookmark-check', 'Reservations', 'reservations.view') ?>
             <?php endif; ?>

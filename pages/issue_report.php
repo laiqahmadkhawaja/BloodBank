@@ -59,9 +59,7 @@ $splitBg = function (?string $bg): array {
 $formatShortBg = function (?string $bg): string {
     $bg = trim((string)$bg);
     if ($bg === '') return '—';
-    if (str_ends_with($bg, '-')) return rtrim($bg, '-') . '-ve';
-    if (str_ends_with($bg, '+')) return rtrim($bg, '+') . '+ve';
-    return $bg;
+    return format_blood_group($bg);
 };
 
 [$patAbo, $patRh] = $splitBg($issue['patient_bg'] ?? '');
@@ -409,10 +407,17 @@ include __DIR__ . '/../includes/layout_start.php';
     <!-- TOP COMPACT CROSS MATCH REPORT CARD (Compact size + all Image 2 details) -->
     <div class="cm-card">
         <div class="d-flex justify-content-between align-items-center gap-2">
+            <?php $reportLogoUrl = bbms_logo_url(); ?>
+            <?php if ($reportLogoUrl !== ''): ?>
+            <div style="width:74px;height:58px;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+                <img src="<?= e($reportLogoUrl) ?>" alt="Logo" style="max-width:74px;max-height:58px;object-fit:contain;">
+            </div>
+            <?php else: ?>
             <div class="cm-seal">
                 <span style="font-size:15px;font-weight:900;color:#b91c1c;">&#129656;</span>
                 <span style="font-size:7px;font-weight:700;">LIFE SAVERS</span>
             </div>
+            <?php endif; ?>
             <div class="text-center flex-grow-1">
                 <h2 class="cm-title"><?= e($centerTitle) ?></h2>
                 <div class="cm-sub"><?= e($centerSub) ?></div>

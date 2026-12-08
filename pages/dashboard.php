@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../includes/init.php';
+require_once __DIR__ . '/../includes/simple_ops.php';
 require_perm('dashboard.view');
 
 // Auto-mark expired active inventory units transactionally so expired stock is never shown as Available
@@ -94,7 +95,7 @@ $issueStats = db_fetch_one(
 
 $wastageTotal = (int)db_fetch_val("SELECT COUNT(*) FROM blood_units WHERE is_deleted = 0 AND inventory_status IN ('Discarded','Expired')");
 $openTempAlerts = (int)db_fetch_val("SELECT COUNT(*) FROM temperature_alerts WHERE status != 'Resolved'");
-$pendingStockCount = (int)db_fetch_val("SELECT COUNT(*) FROM blood_units WHERE is_deleted = 0 AND inventory_status = 'Testing Pending'");
+$pendingStockCount = bbms_get_pending_stock_count();
 
 $recentRequests = db_fetch_all(
     "SELECT br.id, br.request_code, br.blood_group, br.units_requested, br.units_fulfilled, br.priority, br.status, br.request_datetime,
@@ -122,50 +123,61 @@ include __DIR__ . '/../includes/layout_start.php';
 </div>
 <?php endif; ?>
 
-<?php if ($pendingStockCount > 0 && $simpleMode): ?>
+<?php if ($pendingStockCount > 0 && has_perm('inventory.view')): ?>
 <div class="alert alert-warning d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
     <div><i class="bi bi-hourglass-split me-2"></i><strong>Pending Stock (پینڈنگ اسٹاک):</strong> <?= $pendingStockCount ?> blood bag(s) waiting for verification before entering Available Stock.</div>
-    <?php if (has_perm('inventory.create')): ?><a href="<?= e(url('pages/stock_purchase.php#pendingStockSection')) ?>" class="btn btn-sm btn-dark">Review &amp; Approve</a><?php endif; ?>
+    <a href="<?= e(url('pages/pending_stock.php')) ?>" class="btn btn-sm btn-dark">Review &amp; Approve</a>
 </div>
 <?php endif; ?>
 
 <?php if ($simpleMode): ?>
 <!-- SIMPLE, EASY STRAIGHTFORWARD HOME SCREEN -->
-<div class="row g-3 mb-4">
-    <?php if (has_perm('donations.create')): ?>
-    <div class="col-6 col-lg-3">
-        <a href="<?= e(url('pages/quick_donate.php')) ?>" class="text-decoration-none">
-            <div class="bbms-stat-card border-danger-subtle text-center p-3 h-100">
-                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-danger-subtle text-danger mb-2" style="width:52px;height:52px;"><i class="bi bi-heart-pulse fs-4"></i></div>
-                <div class="fw-bold text-dark fs-6">Donate &amp; Auto-Screen</div>
-                <div class="small text-muted">ڈونر انٹری (+ اسٹاک)</div>
-            </div>
-        </a>
-    </div>
-    <?php endif; ?>
+<div class="row row-cols-2 row-cols-md-3 row-cols-xl-5 g-3 mb-4">
     <?php if (has_perm('inventory.create')): ?>
-    <div class="col-6 col-lg-3">
+    <div class="col">
         <a href="<?= e(url('pages/stock_purchase.php')) ?>" class="text-decoration-none">
             <div class="bbms-stat-card border-primary-subtle text-center p-3 h-100">
                 <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-primary-subtle text-primary mb-2" style="width:52px;height:52px;"><i class="bi bi-bag-plus fs-4"></i></div>
-                <div class="fw-bold text-dark fs-6">Buy Stock (Bulk In)</div>
+                <div class="fw-bold text-dark fs-6">Stock In (Bulk Buy)</div>
                 <div class="small text-muted">اکٹھا بلڈ خریدیں</div>
             </div>
         </a>
     </div>
     <?php endif; ?>
+    <?php if (has_perm('inventory.view')): ?>
+    <div class="col">
+        <a href="<?= e(url('pages/pending_stock.php')) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card <?= $pendingStockCount > 0 ? 'border-warning' : 'border-warning-subtle' ?> text-center p-3 h-100">
+                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-warning-subtle text-warning mb-2" style="width:52px;height:52px;"><i class="bi bi-hourglass-split fs-4"></i></div>
+                <div class="fw-bold text-dark fs-6">Pending Stock</div>
+                <div class="small text-muted">پینڈنگ اسٹاک <?= $pendingStockCount > 0 ? '<span class="badge bg-warning text-dark ms-1">' . $pendingStockCount . '</span>' : '<span class="badge bg-light text-muted border ms-1">0</span>' ?></div>
+            </div>
+        </a>
+    </div>
+    <?php endif; ?>
     <?php if (has_perm('issues.view')): ?>
-    <div class="col-6 col-lg-3">
+    <div class="col">
         <a href="<?= e(url('pages/quick_issue.php')) ?>" class="text-decoration-none">
             <div class="bbms-stat-card border-warning-subtle text-center p-3 h-100">
                 <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-warning-subtle text-warning mb-2" style="width:52px;height:52px;"><i class="bi bi-truck fs-4"></i></div>
-                <div class="fw-bold text-dark fs-6">Issue / Sell Blood</div>
+                <div class="fw-bold text-dark fs-6">Stock Out (Issue / Sell)</div>
                 <div class="small text-muted">مریض / سیل (- اسٹاک)</div>
             </div>
         </a>
     </div>
     <?php endif; ?>
-    <div class="col-6 col-lg-3">
+    <?php if (has_perm('donations.create')): ?>
+    <div class="col">
+        <a href="<?= e(url('pages/quick_donate.php')) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card border-danger-subtle text-center p-3 h-100">
+                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-danger-subtle text-danger mb-2" style="width:52px;height:52px;"><i class="bi bi-heart-pulse fs-4"></i></div>
+                <div class="fw-bold text-dark fs-6">Donor Entry (New Donor)</div>
+                <div class="small text-muted">ڈونر انٹری (+ اسٹاک)</div>
+            </div>
+        </a>
+    </div>
+    <?php endif; ?>
+    <div class="col">
         <a href="<?= e(url('pages/simple_reports.php?tab=stock')) ?>" class="text-decoration-none">
             <div class="bbms-stat-card border-success-subtle text-center p-3 h-100">
                 <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-success-subtle text-success mb-2" style="width:52px;height:52px;"><i class="bi bi-bar-chart-line fs-4"></i></div>
@@ -228,7 +240,7 @@ include __DIR__ . '/../includes/layout_start.php';
             <div class="col-6 col-md-3">
                 <div class="bbms-blood-tile text-center <?= $avail <= $critThresh ? 'level-critical' : ($avail <= $lowThresh ? 'level-low' : '') ?>">
                     <div class="d-flex justify-content-between align-items-center mb-1">
-                        <span class="fs-4 fw-bold text-danger"><?= e($bgCode) ?></span>
+                        <span class="fs-4 fw-bold text-danger"><?= e(format_blood_group($bgCode)) ?></span>
                         <?= $badge ?>
                     </div>
                     <div class="fs-5 fw-bold my-1"><?= $avail ?> <span class="small fw-normal text-muted">Bag<?= $avail === 1 ? '' : 's' ?> Ready</span></div>
@@ -324,7 +336,7 @@ $compDist = db_fetch_all(
             $barColor = $avail <= $critThresh ? 'bg-danger' : ($avail <= $lowThresh ? 'bg-warning' : 'bg-success');
         ?>
         <div class="col-6 col-md-3"><div class="bbms-blood-tile <?= $levelClass ?>">
-            <div class="d-flex justify-content-between align-items-center mb-2"><span class="fs-5 fw-bold text-danger"><?= e($bgCode) ?></span><?= $levelBadge ?></div>
+            <div class="d-flex justify-content-between align-items-center mb-2"><span class="fs-5 fw-bold text-danger"><?= e(format_blood_group($bgCode)) ?></span><?= $levelBadge ?></div>
             <div class="d-flex justify-content-between small mb-1"><span>Available: <strong class="fs-6"><?= $avail ?></strong></span><span class="text-muted">Reserved: <strong><?= $resv ?></strong></span></div>
             <div class="progress mb-2" style="height: 6px;"><div class="progress-bar <?= $barColor ?>" style="width: <?= max(5, $barPct) ?>%"></div></div>
             <div class="d-flex justify-content-between" style="font-size:0.75rem;"><span class="text-muted">Min: <?= $lowThresh ?></span><span class="<?= $expSoon > 0 ? 'text-warning fw-semibold' : 'text-muted' ?>">Exp <?= $expUrgentDays ?>d: <?= $expSoon ?></span></div>

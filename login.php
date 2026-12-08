@@ -33,9 +33,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <div class="card border-0 shadow-lg" style="max-width: 440px; width: 100%; border-radius: 16px;">
     <div class="card-body p-4 p-sm-5">
         <div class="text-center mb-4">
+            <?php $loginLogoUrl = bbms_logo_url(); ?>
+            <?php if ($loginLogoUrl !== ''): ?>
+            <div class="mb-3"><img src="<?= e($loginLogoUrl) ?>" alt="Logo" style="max-height:64px;max-width:160px;object-fit:contain;"></div>
+            <?php else: ?>
             <div class="d-inline-flex align-items-center justify-content-center rounded-3 mb-3" style="width:56px;height:56px;background:#c81e2b;color:#fff;">
                 <i class="bi bi-droplet-fill fs-3"></i>
             </div>
+            <?php endif; ?>
             <h1 class="h4 fw-bold mb-1"><?= e(setting('blood_bank_short_name', 'PRBC Blood Bank')) ?></h1>
             <p class="text-muted small mb-0"><?= e(setting('blood_bank_name', 'Blood Bank Management System')) ?></p>
         </div>

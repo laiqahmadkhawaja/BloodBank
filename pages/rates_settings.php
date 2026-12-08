@@ -25,7 +25,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 db_exec("UPDATE blood_components SET default_price = ? WHERE id = ?", [max(0, (float)$price), (int)$compId], 'di');
             }
 
+            $bgDisplayFmt = in_array($_POST['blood_group_display_format'] ?? 've', ['ve', 'pos_neg', 'symbol'], true)
+                ? $_POST['blood_group_display_format'] : 've';
+            $curLogoPath = (string)setting('blood_bank_logo_path', '');
+            $newLogoPath = $curLogoPath;
+            if (!empty($_FILES['blood_bank_logo']['name']) && (int)($_FILES['blood_bank_logo']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+                $newLogoPath = bbms_handle_logo_upload($_FILES['blood_bank_logo'], $curLogoPath);
+            } elseif (!empty($_POST['remove_logo'])) {
+                bbms_delete_logo_file($curLogoPath);
+                $newLogoPath = '';
+            }
             $updates = [
+                'blood_group_display_format' => $bgDisplayFmt,
+                'blood_bank_logo_path' => $newLogoPath,
                 'screening_simple_rate' => (string)$simpleRate,
                 'screening_elisa_rate' => (string)$elisaRate,
                 'screening_simple_steps' => json_encode($simpleLines),
@@ -66,7 +78,7 @@ $breadcrumbs = [['label' => 'Rates & Screening Setup']];
 include __DIR__ . '/../includes/layout_start.php';
 ?>
 
-<form method="post">
+<form method="post" enctype="multipart/form-data">
     <?= csrf_field() ?>
     <input type="hidden" name="action" value="save_rates_screening">
 
@@ -100,6 +112,15 @@ include __DIR__ . '/../includes/layout_start.php';
                     <div class="col-6">
                         <label class="form-label small fw-semibold">ELISA Screening Rate</label>
                         <input type="number" step="0.01" min="0" name="screening_elisa_rate" class="form-control" value="<?= e($methods['elisa']['rate']) ?>">
+                    </div>
+                    <div class="col-12 mt-2">
+                        <label class="form-label small fw-semibold">Blood Group Display Format (بلڈ گروپ لکھائی)</label>
+                        <?php $curBgFmt = (string)setting('blood_group_display_format', 've'); ?>
+                        <select name="blood_group_display_format" class="form-select form-select-sm">
+                            <option value="ve" <?= $curBgFmt === 've' ? 'selected' : '' ?>>A +ve, B +ve, O +ve, AB +ve / A -ve, B -ve...</option>
+                            <option value="pos_neg" <?= $curBgFmt === 'pos_neg' ? 'selected' : '' ?>>A Pos, B Pos, O Pos, AB Pos / A Neg, B Neg...</option>
+                            <option value="symbol" <?= $curBgFmt === 'symbol' ? 'selected' : '' ?>>A+, B+, O+, AB+ / A-, B-...</option>
+                        </select>
                     </div>
                 </div>
             </div>
@@ -166,6 +187,27 @@ include __DIR__ . '/../includes/layout_start.php';
                     <div class="col-12">
                         <label class="form-label small fw-semibold">Footer Address &amp; Phone Numbers</label>
                         <input type="text" name="report_footer_address" class="form-control form-control-sm" value="<?= e(setting('report_footer_address', '')) ?>">
+                    </div>
+                    <div class="col-12 mt-2 pt-2 border-top">
+                        <label class="form-label small fw-semibold"><i class="bi bi-image text-primary me-1"></i>Blood Bank / Report Logo (لوگو اپلوڈ)</label>
+                        <?php $curLogoUrl = bbms_logo_url(); ?>
+                        <div class="row g-2 align-items-center">
+                            <div class="col-md-6">
+                                <input type="file" name="blood_bank_logo" accept="image/png,image/jpeg,image/webp,image/gif" class="form-control form-control-sm">
+                                <div class="form-text">PNG, JPG, GIF, or WebP (max 2 MB). Appears on Cross Match Report, Bill, Sidebar &amp; Login.</div>
+                            </div>
+                            <?php if ($curLogoUrl !== ''): ?>
+                            <div class="col-md-6 d-flex align-items-center gap-3">
+                                <div class="border rounded bg-light p-1 d-inline-flex align-items-center justify-content-center" style="width:64px;height:64px;">
+                                    <img src="<?= e($curLogoUrl) ?>" alt="Current Logo" style="max-width:54px;max-height:54px;object-fit:contain;">
+                                </div>
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" name="remove_logo" id="chkRemoveLogo" value="1">
+                                    <label class="form-check-label small text-danger fw-semibold" for="chkRemoveLogo">Remove current logo</label>
+                                </div>
+                            </div>
+                            <?php endif; ?>
+                        </div>
                     </div>
                 </div>
                 <div class="mt-3 text-end">

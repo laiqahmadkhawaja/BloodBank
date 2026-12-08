@@ -170,15 +170,7 @@ $stockRows = db_fetch_all(
      ORDER BY FIELD(bu.inventory_status, 'Expired','Available','Reserved','Quarantine'), bu.expiry_date ASC"
 );
 
-$pendingStockRows = db_fetch_all(
-    "SELECT bu.id, bu.barcode, bu.confirmed_blood_group, bu.initial_blood_group, bu.expiry_date, bu.collection_datetime,
-            bc.short_code AS comp_code, d.donor_type, d.full_name AS source_name
-     FROM blood_units bu
-     INNER JOIN blood_components bc ON bc.id = bu.component_id
-     INNER JOIN donors d ON d.id = bu.donor_id
-     WHERE bu.is_deleted = 0 AND bu.inventory_status = 'Testing Pending'
-     ORDER BY bu.id DESC"
-);
+$pendingStockRows = bbms_get_pending_stock_units();
 
 // Purchases & Donations Stock-In Summary
 $stockInRows = db_fetch_all(
@@ -479,7 +471,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td><?= $psBag !== '' ? '<code>' . e($psBag) . '</code>' : '<span class="text-muted">—</span>' ?></td>
                     <td><?= blood_group_badge($ps['confirmed_blood_group'] ?: $ps['initial_blood_group']) ?></td>
                     <td><?= e($ps['comp_code']) ?></td>
-                    <td><?= e($ps['source_name']) ?></td>
+                    <td><?= e($ps['supplier_name']) ?></td>
                     <td><?= e(format_date($ps['expiry_date'])) ?></td>
                     <td class="bbms-no-print">
                         <?php if (has_any_perm(['inventory.create', 'inventory.approve', 'laboratory.approve'])): ?>

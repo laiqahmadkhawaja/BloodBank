@@ -219,6 +219,10 @@ if (isset($_GET['voucher'])) {
     ?>
     <div class="bbms-card p-4 mx-auto" style="max-width: <?= $printMode === 'thermal' ? '340px' : '820px' ?>;">
         <div class="text-center border-bottom pb-3 mb-3">
+            <?php $voucherLogoUrl = bbms_logo_url(); ?>
+            <?php if ($voucherLogoUrl !== ''): ?>
+            <div class="mb-1"><img src="<?= e($voucherLogoUrl) ?>" alt="Logo" style="max-height:52px;max-width:90px;object-fit:contain;"></div>
+            <?php endif; ?>
             <h2 class="h5 fw-bold mb-0"><?= e(setting('blood_bank_name')) ?></h2>
             <div class="small text-muted"><?= e(setting('blood_bank_address')) ?> &bull; Tel: <?= e(setting('blood_bank_phone')) ?></div>
             <div class="mt-2"><span class="badge bg-dark">BLOOD ISSUE &amp; COMPATIBILITY VOUCHER</span></div>

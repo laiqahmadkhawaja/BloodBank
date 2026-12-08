@@ -214,7 +214,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <label class="form-label small fw-semibold">Blood Group</label>
                     <select name="blood_group" class="form-select form-select-sm">
                         <option value="">All</option>
-                        <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>" <?= $bgFilter === $bg ? 'selected' : '' ?>><?= e($bg) ?></option><?php endforeach; ?>
+                        <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>" <?= $bgFilter === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
                     </select>
                 </div>
                 <div class="col-md-3"><button type="submit" class="btn btn-sm btn-blood w-100">Run Report</button></div>

@@ -45,6 +45,22 @@ function bbms_simple_defaults_ensure(): void
             'Automated test steps applied when ELISA Screening is selected',
         ],
         [
+            'general',
+            'blood_group_display_format',
+            've',
+            'string',
+            'Blood Group Display Format',
+            've (A +ve / A -ve), pos_neg (A Pos / A Neg), or symbol (A+ / A-)',
+        ],
+        [
+            'general',
+            'blood_bank_logo_path',
+            '',
+            'string',
+            'Blood Bank Logo Path',
+            'Relative path under APP_ROOT for uploaded blood bank/report logo',
+        ],
+        [
             'billing',
             'screening_simple_rate',
             '1500',
@@ -252,6 +268,77 @@ function bbms_get_or_create_custom_hospital(string $hospitalName): int
     );
 }
 
+/**
+ * Quick-register (or update phone of) a Hospital / Regular Party with only Name & Phone.
+ */
+function bbms_create_or_update_quick_hospital(string $name, string $phone, int $uid): array
+{
+    $name = trim(preg_replace('/\s+/', ' ', $name));
+    $phone = trim($phone);
+    if ($name === '') {
+        throw new RuntimeException('Please enter Hospital / Party Name.');
+    }
+
+    $existing = db_fetch_one(
+        "SELECT * FROM hospitals WHERE is_deleted = 0 AND LOWER(TRIM(hospital_name)) = LOWER(?) LIMIT 1",
+        [$name]
+    );
+    if ($existing) {
+        $curPhone = trim((string)($existing['contact_phone'] ?? ''));
+        if ($phone !== '' && ($curPhone === '' || $curPhone === '—' || $curPhone === '0000-0000000')) {
+            db_exec("UPDATE hospitals SET contact_phone = ? WHERE id = ?", [$phone, (int)$existing['id']], 'si');
+            $existing['contact_phone'] = $phone;
+        }
+        $existing['_created'] = false;
+        return $existing;
+    }
+
+    $code = next_document_number('hospital');
+    $savePhone = ($phone !== '') ? $phone : '—';
+    $hid = db_insert(
+        "INSERT INTO hospitals (hospital_code, hospital_name, hospital_type, address, city, contact_person, contact_phone, status, notes, created_by)
+         VALUES (?, ?, 'Hospital / Regular Party', 'Registered Party', 'Local', ?, ?, 'Active', 'Added via Quick Party / Khata Registration', ?)",
+        [$code, $name, $name, $savePhone, $uid]
+    );
+    audit_log('HOSPITAL_CREATED', 'hospitals', $hid, $code, null, ['name' => $name, 'phone' => $savePhone]);
+
+    $row = db_fetch_one("SELECT * FROM hospitals WHERE id = ?", [$hid], 'i');
+    $row['_created'] = true;
+    return $row;
+}
+
+/**
+ * Resolve or create a backing patient anchor row for direct Hospital-level dispatches (FK requirement).
+ */
+function bbms_get_or_create_hospital_account_patient(int $hospitalId, string $fallbackBg, int $uid): int
+{
+    $existing = db_fetch_one(
+        "SELECT id FROM patients WHERE is_deleted = 0 AND hospital_id = ? AND diagnosis = 'Hospital Account' ORDER BY id ASC LIMIT 1",
+        [$hospitalId],
+        'i'
+    );
+    if ($existing) {
+        return (int)$existing['id'];
+    }
+
+    $hosp = db_fetch_one("SELECT * FROM hospitals WHERE id = ? AND is_deleted = 0", [$hospitalId], 'i');
+    if (!$hosp) {
+        throw new RuntimeException('Selected Hospital / Regular Party was not found.');
+    }
+    $patCode = next_document_number('patient');
+    $phone = trim((string)($hosp['contact_phone'] ?? ''));
+    if ($phone === '—' || $phone === '0000-0000000') {
+        $phone = '';
+    }
+    $patId = db_insert(
+        "INSERT INTO patients (patient_code, full_name, gender, age_years, hospital_id, consultant_name, blood_group, diagnosis, contact_phone, status, created_by)
+         VALUES (?, ?, 'Other', 0, ?, 'Hospital Order', ?, 'Hospital Account', ?, 'Active', ?)",
+        [$patCode, (string)$hosp['hospital_name'], $hospitalId, $fallbackBg, $phone, $uid]
+    );
+    audit_log('PATIENT_CREATED', 'patients', $patId, $patCode, null, ['hospital_id' => $hospitalId, 'type' => 'Hospital Account']);
+    return $patId;
+}
+
 function bbms_get_or_create_purchase_donor(string $supplierName = 'External Blood Bank Purchase'): int
 {
     $supplierName = trim($supplierName) !== '' ? trim($supplierName) : 'External Blood Bank Purchase';
@@ -450,6 +537,38 @@ function bbms_get_receivable_khatas(string $mode = 'buyer', bool $onlyWithDue = 
         }
         $g['invoices'][] = $r;
         unset($g);
+    }
+
+    if ($mode === 'hospital' && !$onlyWithDue) {
+        $allHosp = db_fetch_all(
+            "SELECT id, hospital_code, hospital_name, contact_phone
+             FROM hospitals
+             WHERE is_deleted = 0 AND status = 'Active' AND hospital_name != 'Walk-In / Direct Counter'
+             ORDER BY hospital_name ASC"
+        );
+        foreach ($allHosp as $hp) {
+            $hk = (string)$hp['id'];
+            if (!isset($groups[$hk])) {
+                $groups[$hk] = [
+                    'key' => $hk,
+                    'mode' => 'hospital',
+                    'name' => (string)$hp['hospital_name'],
+                    'sub_label' => (string)$hp['hospital_code'],
+                    'phone' => trim((string)($hp['contact_phone'] === '—' || $hp['contact_phone'] === '0000-0000000' ? '' : $hp['contact_phone'])),
+                    'hospital_id' => (int)$hp['id'],
+                    'hospital_name' => (string)$hp['hospital_name'],
+                    'codes' => [(string)$hp['hospital_code']],
+                    'patient_ids' => [],
+                    'bill_count' => 0,
+                    'due_bill_count' => 0,
+                    'total_amount' => 0.0,
+                    'paid_amount' => 0.0,
+                    'balance_amount' => 0.0,
+                    'last_date' => '',
+                    'invoices' => [],
+                ];
+            }
+        }
     }
 
     if ($onlyWithDue) {
@@ -688,3 +807,250 @@ function bbms_approve_pending_purchase_units(array $unitIds, int $uid): int
         throw $e;
     }
 }
+
+/**
+ * Count Pending Stock ('Testing Pending') blood bags awaiting verification/approval.
+ */
+function bbms_get_pending_stock_count(): int
+{
+    return (int)db_fetch_val(
+        "SELECT COUNT(*) FROM blood_units WHERE is_deleted = 0 AND inventory_status = 'Testing Pending'"
+    );
+}
+
+/**
+ * Fetch Pending Stock ('Testing Pending') blood bags with optional blood group filter.
+ */
+function bbms_get_pending_stock_units(?string $bloodGroup = null): array
+{
+    $where = "bu.is_deleted = 0 AND bu.inventory_status = 'Testing Pending'";
+    $params = [];
+    if ($bloodGroup !== null && $bloodGroup !== '') {
+        $where .= " AND COALESCE(bu.confirmed_blood_group, bu.initial_blood_group) = ?";
+        $params[] = $bloodGroup;
+    }
+    return db_fetch_all(
+        "SELECT bu.id, bu.unit_code, bu.barcode, bu.confirmed_blood_group, bu.initial_blood_group,
+                bu.expiry_date, bu.collection_datetime, bu.volume_ml, bu.notes,
+                d.full_name AS supplier_name, d.donor_type,
+                bc.short_code AS comp_code, bc.name AS comp_name
+         FROM blood_units bu
+         INNER JOIN donors d ON d.id = bu.donor_id
+         INNER JOIN blood_components bc ON bc.id = bu.component_id
+         WHERE {$where}
+         ORDER BY bu.id DESC",
+        $params
+    );
+}
+
+/**
+ * Reject / discard one or more Pending Stock ('Testing Pending') bags.
+ */
+function bbms_discard_pending_purchase_units(array $unitIds, int $uid): int
+{
+    $ids = array_values(array_unique(array_filter(array_map('intval', $unitIds), fn($id) => $id > 0)));
+    if (empty($ids)) {
+        throw new RuntimeException('Please select at least one pending bag to discard.');
+    }
+
+    db_begin();
+    try {
+        $ph = implode(',', array_fill(0, count($ids), '?'));
+        $units = db_fetch_all(
+            "SELECT * FROM blood_units WHERE id IN ({$ph}) AND is_deleted = 0 AND inventory_status = 'Testing Pending' FOR UPDATE",
+            $ids
+        );
+        if (empty($units)) {
+            throw new RuntimeException('No eligible Pending Stock bags found to discard.');
+        }
+
+        $discardedCount = 0;
+        foreach ($units as $u) {
+            $unitId = (int)$u['id'];
+            db_exec(
+                "UPDATE blood_units
+                 SET inventory_status = 'Discarded', testing_status = 'Rejected',
+                     is_quarantined = 0, quarantine_reason = 'Rejected during Pending Stock verification'
+                 WHERE id = ?",
+                [$unitId],
+                'i'
+            );
+            record_inventory_movement([
+                'blood_unit_id' => $unitId,
+                'from_status' => 'Testing Pending',
+                'to_status' => 'Discarded',
+                'from_location_id' => $u['storage_location_id'],
+                'to_location_id' => null,
+                'transaction_type' => 'Discard',
+                'reference_type' => 'pending_rejection',
+                'reference_id' => (int)$u['donation_id'],
+                'reference_code' => (string)$u['unit_code'],
+                'reason' => 'Rejected / discarded from Pending Stock',
+            ]);
+            audit_log('PENDING_STOCK_DISCARDED', 'inventory', $unitId, (string)$u['unit_code']);
+            $discardedCount++;
+        }
+
+        db_commit();
+        return $discardedCount;
+    } catch (Throwable $e) {
+        db_rollback();
+        throw $e;
+    }
+}
+
+/**
+ * Safely delete an existing uploaded Blood Bank logo file.
+ */
+function bbms_delete_logo_file(string $relPath): void
+{
+    $rel = ltrim(trim($relPath), '/');
+    if ($rel === '' || str_starts_with($rel, 'data:image/') || str_contains($rel, '..')) {
+        return;
+    }
+    if (!str_starts_with($rel, 'assets/uploads/bbms_logo_') && !str_starts_with($rel, 'storage/uploads/bbms_logo_')) {
+        return;
+    }
+    $full = APP_ROOT . '/' . $rel;
+    if (is_file($full)) {
+        @unlink($full);
+    }
+}
+
+/**
+ * Compact an image into a data URI (<= 60 KB) via GD as a fallback when upload dirs are read-only.
+ */
+function bbms_encode_logo_data_uri(string $tmpFile): ?string
+{
+    $raw = @file_get_contents($tmpFile);
+    if ($raw === false) {
+        return null;
+    }
+    $info = @getimagesize($tmpFile);
+    $mime = is_array($info) ? (string)($info['mime'] ?? '') : '';
+    if (strlen($raw) <= 42000 && in_array($mime, ['image/png', 'image/jpeg', 'image/gif', 'image/webp'], true)) {
+        return 'data:' . $mime . ';base64,' . base64_encode($raw);
+    }
+    if (!function_exists('imagecreatefromstring')) {
+        return null;
+    }
+    $src = @imagecreatefromstring($raw);
+    if (!$src) {
+        return null;
+    }
+    $origW = imagesx($src);
+    $origH = imagesy($src);
+    $maxDim = 240;
+    $scale = min(1.0, $maxDim / max(1, $origW), $maxDim / max(1, $origH));
+    $newW = max(1, (int)round($origW * $scale));
+    $newH = max(1, (int)round($origH * $scale));
+
+    $dst = imagecreatetruecolor($newW, $newH);
+    imagealphablending($dst, false);
+    imagesavealpha($dst, true);
+    $transparent = imagecolorallocatealpha($dst, 255, 255, 255, 127);
+    imagefilledrectangle($dst, 0, 0, $newW, $newH, $transparent);
+    imagecopyresampled($dst, $src, 0, 0, 0, 0, $newW, $newH, $origW, $origH);
+    imagedestroy($src);
+
+    ob_start();
+    imagepng($dst, null, 9);
+    $pngBytes = (string)ob_get_clean();
+    if ($pngBytes !== '' && strlen($pngBytes) <= 44000) {
+        imagedestroy($dst);
+        return 'data:image/png;base64,' . base64_encode($pngBytes);
+    }
+
+    // Flatten to white background JPEG if PNG is still larger than TEXT column limit
+    $jpgCanvas = imagecreatetruecolor($newW, $newH);
+    $white = imagecolorallocate($jpgCanvas, 255, 255, 255);
+    imagefilledrectangle($jpgCanvas, 0, 0, $newW, $newH, $white);
+    imagecopy($jpgCanvas, $dst, 0, 0, 0, 0, $newW, $newH);
+    imagedestroy($dst);
+
+    foreach ([82, 70, 55] as $q) {
+        ob_start();
+        imagejpeg($jpgCanvas, null, $q);
+        $jpgBytes = (string)ob_get_clean();
+        if ($jpgBytes !== '' && strlen($jpgBytes) <= 44000) {
+            imagedestroy($jpgCanvas);
+            return 'data:image/jpeg;base64,' . base64_encode($jpgBytes);
+        }
+    }
+    imagedestroy($jpgCanvas);
+    return null;
+}
+
+/**
+ * Validate and store an uploaded Blood Bank logo image (PNG/JPG/GIF/WebP, max 2 MB).
+ * Tries assets/uploads/, then storage/uploads/, and falls back to DB-stored compact data URI if folders are read-only.
+ */
+function bbms_handle_logo_upload(array $file, string $oldRelPath = ''): string
+{
+    $err = (int)($file['error'] ?? UPLOAD_ERR_NO_FILE);
+    if ($err !== UPLOAD_ERR_OK) {
+        throw new RuntimeException('Logo upload failed (error code ' . $err . ').');
+    }
+    $tmp = (string)($file['tmp_name'] ?? '');
+    if ($tmp === '' || !is_uploaded_file($tmp)) {
+        throw new RuntimeException('Invalid uploaded logo file.');
+    }
+    $size = (int)($file['size'] ?? 0);
+    if ($size <= 0 || $size > 2 * 1024 * 1024) {
+        throw new RuntimeException('Logo file must be under 2 MB.');
+    }
+
+    $info = @getimagesize($tmp);
+    $mime = is_array($info) ? (string)($info['mime'] ?? '') : '';
+    $extMap = [
+        'image/png' => 'png',
+        'image/jpeg' => 'jpg',
+        'image/gif' => 'gif',
+        'image/webp' => 'webp',
+    ];
+    if (!isset($extMap[$mime])) {
+        throw new RuntimeException('Logo must be a valid PNG, JPG, GIF, or WebP image.');
+    }
+
+    $fileName = 'bbms_logo_' . bin2hex(random_bytes(6)) . '.' . $extMap[$mime];
+    $candidates = ['assets/uploads', 'storage/uploads'];
+
+    foreach ($candidates as $relDir) {
+        $absDir = APP_ROOT . '/' . $relDir;
+        if (!is_dir($absDir)) {
+            @mkdir($absDir, 0775, true);
+        }
+        if (!is_dir($absDir) || !is_writable($absDir)) {
+            continue;
+        }
+        if ($relDir === 'assets/uploads') {
+            $htaccessPath = $absDir . '/.htaccess';
+            if (!is_file($htaccessPath)) {
+                @file_put_contents(
+                    $htaccessPath,
+                    "<FilesMatch \"\\.(php|phtml|phar|cgi|pl|py|sh)$\">\n    Require all denied\n</FilesMatch>\n"
+                );
+            }
+        }
+        $destPath = $absDir . '/' . $fileName;
+        if (@move_uploaded_file($tmp, $destPath) || @copy($tmp, $destPath)) {
+            if ($oldRelPath !== '') {
+                bbms_delete_logo_file($oldRelPath);
+            }
+            return $relDir . '/' . $fileName;
+        }
+    }
+
+    // Fallback when server folders are not writable by web user: store compact resized image in DB setting
+    $dataUri = bbms_encode_logo_data_uri($tmp);
+    if ($dataUri !== null) {
+        if ($oldRelPath !== '') {
+            bbms_delete_logo_file($oldRelPath);
+        }
+        return $dataUri;
+    }
+
+    throw new RuntimeException('Upload folder is not writable. Please allow write permission on assets/uploads/ or storage/uploads/.');
+}
+
+

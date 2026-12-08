@@ -109,12 +109,18 @@ include __DIR__ . '/../includes/layout_start.php';
 
 <div class="bill-sheet">
     <div class="d-flex justify-content-between align-items-start border-bottom border-dark pb-2 mb-3">
-        <div>
-            <h4 class="fw-bold text-uppercase mb-0"><?= e($centerTitle) ?></h4>
-            <div class="small text-muted"><?= e($centerSub) ?></div>
-            <?php if ($footerAddr !== ''): ?>
-            <div class="small text-muted" style="font-size:0.78rem;"><?= e($footerAddr) ?></div>
+        <div class="d-flex align-items-center gap-2">
+            <?php $billLogoUrl = bbms_logo_url(); ?>
+            <?php if ($billLogoUrl !== ''): ?>
+            <img src="<?= e($billLogoUrl) ?>" alt="Logo" style="max-height:54px;max-width:80px;object-fit:contain;">
             <?php endif; ?>
+            <div>
+                <h4 class="fw-bold text-uppercase mb-0"><?= e($centerTitle) ?></h4>
+                <div class="small text-muted"><?= e($centerSub) ?></div>
+                <?php if ($footerAddr !== ''): ?>
+                <div class="small text-muted" style="font-size:0.78rem;"><?= e($footerAddr) ?></div>
+                <?php endif; ?>
+            </div>
         </div>
         <div class="text-end">
             <div class="fw-bold text-uppercase text-danger" style="font-size:1.05rem;">BLOOD ISSUE BILL</div>
@@ -151,7 +157,7 @@ include __DIR__ . '/../includes/layout_start.php';
             <tr>
                 <td><?= $idx + 1 ?></td>
                 <td class="fw-bold"><?= e(bbms_display_bag_no($it['unit_barcode']) ?: '—') ?></td>
-                <td class="fw-bold text-danger"><?= e($it['blood_group']) ?></td>
+                <td class="fw-bold text-danger"><?= e(format_blood_group($it['blood_group'])) ?></td>
                 <td><?= e($it['comp_name']) ?> (<?= e($it['comp_code']) ?>)</td>
                 <td><?= e($it['_method']) ?></td>
                 <td><?= e(format_date($it['expiry_date'])) ?></td>

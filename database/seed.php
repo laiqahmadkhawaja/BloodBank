@@ -425,13 +425,13 @@ $stmtEq->close();
 $lookups = [
     // Blood groups + low stock thresholds + configurable compatibility reference
     ['blood_group', 'A+',  'A+',  json_encode(['abo'=>'A','rh'=>'Positive','low_threshold'=>5,'critical_threshold'=>2,'compatible_donor_groups'=>['A+','A-','O+','O-']]), 1],
-    ['blood_group', 'A-',  'A-',  json_encode(['abo'=>'A','rh'=>'Negative','low_threshold'=>3,'critical_threshold'=>1,'compatible_donor_groups'=>['A-','O-']]), 2],
-    ['blood_group', 'B+',  'B+',  json_encode(['abo'=>'B','rh'=>'Positive','low_threshold'=>6,'critical_threshold'=>2,'compatible_donor_groups'=>['B+','B-','O+','O-']]), 3],
-    ['blood_group', 'B-',  'B-',  json_encode(['abo'=>'B','rh'=>'Negative','low_threshold'=>3,'critical_threshold'=>1,'compatible_donor_groups'=>['B-','O-']]), 4],
-    ['blood_group', 'AB+', 'AB+', json_encode(['abo'=>'AB','rh'=>'Positive','low_threshold'=>3,'critical_threshold'=>1,'compatible_donor_groups'=>['A+','A-','B+','B-','AB+','AB-','O+','O-']]), 5],
-    ['blood_group', 'AB-', 'AB-', json_encode(['abo'=>'AB','rh'=>'Negative','low_threshold'=>2,'critical_threshold'=>1,'compatible_donor_groups'=>['A-','B-','AB-','O-']]), 6],
-    ['blood_group', 'O+',  'O+',  json_encode(['abo'=>'O','rh'=>'Positive','low_threshold'=>8,'critical_threshold'=>3,'compatible_donor_groups'=>['O+','O-']]), 7],
-    ['blood_group', 'O-',  'O-',  json_encode(['abo'=>'O','rh'=>'Negative','low_threshold'=>4,'critical_threshold'=>2,'compatible_donor_groups'=>['O-']]), 8],
+    ['blood_group', 'B+',  'B+',  json_encode(['abo'=>'B','rh'=>'Positive','low_threshold'=>6,'critical_threshold'=>2,'compatible_donor_groups'=>['B+','B-','O+','O-']]), 2],
+    ['blood_group', 'O+',  'O+',  json_encode(['abo'=>'O','rh'=>'Positive','low_threshold'=>8,'critical_threshold'=>3,'compatible_donor_groups'=>['O+','O-']]), 3],
+    ['blood_group', 'AB+', 'AB+', json_encode(['abo'=>'AB','rh'=>'Positive','low_threshold'=>3,'critical_threshold'=>1,'compatible_donor_groups'=>['A+','A-','B+','B-','AB+','AB-','O+','O-']]), 4],
+    ['blood_group', 'A-',  'A-',  json_encode(['abo'=>'A','rh'=>'Negative','low_threshold'=>3,'critical_threshold'=>1,'compatible_donor_groups'=>['A-','O-']]), 5],
+    ['blood_group', 'B-',  'B-',  json_encode(['abo'=>'B','rh'=>'Negative','low_threshold'=>3,'critical_threshold'=>1,'compatible_donor_groups'=>['B-','O-']]), 6],
+    ['blood_group', 'O-',  'O-',  json_encode(['abo'=>'O','rh'=>'Negative','low_threshold'=>4,'critical_threshold'=>2,'compatible_donor_groups'=>['O-']]), 7],
+    ['blood_group', 'AB-', 'AB-', json_encode(['abo'=>'AB','rh'=>'Negative','low_threshold'=>2,'critical_threshold'=>1,'compatible_donor_groups'=>['A-','B-','AB-','O-']]), 8],
 
     // Donation Types
     ['donation_type', 'WHOLE_BLOOD', 'Whole Blood', json_encode(['default_volume_ml'=>450,'interval_days'=>90]), 1],

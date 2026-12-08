@@ -1,6 +1,9 @@
 config/config.local.php
 storage/backups/*.sql
 storage/logs/*.log
+storage/uploads/*
+assets/uploads/*
+!assets/uploads/.htaccess
 tests/.e2e_cookies.txt
 .DS_Store
 Thumbs.db

@@ -31,23 +31,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         redirect('pages/stock_purchase.php');
     } elseif ($postAction === 'discard_pending_unit') {
-        $unitId = (int)($_POST['unit_id'] ?? 0);
-        $u = db_fetch_one("SELECT * FROM blood_units WHERE id = ? AND is_deleted = 0 AND inventory_status = 'Testing Pending'", [$unitId], 'i');
-        if ($u) {
-            db_exec("UPDATE blood_units SET inventory_status = 'Discarded', testing_status = 'Rejected', is_quarantined = 0, quarantine_reason = 'Rejected during Pending Stock verification' WHERE id = ?", [$unitId], 'i');
-            record_inventory_movement([
-                'blood_unit_id' => $unitId,
-                'from_status' => 'Testing Pending',
-                'to_status' => 'Discarded',
-                'from_location_id' => $u['storage_location_id'],
-                'to_location_id' => null,
-                'transaction_type' => 'Discard',
-                'reference_type' => 'pending_rejection',
-                'reference_code' => (string)$u['unit_code'],
-                'reason' => 'Rejected / discarded from Pending Stock',
-            ]);
-            audit_log('PENDING_STOCK_DISCARDED', 'inventory', $unitId, (string)$u['unit_code']);
-            set_flash('warning', 'Pending bag rejected and marked Discarded.');
+        try {
+            $cnt = bbms_discard_pending_purchase_units([(int)($_POST['unit_id'] ?? 0)], $uid);
+            set_flash('warning', "Pending bag ({$cnt}) rejected and marked Discarded.");
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
         }
         redirect('pages/stock_purchase.php');
     }
@@ -181,7 +169,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $totalBagsAdded++;
                 $totalCost += $unitRate;
                 $dispBag = bbms_display_bag_no($bagCode);
-                $addedCodes[] = ($dispBag !== '' ? $dispBag . ' ' : '') . "({$bg})";
+                $addedCodes[] = ($dispBag !== '' ? $dispBag . ' ' : '') . '(' . format_blood_group($bg) . ')';
             }
         }
 
@@ -206,7 +194,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         audit_log('BULK_STOCK_PURCHASE', 'inventory', null, $supplierName, null, ['bags' => $totalBagsAdded, 'cost' => $totalCost, 'destination' => $stockDestination]);
         db_commit();
         if ($stockDestination === 'pending') {
-            set_flash('warning', "Saved {$totalBagsAdded} bag(s) to PENDING STOCK (not yet in Available Stock). Approve them below after verification: " . implode(', ', $addedCodes));
+            set_flash('warning', "Saved {$totalBagsAdded} bag(s) to PENDING STOCK (not yet in Available Stock). Review & approve from Pending Stock menu or below: " . implode(', ', $addedCodes));
         } else {
             set_flash('success', "Added {$totalBagsAdded} purchased blood bag(s) directly to Available Stock: " . implode(', ', $addedCodes));
         }
@@ -218,15 +206,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-$pendingStockUnits = db_fetch_all(
-    "SELECT bu.id, bu.barcode, bu.confirmed_blood_group, bu.initial_blood_group, bu.expiry_date, bu.collection_datetime, bu.notes,
-            d.full_name AS supplier_name, bc.short_code AS comp_code
-     FROM blood_units bu
-     INNER JOIN donors d ON d.id = bu.donor_id
-     INNER JOIN blood_components bc ON bc.id = bu.component_id
-     WHERE bu.is_deleted = 0 AND bu.inventory_status = 'Testing Pending'
-     ORDER BY bu.id DESC"
-);
+$pendingStockUnits = bbms_get_pending_stock_units();
 
 $recentPurchases = db_fetch_all(
     "SELECT bu.id, bu.barcode, bu.confirmed_blood_group, bu.initial_blood_group, bu.expiry_date, bu.inventory_status, bu.collection_datetime,
@@ -241,6 +221,7 @@ $recentPurchases = db_fetch_all(
 $page_title = 'Bulk Stock Purchase (Stock In)';
 $page_subtitle = 'اکٹھا بلڈ اسٹاک خریدیں — Buy 1, 2, 3 or multiple blood bags and add straight to Available Stock';
 $breadcrumbs = [['label' => 'Buy Stock (Bulk In)']];
+$page_actions = '<a href="' . e(url('pages/pending_stock.php')) . '" class="btn btn-sm btn-warning text-dark fw-semibold"><i class="bi bi-hourglass-split me-1"></i>Pending Stock (' . count($pendingStockUnits) . ')</a>';
 include __DIR__ . '/../includes/layout_start.php';
 ?>
 
@@ -289,7 +270,7 @@ include __DIR__ . '/../includes/layout_start.php';
                             <tr class="purchase-row">
                                 <td>
                                     <select name="row_blood_group[]" class="form-select form-select-sm" required>
-                                        <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>"><?= e($bg) ?></option><?php endforeach; ?>
+                                        <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>"><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
                                     </select>
                                 </td>
                                 <td>

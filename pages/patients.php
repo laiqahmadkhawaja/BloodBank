@@ -200,7 +200,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         <select name="blood_group" class="form-select form-select-sm" required>
                             <option value="">Select</option>
                             <?php foreach ($bloodGroups as $bg): ?>
-                            <option value="<?= e($bg) ?>" <?= ($editPat['blood_group'] ?? '') === $bg ? 'selected' : '' ?>><?= e($bg) ?></option>
+                            <option value="<?= e($bg) ?>" <?= ($editPat['blood_group'] ?? '') === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option>
                             <?php endforeach; ?>
                         </select>
                     </div>

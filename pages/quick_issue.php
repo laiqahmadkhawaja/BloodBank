@@ -10,6 +10,24 @@ $paymentMethods = get_lookups('payment_method');
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verify_csrf();
     require_perm('issues.issue');
+    $uid = (int)current_user()['id'];
+
+    if (($_POST['action'] ?? '') === 'quick_add_party') {
+        try {
+            $hosp = bbms_create_or_update_quick_hospital(
+                (string)($_POST['quick_party_name'] ?? ''),
+                (string)($_POST['quick_party_phone'] ?? ''),
+                $uid
+            );
+            $verb = !empty($hosp['_created']) ? 'added & selected' : 'already existed — selected';
+            set_flash('success', "Hospital / Regular Party '{$hosp['hospital_name']}' ({$hosp['hospital_code']}) {$verb}. Pick blood bag(s) below to issue.");
+            redirect('pages/quick_issue.php?mode=existing&party=' . urlencode('H:' . (int)$hosp['id']));
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+            redirect('pages/quick_issue.php?mode=existing&add_party=1');
+        }
+    }
+
     $subToken = $_POST['sub_token'] ?? '';
     if (!consume_submission_token('quick_issue', $subToken)) {
         set_flash('warning', 'Duplicate issue submission blocked.');
@@ -17,7 +35,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     $patientMode = $_POST['patient_mode'] ?? 'new'; // new | existing | bulk_sale
-    $existingPatientId = (int)($_POST['existing_patient_id'] ?? 0);
+    $existingPartyRaw = trim((string)($_POST['existing_patient_id'] ?? ''));
     $unitIds = array_unique(array_filter(array_map('intval', $_POST['unit_ids'] ?? [])));
     $discount = max(0, (float)($_POST['discount_amount'] ?? 0));
     $paidAmount = max(0, (float)($_POST['paid_amount'] ?? 0));
@@ -76,14 +94,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         // Resolve or create Patient / Buyer
         if ($patientMode === 'existing') {
-            $pat = db_fetch_one("SELECT * FROM patients WHERE id = ? AND is_deleted = 0", [$existingPatientId], 'i');
-            if (!$pat) {
-                throw new RuntimeException('Please select a valid existing patient.');
+            if (str_starts_with($existingPartyRaw, 'H:')) {
+                $selHospId = (int)substr($existingPartyRaw, 2);
+                $selHosp = db_fetch_one("SELECT * FROM hospitals WHERE id = ? AND is_deleted = 0", [$selHospId], 'i');
+                if (!$selHosp) {
+                    throw new RuntimeException('Please select a valid Hospital / Regular Party.');
+                }
+                if ($customHospitalName === '') {
+                    $hospitalId = $selHospId;
+                }
+                $patientId = bbms_get_or_create_hospital_account_patient($selHospId, $firstBg, $uid);
+                $patientName = (string)$selHosp['hospital_name'];
+                $patientBg = $firstBg;
+                $doctorName = 'Hospital Order';
+                $receiverName = trim((string)($_POST['received_by'] ?? '')) ?: $patientName;
+            } else {
+                $existingPatientId = str_starts_with($existingPartyRaw, 'P:')
+                    ? (int)substr($existingPartyRaw, 2)
+                    : (int)$existingPartyRaw;
+                $pat = db_fetch_one("SELECT * FROM patients WHERE id = ? AND is_deleted = 0", [$existingPatientId], 'i');
+                if (!$pat) {
+                    throw new RuntimeException('Please select a valid Regular Party / Existing Patient.');
+                }
+                $patientId = (int)$pat['id'];
+                $patientName = $pat['full_name'];
+                $patientBg = $pat['blood_group'];
+                $receiverName = trim((string)($_POST['received_by'] ?? '')) ?: $patientName;
             }
-            $patientId = (int)$pat['id'];
-            $patientName = $pat['full_name'];
-            $patientBg = $pat['blood_group'];
-            $receiverName = trim((string)($_POST['received_by'] ?? '')) ?: $patientName;
         } else {
             $patientName = trim((string)($_POST['new_patient_name'] ?? ''));
             $patientPhone = trim((string)($_POST['new_patient_phone'] ?? ''));
@@ -258,16 +295,19 @@ $patients = db_fetch_all(
             COALESCE((SELECT SUM(inv.balance_amount) FROM invoices inv WHERE inv.patient_id = p.id AND inv.is_deleted = 0 AND inv.status IN ('Unpaid','Partially Paid')), 0) AS due_balance
      FROM patients p
      LEFT JOIN hospitals h ON h.id = p.hospital_id
-     WHERE p.is_deleted = 0
+     WHERE p.is_deleted = 0 AND COALESCE(p.diagnosis, '') != 'Hospital Account'
      ORDER BY p.id DESC LIMIT 200"
 );
 $hospitals = db_fetch_all(
-    "SELECT h.id, h.hospital_code, h.hospital_name,
+    "SELECT h.id, h.hospital_code, h.hospital_name, h.contact_phone,
             COALESCE((SELECT SUM(inv.balance_amount) FROM invoices inv WHERE inv.hospital_id = h.id AND inv.is_deleted = 0 AND inv.status IN ('Unpaid','Partially Paid')), 0) AS due_balance
      FROM hospitals h
      WHERE h.is_deleted = 0 AND h.status = 'Active'
      ORDER BY h.hospital_name ASC"
 );
+$initMode = in_array($_GET['mode'] ?? '', ['new', 'existing', 'bulk_sale'], true) ? $_GET['mode'] : 'new';
+$preselectParty = trim((string)($_GET['party'] ?? ''));
+$openAddParty = !empty($_GET['add_party']);
 $recentIssues = db_fetch_all(
     "SELECT bi.id, bi.issue_code, bi.voucher_number, bi.issue_datetime, bi.received_by, p.full_name AS patient_name,
             (SELECT COUNT(*) FROM blood_issue_items bii WHERE bii.issue_id = bi.id) AS qty,
@@ -296,6 +336,11 @@ include __DIR__ . '/../includes/layout_start.php';
 </div>
 <?php endif; ?>
 
+<form method="post" id="quickAddPartyForm" class="d-none">
+    <?= csrf_field() ?>
+    <input type="hidden" name="action" value="quick_add_party">
+</form>
+
 <form method="post" id="quickIssueForm">
     <?= csrf_field() ?>
     <input type="hidden" name="sub_token" value="<?= e(issue_submission_token('quick_issue')) ?>">
@@ -307,11 +352,11 @@ include __DIR__ . '/../includes/layout_start.php';
             <div class="bbms-card p-3 mb-3">
                 <label class="form-label fw-bold small">1. Patient / Buyer Details (مریض یا خریدار)</label>
                 <div class="btn-group w-100 mb-3" role="group">
-                    <input type="radio" class="btn-check" name="patient_mode" id="pmNew" value="new" checked>
+                    <input type="radio" class="btn-check" name="patient_mode" id="pmNew" value="new" <?= $initMode === 'new' ? 'checked' : '' ?>>
                     <label class="btn btn-sm btn-outline-danger" for="pmNew">New Patient</label>
-                    <input type="radio" class="btn-check" name="patient_mode" id="pmExisting" value="existing">
+                    <input type="radio" class="btn-check" name="patient_mode" id="pmExisting" value="existing" <?= $initMode === 'existing' ? 'checked' : '' ?>>
                     <label class="btn btn-sm btn-outline-primary" for="pmExisting">Regular Party / Existing (کھاتہ)</label>
-                    <input type="radio" class="btn-check" name="patient_mode" id="pmBulk" value="bulk_sale">
+                    <input type="radio" class="btn-check" name="patient_mode" id="pmBulk" value="bulk_sale" <?= $initMode === 'bulk_sale' ? 'checked' : '' ?>>
                     <label class="btn btn-sm btn-outline-dark" for="pmBulk">Direct / Bulk Sale</label>
                 </div>
 
@@ -328,7 +373,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         <label class="form-label small fw-semibold">Blood Group</label>
                         <select name="new_patient_blood_group" id="newPatBg" class="form-select form-select-sm">
                             <option value="">Auto / Any</option>
-                            <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>"><?= e($bg) ?></option><?php endforeach; ?>
+                            <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>"><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
                         </select>
                     </div>
                     <div class="col-md-4" id="newPatGenderWrap">
@@ -356,22 +401,69 @@ include __DIR__ . '/../includes/layout_start.php';
                 </div>
 
                 <div id="existingPatFields" class="d-none">
-                    <input type="text" class="form-control form-control-sm mb-2" placeholder="Search by Name, Phone, or Code (PAT-...)..." data-filter-select="qiExistingPat">
+                    <div class="d-flex gap-2 mb-2 flex-wrap">
+                        <input type="text" class="form-control form-control-sm flex-fill" placeholder="Search Hospital, Party Name, Phone, or Code..." data-filter-select="qiExistingPat">
+                        <button type="button" class="btn btn-sm btn-primary text-nowrap fw-semibold" id="btnToggleQuickParty">
+                            <i class="bi bi-plus-circle me-1"></i>Add New Hospital / Party
+                        </button>
+                    </div>
+
+                    <div id="quickAddPartyBox" class="border border-primary rounded p-2 mb-2 bg-primary-subtle <?= $openAddParty ? '' : 'd-none' ?>">
+                        <div class="small fw-bold text-primary mb-2"><i class="bi bi-hospital me-1"></i>Quick Add Hospital / Regular Party (نیا ہسپتال / مستقل پارٹی — کھاتہ)</div>
+                        <div class="row g-2 align-items-end">
+                            <div class="col-md-5">
+                                <label class="form-label small fw-semibold mb-1">Hospital / Party Name *</label>
+                                <input type="text" form="quickAddPartyForm" name="quick_party_name" id="quickPartyName" class="form-control form-control-sm" placeholder="e.g. City Hospital / Dr. Ali">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label small fw-semibold mb-1">Phone Number</label>
+                                <input type="text" form="quickAddPartyForm" name="quick_party_phone" class="form-control form-control-sm" placeholder="0300-1234567">
+                            </div>
+                            <div class="col-md-3 d-flex gap-1">
+                                <button type="submit" form="quickAddPartyForm" class="btn btn-sm btn-primary w-100 fw-semibold">Save &amp; Select</button>
+                            </div>
+                        </div>
+                    </div>
+
                     <select name="existing_patient_id" id="qiExistingPat" class="form-select form-select-sm">
-                        <option value="">-- Select Regular Party / Existing Patient --</option>
+                        <option value="">-- Select Hospital / Regular Party / Existing Patient --</option>
+                        <optgroup label="Hospitals / Regular Parties (ہسپتال / پارٹیز)">
+                        <?php foreach ($hospitals as $hp):
+                            if ($hp['hospital_name'] === 'Walk-In / Direct Counter') continue;
+                            $hpDue = (float)($hp['due_balance'] ?? 0);
+                            $hpVal = 'H:' . (int)$hp['id'];
+                            $hpPhone = ($hp['contact_phone'] && $hp['contact_phone'] !== '—' && $hp['contact_phone'] !== '0000-0000000') ? $hp['contact_phone'] : '';
+                        ?>
+                        <option value="<?= e($hpVal) ?>"
+                                <?= $preselectParty === $hpVal ? 'selected' : '' ?>
+                                data-type="hospital"
+                                data-bg=""
+                                data-hosp="<?= (int)$hp['id'] ?>"
+                                data-due="<?= e(number_format($hpDue, 2, '.', '')) ?>"
+                                data-code="<?= e($hp['hospital_code']) ?>"
+                                data-khata="<?= e(url('pages/party_ledger.php?mode=hospital&key=' . (int)$hp['id'])) ?>">
+                            [Hospital] <?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= $hpPhone ? ' — ' . e($hpPhone) : '' ?><?= $hpDue > 0 ? ' [Due: PKR ' . number_format($hpDue, 0) . ']' : '' ?>
+                        </option>
+                        <?php endforeach; ?>
+                        </optgroup>
+                        <optgroup label="Existing Patients / Individual Buyers">
                         <?php foreach ($patients as $pt):
                             $ptDue = (float)($pt['due_balance'] ?? 0);
                             $ptKey = bbms_party_key_from_row((string)$pt['full_name'], $pt['contact_phone'] ?? '', (int)($pt['hospital_id'] ?? 0));
+                            $ptVal = 'P:' . (int)$pt['id'];
                         ?>
-                        <option value="<?= (int)$pt['id'] ?>"
+                        <option value="<?= e($ptVal) ?>"
+                                <?= $preselectParty === $ptVal ? 'selected' : '' ?>
+                                data-type="patient"
                                 data-bg="<?= e($pt['blood_group']) ?>"
                                 data-hosp="<?= (int)($pt['hospital_id'] ?? 0) ?>"
                                 data-due="<?= e(number_format($ptDue, 2, '.', '')) ?>"
                                 data-code="<?= e($pt['patient_code']) ?>"
                                 data-khata="<?= e(url('pages/party_ledger.php?mode=buyer&key=' . urlencode($ptKey))) ?>">
-                            <?= e($pt['full_name']) ?> [<?= e($pt['patient_code']) ?>] (<?= e($pt['blood_group']) ?>)<?= $pt['contact_phone'] ? ' — ' . e($pt['contact_phone']) : '' ?><?= $pt['hospital_name'] ? ' • ' . e($pt['hospital_name']) : '' ?><?= $ptDue > 0 ? ' [Due: PKR ' . number_format($ptDue, 0) . ']' : '' ?>
+                            <?= e($pt['full_name']) ?> [<?= e($pt['patient_code']) ?>] (<?= e(format_blood_group($pt['blood_group'])) ?>)<?= $pt['contact_phone'] ? ' — ' . e($pt['contact_phone']) : '' ?><?= $pt['hospital_name'] ? ' • ' . e($pt['hospital_name']) : '' ?><?= $ptDue > 0 ? ' [Due: PKR ' . number_format($ptDue, 0) . ']' : '' ?>
                         </option>
                         <?php endforeach; ?>
+                        </optgroup>
                     </select>
                     <div id="qiPartyKhataBanner" class="alert alert-info py-2 px-3 small mt-2 mb-0 d-none d-flex justify-content-between align-items-center flex-wrap gap-2">
                         <div>
@@ -416,9 +508,9 @@ include __DIR__ . '/../includes/layout_start.php';
                 <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
                     <label class="fw-bold small mb-0">2. Select Available Blood Bag(s) to Issue / Sell (<?= count($availableUnits) ?> Ready)</label>
                     <div class="d-flex gap-1">
-                        <select id="filterBagBg" class="form-select form-select-sm" style="width:110px;">
+                        <select id="filterBagBg" class="form-select form-select-sm" style="width:120px;">
                             <option value="">All Groups</option>
-                            <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>"><?= e($bg) ?></option><?php endforeach; ?>
+                            <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>"><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
                         </select>
                         <input type="text" id="filterBagTxt" class="form-control form-control-sm" style="width:150px;" placeholder="Bag # / Comp...">
                     </div>
@@ -438,7 +530,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         </thead>
                         <tbody>
                             <?php foreach ($availableUnits as $au): $dispBag = bbms_display_bag_no($au['barcode']); ?>
-                            <tr class="bag-row" data-bg="<?= e($au['_bg']) ?>" data-search="<?= e(strtolower(($dispBag !== '' ? $dispBag : 'no bag') . ' ' . $au['_bg'] . ' ' . $au['comp_code'] . ' ' . $au['_method'])) ?>">
+                            <tr class="bag-row" data-bg="<?= e($au['_bg']) ?>" data-search="<?= e(strtolower(($dispBag !== '' ? $dispBag : 'no bag') . ' ' . $au['_bg'] . ' ' . format_blood_group($au['_bg']) . ' ' . $au['comp_code'] . ' ' . $au['_method'])) ?>">
                                 <td>
                                     <input type="checkbox" class="form-check-input bag-chk" name="unit_ids[]" value="<?= (int)$au['id'] ?>" data-price="<?= e($au['_price']) ?>">
                                 </td>
@@ -592,6 +684,17 @@ document.addEventListener("DOMContentLoaded", function(){
     [pmNew, pmEx, pmBulk].forEach(el => el.addEventListener("change", syncPatMode));
     syncPatMode();
 
+    const btnToggleQuickParty = document.getElementById("btnToggleQuickParty");
+    const quickAddPartyBox = document.getElementById("quickAddPartyBox");
+    const quickPartyName = document.getElementById("quickPartyName");
+    if (btnToggleQuickParty && quickAddPartyBox) {
+        btnToggleQuickParty.addEventListener("click", function(){
+            const willOpen = quickAddPartyBox.classList.contains("d-none");
+            quickAddPartyBox.classList.toggle("d-none");
+            if (willOpen && quickPartyName) quickPartyName.focus();
+        });
+    }
+
     // Hospital custom name UX helper
     const hospSel = document.getElementById("qiHospitalSelect");
     const hospCustom = document.getElementById("qiCustomHospital");
@@ -627,10 +730,18 @@ document.addEventListener("DOMContentLoaded", function(){
     document.getElementById("newPatBg").addEventListener("change", function(){
         if (this.value) { bgFilter.value = this.value; filterBags(); }
     });
-    document.getElementById("qiExistingPat").addEventListener("change", function(){
+    const existingPatSel = document.getElementById("qiExistingPat");
+    existingPatSel.addEventListener("change", function(){
         const opt = this.options[this.selectedIndex];
+        const pType = opt ? (opt.getAttribute("data-type") || "") : "";
         const bg = opt ? (opt.getAttribute("data-bg") || "") : "";
-        if (bg) { bgFilter.value = bg; filterBags(); }
+        if (pType === "hospital") {
+            bgFilter.value = "";
+            filterBags();
+        } else if (bg) {
+            bgFilter.value = bg;
+            filterBags();
+        }
         const hospId = opt ? (opt.getAttribute("data-hosp") || "") : "";
         if (hospId && parseInt(hospId, 10) > 0 && hospSel) {
             hospSel.value = hospId;
@@ -648,6 +759,9 @@ document.addEventListener("DOMContentLoaded", function(){
             banner.classList.add("d-none");
         }
     });
+    if (existingPatSel.value) {
+        existingPatSel.dispatchEvent(new Event("change"));
+    }
 
     const discEl = document.getElementById("inDiscount");
     const netEl = document.getElementById("sumNet");

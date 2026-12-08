@@ -107,7 +107,7 @@ include __DIR__ . '/../includes/layout_start.php';
         <a href="<?= e(url('pages/emergency_finder.php')) ?>" class="btn btn-sm <?= $bgFilter === '' ? 'btn-dark' : 'btn-outline-secondary' ?>">All</a>
         <?php foreach ($bloodGroups as $bg): ?>
         <a href="<?= e(url('pages/emergency_finder.php?blood_group=' . urlencode($bg) . ($cityFilter ? '&city=' . urlencode($cityFilter) : ''))) ?>"
-           class="btn btn-sm <?= $bgFilter === $bg ? 'btn-blood' : 'btn-outline-danger' ?>"><?= e($bg) ?></a>
+           class="btn btn-sm <?= $bgFilter === $bg ? 'btn-blood' : 'btn-outline-danger' ?>"><?= e(format_blood_group($bg)) ?></a>
         <?php endforeach; ?>
     </div>
     <form method="get" class="row g-2 align-items-end">
@@ -117,7 +117,7 @@ include __DIR__ . '/../includes/layout_start.php';
             <select name="blood_group" class="form-select form-select-sm">
                 <option value="">Any Group</option>
                 <?php foreach ($bloodGroups as $bg): ?>
-                <option value="<?= e($bg) ?>" <?= $bgFilter === $bg ? 'selected' : '' ?>><?= e($bg) ?></option>
+                <option value="<?= e($bg) ?>" <?= $bgFilter === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option>
                 <?php endforeach; ?>
             </select>
         </div>

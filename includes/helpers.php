@@ -8,6 +8,29 @@ function e($val): string
     return htmlspecialchars((string)$val, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
+function bbms_logo_url(): string
+{
+    $val = trim((string)setting('blood_bank_logo_path', ''));
+    if ($val === '') {
+        return '';
+    }
+    if (preg_match('#^data:image/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$#', $val)) {
+        return $val;
+    }
+    $rel = ltrim($val, '/');
+    if (str_contains($rel, '..')) {
+        return '';
+    }
+    $full = APP_ROOT . '/' . $rel;
+    if (!is_file($full)) {
+        return '';
+    }
+    if (str_starts_with($rel, 'storage/uploads/')) {
+        return url('ajax/logo.php') . '?v=' . (@filemtime($full) ?: 1);
+    }
+    return url($rel) . '?v=' . (@filemtime($full) ?: 1);
+}
+
 function bbms_display_bag_no(?string $barcode): string
 {
     $b = trim((string)$barcode);
@@ -105,6 +128,28 @@ function calculate_age(?string $dob): ?int
     }
 }
 
+function format_blood_group(?string $bg, ?string $mode = null): string
+{
+    $bg = trim((string)$bg);
+    if ($bg === '') {
+        return 'Unknown';
+    }
+    $fmt = $mode ?? (string)setting('blood_group_display_format', 've');
+    if ($fmt === 'symbol') {
+        return $bg;
+    }
+    $isPos = str_ends_with($bg, '+');
+    $isNeg = str_ends_with($bg, '-');
+    if (!$isPos && !$isNeg) {
+        return $bg;
+    }
+    $abo = rtrim($bg, '+-');
+    if ($fmt === 'pos_neg') {
+        return $abo . ($isPos ? ' Pos' : ' Neg');
+    }
+    return $abo . ($isPos ? ' +ve' : ' -ve');
+}
+
 function blood_group_badge(?string $bg): string
 {
     if (!$bg) {
@@ -112,7 +157,7 @@ function blood_group_badge(?string $bg): string
     }
     $isNeg = str_ends_with($bg, '-');
     $cls = $isNeg ? 'bg-danger text-white' : 'bg-danger-subtle text-danger border border-danger-subtle';
-    return '<span class="badge ' . $cls . ' fw-bold px-2 py-1">' . e($bg) . '</span>';
+    return '<span class="badge ' . $cls . ' fw-bold px-2 py-1 text-nowrap">' . e(format_blood_group($bg)) . '</span>';
 }
 
 function status_badge(?string $status): string

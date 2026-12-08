@@ -237,7 +237,7 @@ include __DIR__ . '/../includes/layout_start.php';
                                 <label class="form-label small fw-semibold">Blood Group *</label>
                                 <select name="new_blood_group" class="form-select">
                                     <option value="">-- Select --</option>
-                                    <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>"><?= e($bg) ?></option><?php endforeach; ?>
+                                    <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>"><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
                                 </select>
                             </div>
                             <div class="col-md-3">
@@ -279,7 +279,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         <select name="existing_donor_id" id="qdExistingSelect" class="form-select">
                             <option value="">-- Choose Donor --</option>
                             <?php foreach ($activeDonors as $ad): ?>
-                            <option value="<?= (int)$ad['id'] ?>" <?= $preselectDonorId === (int)$ad['id'] ? 'selected' : '' ?>><?= e($ad['full_name']) ?> (<?= e($ad['blood_group']) ?>) &mdash; <?= e($ad['mobile']) ?> [<?= e($ad['city']) ?>]</option>
+                            <option value="<?= (int)$ad['id'] ?>" <?= $preselectDonorId === (int)$ad['id'] ? 'selected' : '' ?>><?= e($ad['full_name']) ?> (<?= e(format_blood_group($ad['blood_group'])) ?>) &mdash; <?= e($ad['mobile']) ?> [<?= e($ad['city']) ?>]</option>
                             <?php endforeach; ?>
                         </select>
                     </div>

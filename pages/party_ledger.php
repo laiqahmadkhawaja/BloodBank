@@ -80,6 +80,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
         redirect('pages/party_ledger.php?mode=supplier&key=' . urlencode($vendorKey));
+    } elseif ($action === 'quick_add_hospital') {
+        require_any_perm(['issues.issue', 'hospitals.create', 'finance.create']);
+        try {
+            $hosp = bbms_create_or_update_quick_hospital(
+                (string)($_POST['hospital_name'] ?? ''),
+                (string)($_POST['contact_phone'] ?? ''),
+                $uid
+            );
+            $verb = !empty($hosp['_created']) ? 'registered' : 'updated';
+            set_flash('success', "Hospital / Regular Party '{$hosp['hospital_name']}' ({$hosp['hospital_code']}) {$verb}.");
+            redirect('pages/party_ledger.php?mode=hospital&show=all&key=' . (int)$hosp['id']);
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+            redirect('pages/party_ledger.php?mode=hospital&show=all');
+        }
     }
 }
 
@@ -246,7 +261,12 @@ include __DIR__ . '/../includes/layout_start.php';
 <?php if ($selectedKhata !== null): ?>
 <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3 bbms-no-print">
     <a href="<?= e(url('pages/party_ledger.php?mode=' . urlencode($mode))) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>All Parties Khata</a>
-    <button type="button" onclick="window.print()" class="btn btn-sm btn-outline-dark"><i class="bi bi-printer me-1"></i>Print Khata Statement</button>
+    <div class="d-flex gap-2">
+        <?php if ($mode === 'hospital'): ?>
+        <a href="<?= e(url('pages/quick_issue.php?mode=existing&party=' . urlencode('H:' . (int)$selectedKhata['hospital_id']))) ?>" class="btn btn-sm btn-blood"><i class="bi bi-truck me-1"></i>Issue / Sell Blood to Hospital</a>
+        <?php endif; ?>
+        <button type="button" onclick="window.print()" class="btn btn-sm btn-outline-dark"><i class="bi bi-printer me-1"></i>Print Khata Statement</button>
+    </div>
 </div>
 
 <div class="bbms-card p-3 mb-3 border border-primary-subtle">
@@ -496,6 +516,26 @@ include __DIR__ . '/../includes/layout_start.php';
     </form>
 </div>
 
+<?php if ($mode === 'hospital'): ?>
+<div class="bbms-card p-3 mb-3 border border-primary-subtle bbms-no-print">
+    <form method="post" class="row g-2 align-items-end">
+        <?= csrf_field() ?>
+        <input type="hidden" name="action" value="quick_add_hospital">
+        <div class="col-md-5">
+            <label class="form-label small fw-bold text-primary mb-1"><i class="bi bi-plus-circle me-1"></i>Add New Hospital / Regular Party (صرف نام اور فون)</label>
+            <input type="text" name="hospital_name" class="form-control form-control-sm" placeholder="Hospital / Party Name *" required>
+        </div>
+        <div class="col-md-4">
+            <label class="form-label small fw-semibold mb-1">Phone Number</label>
+            <input type="text" name="contact_phone" class="form-control form-control-sm" placeholder="0300-1234567">
+        </div>
+        <div class="col-md-3">
+            <button type="submit" class="btn btn-sm btn-primary w-100 fw-semibold"><i class="bi bi-hospital me-1"></i>Register Hospital Khata</button>
+        </div>
+    </form>
+</div>
+<?php endif; ?>
+
 <?php if ($mode === 'supplier'):
     $filteredSuppliers = array_values(array_filter($supplierKhatas, function ($sk) use ($dueOnly, $searchQ) {
         if ($dueOnly && $sk['due_amount'] <= 0.009) return false;
@@ -569,15 +609,20 @@ include __DIR__ . '/../includes/layout_start.php';
                         <?php if (!empty($k['codes'])): ?><code><?= e(implode(', ', array_slice($k['codes'], 0, 2))) ?><?= count($k['codes']) > 2 ? ' +' . (count($k['codes']) - 2) : '' ?></code><?php endif; ?>
                         <?php if ($k['phone'] !== ''): ?><div class="text-muted" style="font-size:0.74rem;"><?= e($k['phone']) ?></div><?php endif; ?>
                     </td>
-                    <td><?= e(format_date($k['last_date'])) ?></td>
+                    <td><?= $k['last_date'] !== '' ? e(format_date($k['last_date'])) : '<span class="text-muted">—</span>' ?></td>
                     <td class="text-center"><?= (int)$k['bill_count'] ?> <?= $k['due_bill_count'] > 0 ? '<span class="badge bg-primary">' . (int)$k['due_bill_count'] . ' due</span>' : '' ?></td>
                     <td class="text-end"><?= format_money($k['total_amount']) ?></td>
                     <td class="text-end text-success"><?= format_money($k['paid_amount']) ?></td>
                     <td class="text-end fw-bold <?= $k['balance_amount'] > 0 ? 'text-primary' : 'text-muted' ?>"><?= format_money($k['balance_amount']) ?></td>
                     <td>
-                        <a href="<?= e(url('pages/party_ledger.php?mode=' . urlencode($mode) . '&key=' . urlencode($k['key']))) ?>" class="btn btn-sm btn-primary py-0 px-2 text-nowrap">
-                            <?= $k['balance_amount'] > 0 ? 'Khata / Collect' : 'View Khata' ?>
-                        </a>
+                        <div class="d-flex gap-1">
+                            <a href="<?= e(url('pages/party_ledger.php?mode=' . urlencode($mode) . '&key=' . urlencode($k['key']))) ?>" class="btn btn-sm btn-primary py-0 px-2 text-nowrap">
+                                <?= $k['balance_amount'] > 0 ? 'Khata / Collect' : 'View Khata' ?>
+                            </a>
+                            <?php if ($mode === 'hospital'): ?>
+                            <a href="<?= e(url('pages/quick_issue.php?mode=existing&party=' . urlencode('H:' . (int)$k['hospital_id']))) ?>" class="btn btn-sm btn-outline-danger py-0 px-2 text-nowrap" title="Issue Blood"><i class="bi bi-truck"></i></a>
+                            <?php endif; ?>
+                        </div>
                     </td>
                 </tr>
                 <?php endforeach; ?>

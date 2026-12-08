@@ -363,7 +363,7 @@ if (($_GET['action'] ?? '') === 'new') {
                     <select name="blood_group" class="form-select" required>
                         <option value="">Select</option>
                         <?php foreach ($bloodGroups as $bg): ?>
-                        <option value="<?= e($bg) ?>"><?= e($bg) ?></option>
+                        <option value="<?= e($bg) ?>"><?= e(format_blood_group($bg)) ?></option>
                         <?php endforeach; ?>
                     </select>
                 </div>

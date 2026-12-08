@@ -175,6 +175,15 @@ function get_lookups(string $group, bool $onlyActive = true): array
     foreach ($rows as &$row) {
         $row['meta'] = $row['meta_json'] ? (json_decode($row['meta_json'], true) ?: []) : [];
     }
+    unset($row);
+    if ($group === 'blood_group') {
+        $orderMap = ['A+' => 1, 'B+' => 2, 'O+' => 3, 'AB+' => 4, 'A-' => 5, 'B-' => 6, 'O-' => 7, 'AB-' => 8];
+        usort($rows, static function (array $a, array $b) use ($orderMap): int {
+            $oa = $orderMap[$a['item_code']] ?? (99 + (int)$a['sort_order']);
+            $ob = $orderMap[$b['item_code']] ?? (99 + (int)$b['sort_order']);
+            return $oa <=> $ob;
+        });
+    }
     return $rows;
 }
 
