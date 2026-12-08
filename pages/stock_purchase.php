@@ -80,12 +80,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($bg === '' || $qty <= 0) {
                 continue;
             }
-            if (!in_array($bg, $bloodGroups, true)) {
+            if (!in_array($bg, $bloodGroups, true) && $bg !== 'FFP') {
                 throw new RuntimeException("Invalid blood group '{$bg}' on row " . ($idx + 1));
             }
             $compId = (int)($rowComps[$idx] ?? 0);
-            $comp = db_fetch_one("SELECT * FROM blood_components WHERE id = ? AND is_deleted = 0", [$compId], 'i')
-                ?: db_fetch_one("SELECT * FROM blood_components WHERE code = 'WB' AND is_deleted = 0 LIMIT 1");
+            if ($bg === 'FFP') {
+                $comp = db_fetch_one("SELECT * FROM blood_components WHERE code = 'FFP' AND is_deleted = 0 LIMIT 1")
+                    ?: db_fetch_one("SELECT * FROM blood_components WHERE id = ? AND is_deleted = 0", [$compId], 'i');
+            } else {
+                $comp = db_fetch_one("SELECT * FROM blood_components WHERE id = ? AND is_deleted = 0", [$compId], 'i')
+                    ?: db_fetch_one("SELECT * FROM blood_components WHERE code = 'WB' AND is_deleted = 0 LIMIT 1");
+            }
             $shelfDays = (int)($comp['default_shelf_life_days'] ?? 35);
             $expDate = bbms_parse_date((string)($rowExps[$idx] ?? ''), date('Y-m-d', strtotime("+{$shelfDays} days")));
             $methodKey = (($rowMethods[$idx] ?? 'simple') === 'elisa') ? 'elisa' : 'simple';
@@ -117,8 +122,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
 
                 $qr = json_encode(['unit' => $bagCode, 'src' => 'purchase', 'supplier' => $supplierName, 'bg' => $bg, 'exp' => $expDate]);
-                $abo = preg_replace('/[+-]/', '', $bg);
-                $rh = str_ends_with($bg, '-') ? 'Negative' : 'Positive';
+                $isFfpRow = ($bg === 'FFP');
+                $abo = $isFfpRow ? 'FFP' : preg_replace('/[+-]/', '', $bg);
+                $rh = $isFfpRow ? 'Plasma' : (str_ends_with($bg, '-') ? 'Negative' : 'Positive');
                 $mLabel = ($methodKey === 'elisa') ? 'ELISA' : 'Simple';
                 $isPendingSave = ($stockDestination === 'pending');
 
@@ -267,16 +273,20 @@ include __DIR__ . '/../includes/layout_start.php';
                             </tr>
                         </thead>
                         <tbody id="purchaseTbody">
+                            <?php $isFfpPreset = (($_GET['preset'] ?? '') === 'ffp'); ?>
                             <tr class="purchase-row">
                                 <td>
-                                    <select name="row_blood_group[]" class="form-select form-select-sm" required>
+                                    <select name="row_blood_group[]" class="form-select form-select-sm sp-bg-sel" required>
                                         <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>"><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
+                                        <option value="FFP" <?= $isFfpPreset ? 'selected' : '' ?>>FFP (Plasma — Separate Stock)</option>
                                     </select>
                                 </td>
                                 <td>
-                                    <select name="row_component_id[]" class="form-select form-select-sm">
-                                        <?php foreach ($components as $cp): ?>
-                                        <option value="<?= (int)$cp['id'] ?>" <?= $cp['code'] === 'WB' ? 'selected' : '' ?>><?= e($cp['short_code']) ?></option>
+                                    <select name="row_component_id[]" class="form-select form-select-sm sp-comp-sel">
+                                        <?php foreach ($components as $cp):
+                                            $selComp = $isFfpPreset ? ($cp['code'] === 'FFP') : ($cp['code'] === 'WB');
+                                        ?>
+                                        <option value="<?= (int)$cp['id'] ?>" data-code="<?= e($cp['code']) ?>" <?= $selComp ? 'selected' : '' ?>><?= e($cp['short_code']) ?></option>
                                         <?php endforeach; ?>
                                     </select>
                                 </td>
@@ -469,6 +479,19 @@ document.addEventListener("DOMContentLoaded", function(){
         if (btn && tbody.querySelectorAll("tr.purchase-row").length > 1) {
             btn.closest("tr").remove();
             recalc();
+        }
+    });
+    tbody.addEventListener("change", function(e){
+        const bgSel = e.target.closest(".sp-bg-sel");
+        if (bgSel) {
+            const tr = bgSel.closest("tr");
+            const compSel = tr ? tr.querySelector(".sp-comp-sel") : null;
+            if (compSel) {
+                const targetCode = (bgSel.value === "FFP") ? "FFP" : "WB";
+                Array.from(compSel.options).forEach(o => {
+                    if (o.getAttribute("data-code") === targetCode) compSel.value = o.value;
+                });
+            }
         }
     });
     tbody.addEventListener("input", recalc);

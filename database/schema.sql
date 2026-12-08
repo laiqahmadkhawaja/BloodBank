@@ -1105,4 +1105,38 @@ CREATE TABLE IF NOT EXISTS `backup_history` (
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- ---------------------------------------------------------------------------
+-- 10. Consumable Items Stock (CPD Bags, Screening Kits, Supplies)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `consumable_items` (
+  `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `item_name` VARCHAR(120) NOT NULL,
+  `category` VARCHAR(60) NOT NULL DEFAULT 'Screening Kit',
+  `unit_label` VARCHAR(30) NOT NULL DEFAULT 'Pcs',
+  `quantity` INT NOT NULL DEFAULT 0,
+  `low_threshold` INT NOT NULL DEFAULT 10,
+  `sort_order` INT NOT NULL DEFAULT 0,
+  `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+  `is_deleted` TINYINT(1) NOT NULL DEFAULT 0,
+  `created_by` INT UNSIGNED DEFAULT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_cons_active` (`is_deleted`, `is_active`, `sort_order`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `consumable_movements` (
+  `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `consumable_id` INT UNSIGNED NOT NULL,
+  `movement_type` ENUM('Opening','Stock In','Used','Adjustment') NOT NULL DEFAULT 'Stock In',
+  `qty_change` INT NOT NULL,
+  `qty_after` INT NOT NULL,
+  `notes` VARCHAR(255) DEFAULT NULL,
+  `user_id` INT UNSIGNED DEFAULT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_cons_mov_item` (`consumable_id`, `id`),
+  CONSTRAINT `fk_cons_mov_item` FOREIGN KEY (`consumable_id`) REFERENCES `consumable_items` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 SET FOREIGN_KEY_CHECKS = 1;

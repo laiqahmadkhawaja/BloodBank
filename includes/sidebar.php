@@ -39,6 +39,7 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?= $navItem('pending_stock.php', 'bi-hourglass-split', 'Pending Stock', 'inventory.view', $sidebarPendingCount) ?>
             <?= $navItem('quick_issue.php', 'bi-truck', 'Stock Out (Issue / Sell)', 'issues.view') ?>
             <?= $navItem('quick_donate.php', 'bi-heart-pulse', 'Donor Entry (New Donor)', 'donations.create') ?>
+            <?= $navItem('consumables.php', 'bi-box2-heart', 'Consumable Items', 'inventory.view') ?>
             <?= $navItem('inventory.php', 'bi-droplet-half', 'Blood Stock & Expiry', 'inventory.view') ?>
             <?= $navItem('simple_reports.php', 'bi-bar-chart-line', 'Sales & Reports', 'reports.view') ?>
             <?php if (has_perm('reports.view')): ?>
@@ -88,6 +89,7 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <div class="bbms-nav-section">Inventory & Cold Chain</div>
             <?= $navItem('inventory.php', 'bi-box-seam', 'Blood Inventory', 'inventory.view') ?>
             <?= $navItem('pending_stock.php', 'bi-hourglass-split', 'Pending Stock', 'inventory.view', $sidebarPendingCount) ?>
+            <?= $navItem('consumables.php', 'bi-box2-heart', 'Consumable Items', 'inventory.view') ?>
             <?= $navItem('storage_locations.php', 'bi-thermometer-snow', 'Storage & Cold Chain', 'cold_chain.view') ?>
             <?= $navItem('reservations.php', 'bi-bookmark-check', 'Reservations', 'reservations.view') ?>
             <?php endif; ?>

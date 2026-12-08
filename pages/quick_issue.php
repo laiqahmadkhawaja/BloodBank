@@ -137,7 +137,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($patientName === '') {
                 throw new RuntimeException('Please enter Patient / Buyer Name.');
             }
-            if (!in_array($patientBg, $bloodGroups, true)) {
+            if (!in_array($patientBg, $bloodGroups, true) && $patientBg !== 'FFP') {
                 $patientBg = $firstBg;
             }
             $linkKhata = !empty($_POST['link_existing_khata']);
@@ -511,6 +511,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         <select id="filterBagBg" class="form-select form-select-sm" style="width:120px;">
                             <option value="">All Groups</option>
                             <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>"><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
+                            <option value="FFP">FFP</option>
                         </select>
                         <input type="text" id="filterBagTxt" class="form-control form-control-sm" style="width:150px;" placeholder="Bag # / Comp...">
                     </div>

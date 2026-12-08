@@ -62,13 +62,16 @@ $invSummary = db_fetch_one(
 
 $bgLookups = get_lookups('blood_group');
 $bgCountsRaw = db_fetch_all(
-    "SELECT COALESCE(confirmed_blood_group, initial_blood_group) AS bg,
-        SUM(CASE WHEN inventory_status = 'Available' AND expiry_date >= CURDATE() THEN 1 ELSE 0 END) AS available_qty,
-        SUM(CASE WHEN inventory_status = 'Reserved' AND expiry_date >= CURDATE() THEN 1 ELSE 0 END) AS reserved_qty,
-        SUM(CASE WHEN inventory_status IN ('Available','Reserved') AND expiry_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL ? DAY) THEN 1 ELSE 0 END) AS expiring_soon
-     FROM blood_units
-     WHERE is_deleted = 0
-     GROUP BY COALESCE(confirmed_blood_group, initial_blood_group)",
+    "SELECT COALESCE(bu.confirmed_blood_group, bu.initial_blood_group) AS bg,
+        SUM(CASE WHEN bu.inventory_status = 'Available' AND bu.expiry_date >= CURDATE() THEN 1 ELSE 0 END) AS available_qty,
+        SUM(CASE WHEN bu.inventory_status = 'Reserved' AND bu.expiry_date >= CURDATE() THEN 1 ELSE 0 END) AS reserved_qty,
+        SUM(CASE WHEN bu.inventory_status IN ('Available','Reserved') AND bu.expiry_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL ? DAY) THEN 1 ELSE 0 END) AS expiring_soon
+     FROM blood_units bu
+     INNER JOIN blood_components bc ON bc.id = bu.component_id
+     WHERE bu.is_deleted = 0
+       AND bc.code != 'FFP'
+       AND COALESCE(bu.confirmed_blood_group, bu.initial_blood_group) != 'FFP'
+     GROUP BY COALESCE(bu.confirmed_blood_group, bu.initial_blood_group)",
     [$expUrgentDays],
     'i'
 );
@@ -76,6 +79,15 @@ $bgMap = [];
 foreach ($bgCountsRaw as $r) {
     $bgMap[$r['bg']] = $r;
 }
+$ffpCompId = (int)(db_fetch_val("SELECT id FROM blood_components WHERE code = 'FFP' AND is_deleted = 0 LIMIT 1") ?: 0);
+$ffpAvailableCount = (int)db_fetch_val(
+    "SELECT COUNT(*) FROM blood_units bu
+     INNER JOIN blood_components bc ON bc.id = bu.component_id
+     WHERE bu.is_deleted = 0 AND bu.inventory_status = 'Available' AND bu.expiry_date >= CURDATE()
+       AND (bc.code = 'FFP' OR COALESCE(bu.confirmed_blood_group, bu.initial_blood_group) = 'FFP')"
+);
+$posBgLookups = array_values(array_filter($bgLookups, fn($x) => !str_ends_with($x['item_code'], '-')));
+$negBgLookups = array_values(array_filter($bgLookups, fn($x) => str_ends_with($x['item_code'], '-')));
 
 $donorStats = db_fetch_one(
     "SELECT COUNT(*) AS total_donors, SUM(CASE WHEN status = 'Active' THEN 1 ELSE 0 END) AS active_donors, SUM(CASE WHEN status IN ('Deferred','Permanently Deferred') THEN 1 ELSE 0 END) AS deferred_donors FROM donors WHERE is_deleted = 0"
@@ -96,6 +108,7 @@ $issueStats = db_fetch_one(
 $wastageTotal = (int)db_fetch_val("SELECT COUNT(*) FROM blood_units WHERE is_deleted = 0 AND inventory_status IN ('Discarded','Expired')");
 $openTempAlerts = (int)db_fetch_val("SELECT COUNT(*) FROM temperature_alerts WHERE status != 'Resolved'");
 $pendingStockCount = bbms_get_pending_stock_count();
+$consumableItems = $simpleMode ? bbms_get_consumables() : [];
 
 $recentRequests = db_fetch_all(
     "SELECT br.id, br.request_code, br.blood_group, br.units_requested, br.units_fulfilled, br.priority, br.status, br.request_datetime,
@@ -123,18 +136,11 @@ include __DIR__ . '/../includes/layout_start.php';
 </div>
 <?php endif; ?>
 
-<?php if ($pendingStockCount > 0 && has_perm('inventory.view')): ?>
-<div class="alert alert-warning d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
-    <div><i class="bi bi-hourglass-split me-2"></i><strong>Pending Stock (پینڈنگ اسٹاک):</strong> <?= $pendingStockCount ?> blood bag(s) waiting for verification before entering Available Stock.</div>
-    <a href="<?= e(url('pages/pending_stock.php')) ?>" class="btn btn-sm btn-dark">Review &amp; Approve</a>
-</div>
-<?php endif; ?>
-
 <?php if ($simpleMode): ?>
 <!-- SIMPLE, EASY STRAIGHTFORWARD HOME SCREEN -->
-<div class="row row-cols-2 row-cols-md-3 row-cols-xl-5 g-3 mb-4">
+<div class="row g-3 mb-3">
     <?php if (has_perm('inventory.create')): ?>
-    <div class="col">
+    <div class="col-6 col-lg-3">
         <a href="<?= e(url('pages/stock_purchase.php')) ?>" class="text-decoration-none">
             <div class="bbms-stat-card border-primary-subtle text-center p-3 h-100">
                 <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-primary-subtle text-primary mb-2" style="width:52px;height:52px;"><i class="bi bi-bag-plus fs-4"></i></div>
@@ -144,19 +150,8 @@ include __DIR__ . '/../includes/layout_start.php';
         </a>
     </div>
     <?php endif; ?>
-    <?php if (has_perm('inventory.view')): ?>
-    <div class="col">
-        <a href="<?= e(url('pages/pending_stock.php')) ?>" class="text-decoration-none">
-            <div class="bbms-stat-card <?= $pendingStockCount > 0 ? 'border-warning' : 'border-warning-subtle' ?> text-center p-3 h-100">
-                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-warning-subtle text-warning mb-2" style="width:52px;height:52px;"><i class="bi bi-hourglass-split fs-4"></i></div>
-                <div class="fw-bold text-dark fs-6">Pending Stock</div>
-                <div class="small text-muted">پینڈنگ اسٹاک <?= $pendingStockCount > 0 ? '<span class="badge bg-warning text-dark ms-1">' . $pendingStockCount . '</span>' : '<span class="badge bg-light text-muted border ms-1">0</span>' ?></div>
-            </div>
-        </a>
-    </div>
-    <?php endif; ?>
     <?php if (has_perm('issues.view')): ?>
-    <div class="col">
+    <div class="col-6 col-lg-3">
         <a href="<?= e(url('pages/quick_issue.php')) ?>" class="text-decoration-none">
             <div class="bbms-stat-card border-warning-subtle text-center p-3 h-100">
                 <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-warning-subtle text-warning mb-2" style="width:52px;height:52px;"><i class="bi bi-truck fs-4"></i></div>
@@ -167,7 +162,7 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
     <?php endif; ?>
     <?php if (has_perm('donations.create')): ?>
-    <div class="col">
+    <div class="col-6 col-lg-3">
         <a href="<?= e(url('pages/quick_donate.php')) ?>" class="text-decoration-none">
             <div class="bbms-stat-card border-danger-subtle text-center p-3 h-100">
                 <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-danger-subtle text-danger mb-2" style="width:52px;height:52px;"><i class="bi bi-heart-pulse fs-4"></i></div>
@@ -177,7 +172,7 @@ include __DIR__ . '/../includes/layout_start.php';
         </a>
     </div>
     <?php endif; ?>
-    <div class="col">
+    <div class="col-6 col-lg-3">
         <a href="<?= e(url('pages/simple_reports.php?tab=stock')) ?>" class="text-decoration-none">
             <div class="bbms-stat-card border-success-subtle text-center p-3 h-100">
                 <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-success-subtle text-success mb-2" style="width:52px;height:52px;"><i class="bi bi-bar-chart-line fs-4"></i></div>
@@ -188,13 +183,48 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
 </div>
 
+<?php if ($pendingStockCount > 0 && has_perm('inventory.view')): ?>
+<div class="alert alert-warning d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
+    <div><i class="bi bi-hourglass-split me-2"></i><strong>Pending Stock (پینڈنگ اسٹاک):</strong> <?= $pendingStockCount ?> blood bag(s) waiting for verification before entering Available Stock.</div>
+    <a href="<?= e(url('pages/pending_stock.php')) ?>" class="btn btn-sm btn-dark">Review &amp; Approve</a>
+</div>
+<?php endif; ?>
+
+<?php if (has_perm('inventory.view')): ?>
+<div class="bbms-card mb-3">
+    <div class="bbms-card-header py-2">
+        <span><i class="bi bi-box2-heart text-primary me-2"></i>Consumable Items Stock (CPD Bags &amp; Screening Kits)</span>
+        <a href="<?= e(url('pages/consumables.php')) ?>" class="btn btn-sm btn-outline-primary py-0 px-2"><i class="bi bi-plus-circle me-1"></i>Manage / Add Stock</a>
+    </div>
+    <div class="p-2 px-3">
+        <div class="row g-2">
+            <?php foreach ($consumableItems as $ci):
+                $cQty = (int)$ci['quantity'];
+                $cLow = (int)$ci['low_threshold'];
+                $cColor = $cQty === 0 ? 'text-danger' : ($cQty <= $cLow ? 'text-warning' : 'text-success');
+            ?>
+            <div class="col-6 col-sm-4 col-md-2">
+                <a href="<?= e(url('pages/consumables.php')) ?>" class="text-decoration-none">
+                    <div class="border rounded p-2 text-center bg-light-subtle h-100">
+                        <div class="small fw-semibold text-dark text-truncate" title="<?= e($ci['item_name']) ?>"><?= e($ci['item_name']) ?></div>
+                        <div class="fs-4 fw-bold <?= $cColor ?> lh-sm my-1"><?= $cQty ?></div>
+                        <div class="text-muted" style="font-size:0.7rem;"><?= e($ci['unit_label']) ?></div>
+                    </div>
+                </a>
+            </div>
+            <?php endforeach; ?>
+        </div>
+    </div>
+</div>
+<?php endif; ?>
+
 <!-- 4 Clean Summary Numbers -->
 <div class="row g-3 mb-3">
     <div class="col-6 col-md-3">
         <div class="bbms-stat-card">
             <div class="text-muted small">Ready Blood Bags</div>
-            <div class="fs-2 fw-bold text-success"><?= (int)($invSummary['total_available'] ?? 0) ?></div>
-            <div class="small text-muted">Tested &amp; Safe to Give</div>
+            <div class="fs-2 fw-bold text-success"><?= max(0, (int)($invSummary['total_available'] ?? 0) - $ffpAvailableCount) ?></div>
+            <div class="small text-muted">FFP Ready: <strong><?= $ffpAvailableCount ?></strong></div>
         </div>
     </div>
     <div class="col-6 col-md-3">
@@ -220,7 +250,31 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
 </div>
 
-<!-- Simple 8 Blood Group Availability Grid -->
+<!-- Simple 8 Blood Group Availability Grid (Symmetrical: +ve Left / -ve Right on mobile, 4x2 on desktop) -->
+<?php
+$renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
+    $bgCode = $bgItem['item_code'];
+    $avail = (int)($bgMap[$bgCode]['available_qty'] ?? 0);
+    $critThresh = (int)($bgItem['meta']['critical_threshold'] ?? 2);
+    $lowThresh = (int)($bgItem['meta']['low_threshold'] ?? 5);
+    $badge = $avail === 0
+        ? '<span class="badge bg-danger">Out of Stock</span>'
+        : ($avail <= $critThresh ? '<span class="badge bg-danger">Very Low</span>' : ($avail <= $lowThresh ? '<span class="badge bg-warning text-dark">Low</span>' : '<span class="badge bg-success-subtle text-success">Available</span>'));
+    $levelCls = $avail <= $critThresh ? 'level-critical' : ($avail <= $lowThresh ? 'level-low' : '');
+    $html = '<div class="col-12 col-md-3"><div class="bbms-blood-tile text-center ' . $levelCls . '">';
+    $html .= '<div class="d-flex justify-content-between align-items-center gap-1 mb-1">';
+    $html .= '<span class="fw-bold text-danger text-nowrap" style="font-size:clamp(1.02rem,4vw,1.35rem);">' . e(format_blood_group($bgCode)) . '</span>';
+    $html .= $badge . '</div>';
+    $html .= '<div class="fs-5 fw-bold my-1">' . $avail . ' <span class="small fw-normal text-muted">Bag' . ($avail === 1 ? '' : 's') . ' Ready</span></div>';
+    $html .= '<div class="d-flex gap-1 mt-2">';
+    $html .= '<a href="' . e(url('pages/inventory.php?blood_group=' . urlencode($bgCode) . '&status=Available')) . '" class="btn btn-sm btn-outline-dark flex-fill">Bags</a>';
+    if (has_perm('emergency_finder.view')) {
+        $html .= '<a href="' . e(url('pages/emergency_finder.php?blood_group=' . urlencode($bgCode))) . '" class="btn btn-sm btn-outline-danger flex-fill">Donors</a>';
+    }
+    $html .= '</div></div></div>';
+    return $html;
+};
+?>
 <div class="bbms-card mb-3">
     <div class="bbms-card-header">
         <span><i class="bi bi-droplet-fill text-danger me-2"></i>Blood Available Right Now (دستیاب بلڈ گروپس)</span>
@@ -228,31 +282,33 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
     <div class="p-3">
         <div class="row g-2">
-            <?php foreach ($bgLookups as $bgItem):
-                $bgCode = $bgItem['item_code'];
-                $avail = (int)($bgMap[$bgCode]['available_qty'] ?? 0);
-                $critThresh = (int)($bgItem['meta']['critical_threshold'] ?? 2);
-                $lowThresh = (int)($bgItem['meta']['low_threshold'] ?? 5);
-                $badge = $avail === 0
-                    ? '<span class="badge bg-danger">Out of Stock</span>'
-                    : ($avail <= $critThresh ? '<span class="badge bg-danger">Very Low</span>' : ($avail <= $lowThresh ? '<span class="badge bg-warning text-dark">Low</span>' : '<span class="badge bg-success-subtle text-success">Available</span>'));
-            ?>
-            <div class="col-6 col-md-3">
-                <div class="bbms-blood-tile text-center <?= $avail <= $critThresh ? 'level-critical' : ($avail <= $lowThresh ? 'level-low' : '') ?>">
-                    <div class="d-flex justify-content-between align-items-center mb-1">
-                        <span class="fs-4 fw-bold text-danger"><?= e(format_blood_group($bgCode)) ?></span>
-                        <?= $badge ?>
-                    </div>
-                    <div class="fs-5 fw-bold my-1"><?= $avail ?> <span class="small fw-normal text-muted">Bag<?= $avail === 1 ? '' : 's' ?> Ready</span></div>
-                    <div class="d-flex gap-1 mt-2">
-                        <a href="<?= e(url('pages/inventory.php?blood_group=' . urlencode($bgCode) . '&status=Available')) ?>" class="btn btn-sm btn-outline-dark flex-fill">Bags</a>
-                        <?php if (has_perm('emergency_finder.view')): ?>
-                        <a href="<?= e(url('pages/emergency_finder.php?blood_group=' . urlencode($bgCode))) ?>" class="btn btn-sm btn-outline-danger flex-fill">Donors</a>
-                        <?php endif; ?>
-                    </div>
+            <div class="col-6 col-md-12">
+                <div class="row g-2">
+                    <?php foreach ($posBgLookups as $bgItem): echo $renderSimpleBgTile($bgItem); endforeach; ?>
                 </div>
             </div>
-            <?php endforeach; ?>
+            <div class="col-6 col-md-12">
+                <div class="row g-2">
+                    <?php foreach ($negBgLookups as $bgItem): echo $renderSimpleBgTile($bgItem); endforeach; ?>
+                </div>
+            </div>
+        </div>
+
+        <div class="mt-3 p-2 px-3 rounded border border-info-subtle bg-info-subtle d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <div>
+                <span class="badge bg-info text-dark me-2">FFP</span>
+                <strong>Fresh Frozen Plasma (Separate Stock):</strong>
+                <span class="fs-5 fw-bold text-dark ms-1"><?= $ffpAvailableCount ?></span>
+                <span class="small text-muted">Bag<?= $ffpAvailableCount === 1 ? '' : 's' ?> Ready</span>
+            </div>
+            <div class="d-flex gap-2">
+                <?php if ($ffpCompId > 0): ?>
+                <a href="<?= e(url('pages/inventory.php?component_id=' . $ffpCompId . '&status=Available')) ?>" class="btn btn-sm btn-outline-dark">View FFP</a>
+                <?php endif; ?>
+                <?php if (has_perm('inventory.create')): ?>
+                <a href="<?= e(url('pages/stock_purchase.php?preset=ffp')) ?>" class="btn btn-sm btn-primary"><i class="bi bi-plus-circle me-1"></i>Add FFP</a>
+                <?php endif; ?>
+            </div>
         </div>
     </div>
 </div>

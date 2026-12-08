@@ -364,8 +364,9 @@ function bbms_apply_unit_screening_steps(int $unitId, string $bagCode, string $b
     $method = $methods[$methodKey] ?? $methods['simple'];
     $uid = $uid ?: (int)(current_user()['id'] ?? 1);
     $isClear = ($outcome === 'Non-Reactive');
-    $abo = preg_replace('/[+-]/', '', $bloodGroup);
-    $rh = str_ends_with($bloodGroup, '-') ? 'Negative' : 'Positive';
+    $isFfp = (strcasecmp(trim($bloodGroup), 'FFP') === 0);
+    $abo = $isFfp ? 'FFP' : preg_replace('/[+-]/', '', $bloodGroup);
+    $rh = $isFfp ? 'Plasma' : (str_ends_with($bloodGroup, '-') ? 'Negative' : 'Positive');
     $sampleId = 'SMP-' . $bagCode;
 
     // 1. Confirm Blood Group
@@ -772,8 +773,9 @@ function bbms_approve_pending_purchase_units(array $unitIds, int $uid): int
             if ($existingTests === 0) {
                 bbms_apply_unit_screening_steps($unitId, (string)$u['barcode'], $bg, $methodKey, 'Non-Reactive', $uid);
             } else {
-                $abo = preg_replace('/[+-]/', '', $bg);
-                $rh = str_ends_with($bg, '-') ? 'Negative' : 'Positive';
+                $isFfp = (strcasecmp(trim($bg), 'FFP') === 0);
+                $abo = $isFfp ? 'FFP' : preg_replace('/[+-]/', '', $bg);
+                $rh = $isFfp ? 'Plasma' : (str_ends_with($bg, '-') ? 'Negative' : 'Positive');
                 db_exec(
                     "UPDATE blood_units
                      SET confirmed_blood_group = ?, abo_group = ?, rh_factor = ?, group_status = 'Confirmed',
@@ -1052,5 +1054,172 @@ function bbms_handle_logo_upload(array $file, string $oldRelPath = ''): string
 
     throw new RuntimeException('Upload folder is not writable. Please allow write permission on assets/uploads/ or storage/uploads/.');
 }
+
+/**
+ * Ensure consumable_items and consumable_movements tables exist and seed default CPD Bag & Screening Kits once.
+ */
+function bbms_consumables_ensure(): void
+{
+    static $done = false;
+    if ($done) {
+        return;
+    }
+    $done = true;
+
+    $conn = db();
+    $conn->query(
+        "CREATE TABLE IF NOT EXISTS `consumable_items` (
+          `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+          `item_name` VARCHAR(120) NOT NULL,
+          `category` VARCHAR(60) NOT NULL DEFAULT 'Screening Kit',
+          `unit_label` VARCHAR(30) NOT NULL DEFAULT 'Pcs',
+          `quantity` INT NOT NULL DEFAULT 0,
+          `low_threshold` INT NOT NULL DEFAULT 10,
+          `sort_order` INT NOT NULL DEFAULT 0,
+          `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+          `is_deleted` TINYINT(1) NOT NULL DEFAULT 0,
+          `created_by` INT UNSIGNED DEFAULT NULL,
+          `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          PRIMARY KEY (`id`),
+          KEY `idx_cons_active` (`is_deleted`, `is_active`, `sort_order`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+    );
+    $conn->query(
+        "CREATE TABLE IF NOT EXISTS `consumable_movements` (
+          `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+          `consumable_id` INT UNSIGNED NOT NULL,
+          `movement_type` ENUM('Opening','Stock In','Used','Adjustment') NOT NULL DEFAULT 'Stock In',
+          `qty_change` INT NOT NULL,
+          `qty_after` INT NOT NULL,
+          `notes` VARCHAR(255) DEFAULT NULL,
+          `user_id` INT UNSIGNED DEFAULT NULL,
+          `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (`id`),
+          KEY `idx_cons_mov_item` (`consumable_id`, `id`),
+          CONSTRAINT `fk_cons_mov_item` FOREIGN KEY (`consumable_id`) REFERENCES `consumable_items` (`id`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+    );
+
+    if ((int)db_fetch_val("SELECT COUNT(*) FROM consumable_items") === 0) {
+        $defaults = [
+            ['CPD Bag',      'Blood Bag',     'Bags', 0, 10, 1],
+            ['HBsAg Kit',    'Screening Kit', 'Kits', 0, 10, 2],
+            ['HCV Kit',      'Screening Kit', 'Kits', 0, 10, 3],
+            ['HIV Kit',      'Screening Kit', 'Kits', 0, 10, 4],
+            ['Malaria Kit',  'Screening Kit', 'Kits', 0, 10, 5],
+            ['Syphilis Kit', 'Screening Kit', 'Kits', 0, 10, 6],
+        ];
+        foreach ($defaults as $d) {
+            db_insert(
+                "INSERT INTO consumable_items (item_name, category, unit_label, quantity, low_threshold, sort_order)
+                 VALUES (?, ?, ?, ?, ?, ?)",
+                $d
+            );
+        }
+    }
+}
+
+function bbms_get_consumables(): array
+{
+    bbms_consumables_ensure();
+    return db_fetch_all(
+        "SELECT * FROM consumable_items
+         WHERE is_deleted = 0 AND is_active = 1
+         ORDER BY sort_order ASC, id ASC"
+    );
+}
+
+function bbms_add_consumable_item(string $name, string $category, string $unitLabel, int $openingQty, int $lowThreshold, int $uid): int
+{
+    bbms_consumables_ensure();
+    $name = trim(preg_replace('/\s+/', ' ', $name));
+    if ($name === '') {
+        throw new RuntimeException('Please enter Consumable Item Name.');
+    }
+    $dup = db_fetch_one(
+        "SELECT id FROM consumable_items WHERE is_deleted = 0 AND LOWER(TRIM(item_name)) = LOWER(?) LIMIT 1",
+        [$name]
+    );
+    if ($dup) {
+        throw new RuntimeException("Item '{$name}' already exists in Consumable Items. Use + Add Stock on its row.");
+    }
+
+    $category = trim($category) !== '' ? trim($category) : 'Other';
+    $unitLabel = trim($unitLabel) !== '' ? trim($unitLabel) : 'Pcs';
+    $openingQty = max(0, $openingQty);
+    $lowThreshold = max(0, $lowThreshold);
+    $nextOrder = ((int)db_fetch_val("SELECT COALESCE(MAX(sort_order), 0) FROM consumable_items")) + 1;
+
+    db_begin();
+    try {
+        $cid = db_insert(
+            "INSERT INTO consumable_items (item_name, category, unit_label, quantity, low_threshold, sort_order, created_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [$name, $category, $unitLabel, $openingQty, $lowThreshold, $nextOrder, $uid]
+        );
+        if ($openingQty > 0) {
+            db_insert(
+                "INSERT INTO consumable_movements (consumable_id, movement_type, qty_change, qty_after, notes, user_id)
+                 VALUES (?, 'Opening', ?, ?, 'Opening stock added', ?)",
+                [$cid, $openingQty, $openingQty, $uid]
+            );
+        }
+        audit_log('CONSUMABLE_CREATED', 'inventory', $cid, $name, null, ['qty' => $openingQty, 'category' => $category]);
+        db_commit();
+        return $cid;
+    } catch (Throwable $e) {
+        db_rollback();
+        throw $e;
+    }
+}
+
+function bbms_adjust_consumable_stock(int $itemId, string $mode, int $qty, string $notes, int $uid): array
+{
+    bbms_consumables_ensure();
+    if ($qty <= 0) {
+        throw new RuntimeException('Quantity must be at least 1.');
+    }
+    $notes = trim($notes);
+
+    db_begin();
+    try {
+        $item = db_fetch_one("SELECT * FROM consumable_items WHERE id = ? AND is_deleted = 0 FOR UPDATE", [$itemId], 'i');
+        if (!$item) {
+            throw new RuntimeException('Consumable item not found.');
+        }
+
+        $oldQty = (int)$item['quantity'];
+        if ($mode === 'in') {
+            $newQty = $oldQty + $qty;
+            $delta = $qty;
+            $movType = 'Stock In';
+        } elseif ($mode === 'out') {
+            if ($qty > $oldQty) {
+                throw new RuntimeException("Cannot deduct {$qty} from '{$item['item_name']}' (only {$oldQty} in stock).");
+            }
+            $newQty = $oldQty - $qty;
+            $delta = -$qty;
+            $movType = 'Used';
+        } else {
+            throw new RuntimeException('Invalid stock adjustment mode.');
+        }
+
+        db_exec("UPDATE consumable_items SET quantity = ? WHERE id = ?", [$newQty, $itemId], 'ii');
+        db_insert(
+            "INSERT INTO consumable_movements (consumable_id, movement_type, qty_change, qty_after, notes, user_id)
+             VALUES (?, ?, ?, ?, ?, ?)",
+            [$itemId, $movType, $delta, $newQty, ($notes !== '' ? $notes : null), $uid]
+        );
+        audit_log('CONSUMABLE_STOCK_' . strtoupper($mode), 'inventory', $itemId, (string)$item['item_name'], ['qty' => $oldQty], ['qty' => $newQty]);
+        db_commit();
+
+        return ['name' => $item['item_name'], 'old_qty' => $oldQty, 'new_qty' => $newQty, 'unit' => $item['unit_label']];
+    } catch (Throwable $e) {
+        db_rollback();
+        throw $e;
+    }
+}
+
 
 

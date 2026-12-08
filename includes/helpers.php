@@ -134,6 +134,9 @@ function format_blood_group(?string $bg, ?string $mode = null): string
     if ($bg === '') {
         return 'Unknown';
     }
+    if (strcasecmp($bg, 'FFP') === 0) {
+        return 'FFP';
+    }
     $fmt = $mode ?? (string)setting('blood_group_display_format', 've');
     if ($fmt === 'symbol') {
         return $bg;
@@ -154,6 +157,9 @@ function blood_group_badge(?string $bg): string
 {
     if (!$bg) {
         return '<span class="badge bg-secondary-subtle text-secondary border">Unknown</span>';
+    }
+    if (strcasecmp(trim($bg), 'FFP') === 0) {
+        return '<span class="badge bg-info-subtle text-info-emphasis border border-info-subtle fw-bold px-2 py-1 text-nowrap">FFP</span>';
     }
     $isNeg = str_ends_with($bg, '-');
     $cls = $isNeg ? 'bg-danger text-white' : 'bg-danger-subtle text-danger border border-danger-subtle';
