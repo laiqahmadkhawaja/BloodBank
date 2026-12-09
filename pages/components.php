@@ -224,6 +224,7 @@ $recentProcessings = db_fetch_all(
 $page_title = 'Blood Component Processing';
 $page_subtitle = 'Separate whole blood bags into PRBC, FFP, Plasma, Platelets, and Cryoprecipitate with full parent-child traceability';
 $breadcrumbs = [['label' => 'Laboratory'], ['label' => 'Component Processing']];
+$page_actions = '<a href="' . e(url('pages/separation_only.php')) . '" class="btn btn-sm btn-outline-danger"><i class="bi bi-layers-half me-1"></i>Separation Only (Hospital Service)</a>';
 include __DIR__ . '/../includes/layout_start.php';
 ?>
 

@@ -278,7 +278,12 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
 <div class="bbms-card mb-3">
     <div class="bbms-card-header">
         <span><i class="bi bi-droplet-fill text-danger me-2"></i>Blood Available Right Now (دستیاب بلڈ گروپس)</span>
-        <a href="<?= e(url('pages/inventory.php?status=Available')) ?>" class="btn btn-sm btn-outline-secondary">View All Bags</a>
+        <div class="d-flex gap-2">
+            <?php if (has_perm('inventory.create')): ?>
+            <a href="<?= e(url('pages/separation_only.php')) ?>" class="btn btn-sm btn-outline-danger"><i class="bi bi-layers-half me-1"></i>Separation Only</a>
+            <?php endif; ?>
+            <a href="<?= e(url('pages/inventory.php?status=Available')) ?>" class="btn btn-sm btn-outline-secondary">View All Bags</a>
+        </div>
     </div>
     <div class="p-3">
         <div class="row g-2">

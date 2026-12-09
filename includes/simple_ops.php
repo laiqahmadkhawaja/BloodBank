@@ -1221,5 +1221,327 @@ function bbms_adjust_consumable_stock(int $itemId, string $mode, int $qty, strin
     }
 }
 
+/**
+ * Ensure separation_only_logs table exists (zero manual migration needed).
+ */
+function bbms_separation_ensure(): void
+{
+    static $done = false;
+    if ($done) {
+        return;
+    }
+    $done = true;
+
+    db()->query(
+        "CREATE TABLE IF NOT EXISTS `separation_only_logs` (
+          `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+          `sep_code` VARCHAR(32) NOT NULL,
+          `hospital_id` INT UNSIGNED NOT NULL,
+          `hospital_name` VARCHAR(160) NOT NULL,
+          `blood_group` VARCHAR(10) DEFAULT NULL,
+          `quantity` INT UNSIGNED NOT NULL DEFAULT 1,
+          `issued_components` VARCHAR(120) DEFAULT NULL,
+          `reserved_components` VARCHAR(120) DEFAULT NULL,
+          `fee_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+          `payment_method` VARCHAR(50) NOT NULL DEFAULT 'Cash',
+          `issue_id` INT UNSIGNED DEFAULT NULL,
+          `invoice_id` INT UNSIGNED DEFAULT NULL,
+          `remarks` TEXT DEFAULT NULL,
+          `created_by` INT UNSIGNED DEFAULT NULL,
+          `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (`id`),
+          KEY `idx_sep_hosp` (`hospital_id`, `id`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+    );
+}
+
+/**
+ * Process a Separation Only order:
+ * - Issued components (PCV/FFP/PLT) are logged as Issued to the Hospital.
+ * - Reserved components (PCV/FFP/PLT) are added directly to Available Stock.
+ * - Payment (Cash, Bank Transfer, Due) creates Invoice & Receipt (linking Due to Hospital Khata).
+ */
+function bbms_process_separation_only(array $input, int $uid): array
+{
+    bbms_separation_ensure();
+
+    $hospitalIdSel = (int)($input['hospital_id'] ?? 0);
+    $customHospitalName = trim((string)($input['custom_hospital_name'] ?? ''));
+    $customHospitalPhone = trim((string)($input['custom_hospital_phone'] ?? ''));
+    $bloodGroup = trim((string)($input['blood_group'] ?? ''));
+    $qty = max(1, min(50, (int)($input['quantity'] ?? 1)));
+    $issuedList = array_values(array_intersect(['PCV', 'FFP', 'PLT'], array_map('strtoupper', (array)($input['issue_components'] ?? []))));
+    $reservedList = array_values(array_intersect(['PCV', 'FFP', 'PLT'], array_map('strtoupper', (array)($input['reserved_components'] ?? []))));
+    $feeAmount = max(0.0, round((float)($input['fee_amount'] ?? 0), 2));
+    $paymentMethod = trim((string)($input['payment_method'] ?? 'Cash'));
+    $remarks = trim((string)($input['remarks'] ?? ''));
+    $receivedBy = trim((string)($input['received_by'] ?? ''));
+
+    if (empty($issuedList) && empty($reservedList)) {
+        throw new RuntimeException('Please select at least one component under Issue or Reserved (PCV, FFP, or PLT).');
+    }
+
+    $validGroups = get_blood_groups();
+    if ($bloodGroup !== '' && !in_array($bloodGroup, $validGroups, true)) {
+        throw new RuntimeException('Please select a valid Blood Group or leave as General.');
+    }
+
+    $needsGroupForNonFfp = false;
+    foreach ($reservedList as $rc) {
+        if ($rc !== 'FFP') {
+            $needsGroupForNonFfp = true;
+        }
+    }
+    if ($needsGroupForNonFfp && $bloodGroup === '') {
+        throw new RuntimeException('Please select a Blood Group when reserving PCV or PLT into Available Stock.');
+    }
+
+    // Map PCV -> PRBC, FFP -> FFP, PLT -> PLT
+    $compDbCodes = ['PCV' => 'PRBC', 'FFP' => 'FFP', 'PLT' => 'PLT'];
+    $compRows = [];
+    foreach (db_fetch_all("SELECT * FROM blood_components WHERE is_deleted = 0 AND code IN ('PRBC','FFP','PLT')") as $cr) {
+        $compRows[$cr['code']] = $cr;
+    }
+    foreach ($compDbCodes as $alias => $dbCode) {
+        if (empty($compRows[$dbCode])) {
+            throw new RuntimeException("Blood component '{$dbCode}' is not configured in blood_components.");
+        }
+    }
+
+    $locMap = [];
+    foreach (db_fetch_all("SELECT id, location_code FROM storage_locations WHERE is_deleted = 0") as $sl) {
+        $locMap[$sl['location_code']] = (int)$sl['id'];
+    }
+    $mainLocId = bbms_get_main_available_location_id();
+
+    db_begin();
+    try {
+        if ($customHospitalName !== '') {
+            $hospRow = bbms_create_or_update_quick_hospital($customHospitalName, $customHospitalPhone, $uid);
+            $hospitalId = (int)$hospRow['id'];
+            $hospName = (string)$hospRow['hospital_name'];
+        } elseif ($hospitalIdSel > 0) {
+            $hospRow = db_fetch_one("SELECT * FROM hospitals WHERE id = ? AND is_deleted = 0", [$hospitalIdSel], 'i');
+            if (!$hospRow) {
+                throw new RuntimeException('Selected Hospital was not found.');
+            }
+            $hospitalId = (int)$hospRow['id'];
+            $hospName = (string)$hospRow['hospital_name'];
+        } else {
+            throw new RuntimeException('Please select or enter a Hospital Name.');
+        }
+
+        $anchorBg = $bloodGroup !== '' ? $bloodGroup : 'FFP';
+        $patientId = bbms_get_or_create_hospital_account_patient($hospitalId, $anchorBg, $uid);
+        $donorId = bbms_get_or_create_purchase_donor('Separation Service (' . $hospName . ')');
+        $donCode = next_document_number('donation');
+        $donId = db_insert(
+            "INSERT INTO donations (donation_code, donor_id, donation_date, donation_time, donation_type, collection_location, collection_staff_id, medical_officer_id, status, reaction_recorded, notes, created_by)
+             VALUES (?, ?, CURDATE(), CURTIME(), 'Separation Only', ?, ?, ?, 'Collected', 1, ?, ?)",
+            [$donCode, $donorId, $hospName, $uid, $uid, $remarks ?: 'Separation Only bring-in', $uid]
+        );
+
+        $sepCode = 'SEP-' . date('y') . '-' . strtoupper(bin2hex(random_bytes(3)));
+        $receiverName = $receivedBy !== '' ? $receivedBy : $hospName;
+
+        $createSepUnit = function (string $alias, string $status) use (
+            $compDbCodes, $compRows, $locMap, $mainLocId, $bloodGroup, $donId, $donorId, $hospName, $remarks, $uid, $sepCode
+        ): array {
+            $dbCode = $compDbCodes[$alias];
+            $comp = $compRows[$dbCode];
+            $shelfDays = max(1, (int)($comp['default_shelf_life_days'] ?? 35));
+            $expDate = date('Y-m-d', strtotime("+{$shelfDays} days"));
+
+            // Keep FFP completely separate from the 8 blood group tiles
+            $unitBg = ($alias === 'FFP') ? 'FFP' : ($bloodGroup !== '' ? $bloodGroup : 'N/A');
+            $abo = ($unitBg === 'FFP' || $unitBg === 'N/A') ? $unitBg : preg_replace('/[+-]/', '', $unitBg);
+            $rh = ($unitBg === 'FFP') ? 'Plasma' : (($unitBg === 'N/A') ? 'N/A' : (str_ends_with($unitBg, '-') ? 'Negative' : 'Positive'));
+
+            $locId = ($alias === 'FFP')
+                ? ($locMap['FRZ-01'] ?? $mainLocId)
+                : (($alias === 'PLT') ? ($locMap['PLT-01'] ?? $mainLocId) : $mainLocId);
+
+            do {
+                $bagCode = 'NOBAG-' . date('y') . '-' . strtoupper(bin2hex(random_bytes(4)));
+                $dup = db_fetch_val("SELECT id FROM blood_units WHERE barcode = ? OR unit_code = ? LIMIT 1", [$bagCode, $bagCode]);
+            } while ($dup);
+
+            $qr = json_encode(['unit' => $bagCode, 'sep' => $sepCode, 'comp' => $alias, 'bg' => $unitBg, 'exp' => $expDate]);
+            $noteTxt = "Separation Only ({$sepCode}) — {$hospName} [{$alias}: {$status}]" . ($remarks !== '' ? " | {$remarks}" : '');
+
+            $unitId = db_insert(
+                "INSERT INTO blood_units
+                 (unit_code, barcode, qr_data, donation_id, donor_id, component_id, is_component, collection_datetime, collection_staff_id, bag_type, anticoagulant_type, volume_ml, initial_blood_group, confirmed_blood_group, abo_group, rh_factor, group_status, testing_status, processing_status, inventory_status, storage_location_id, expiry_date, is_quarantined, quarantine_reason, approved_by, approved_at, notes)
+                 VALUES (?, ?, ?, ?, ?, ?, 1, NOW(), ?, 'Separated Bag', 'CPDA-1', 200, ?, ?, ?, ?, 'Confirmed', 'Approved', 'Not Applicable', ?, ?, ?, 0, NULL, ?, NOW(), ?)",
+                [
+                    $bagCode, $bagCode, $qr, $donId, $donorId, (int)$comp['id'], $uid,
+                    $unitBg, $unitBg, $abo, $rh, $status, $locId, $expDate, $uid, $noteTxt,
+                ]
+            );
+
+            return [
+                'unit_id' => $unitId,
+                'barcode' => $bagCode,
+                'component_id' => (int)$comp['id'],
+                'comp_name' => (string)$comp['name'],
+                'blood_group' => $unitBg,
+                'expiry_date' => $expDate,
+                'location_id' => $locId,
+                'alias' => $alias,
+            ];
+        };
+
+        $reservedCreated = [];
+        $issuedCreated = [];
+
+        for ($q = 0; $q < $qty; $q++) {
+            foreach ($reservedList as $rAlias) {
+                $u = $createSepUnit($rAlias, 'Available');
+                record_inventory_movement([
+                    'blood_unit_id' => $u['unit_id'],
+                    'from_status' => null,
+                    'to_status' => 'Available',
+                    'from_location_id' => null,
+                    'to_location_id' => $u['location_id'],
+                    'transaction_type' => 'Processing',
+                    'reference_type' => 'separation_only',
+                    'reference_id' => $donId,
+                    'reference_code' => $sepCode,
+                    'reason' => "Separation Only ({$hospName}) — Reserved {$rAlias} added to Available Stock",
+                ]);
+                $reservedCreated[] = $u;
+            }
+            foreach ($issuedList as $iAlias) {
+                $u = $createSepUnit($iAlias, 'Issued');
+                record_inventory_movement([
+                    'blood_unit_id' => $u['unit_id'],
+                    'from_status' => null,
+                    'to_status' => 'Issued',
+                    'from_location_id' => null,
+                    'to_location_id' => $u['location_id'],
+                    'transaction_type' => 'Issue',
+                    'reference_type' => 'separation_only',
+                    'reference_id' => $donId,
+                    'reference_code' => $sepCode,
+                    'reason' => "Separation Only ({$hospName}) — {$iAlias} issued back to Hospital",
+                ]);
+                $issuedCreated[] = $u;
+            }
+        }
+
+        $issueId = null;
+        $invoiceId = null;
+
+        if (!empty($issuedCreated) || $feeAmount > 0) {
+            $firstCompId = !empty($issuedCreated)
+                ? (int)$issuedCreated[0]['component_id']
+                : (int)$compRows[$compDbCodes[$reservedList[0]]]['id'];
+            $reqCode = next_document_number('request');
+            $reqUnits = max(1, count($issuedCreated));
+            $reqId = db_insert(
+                "INSERT INTO blood_requests (request_code, request_datetime, hospital_id, patient_id, blood_group, component_id, units_requested, units_fulfilled, required_datetime, priority, doctor_name, clinical_indication, special_requirements, requested_by_name, approval_status, status, approved_by, approved_at, remarks, created_by)
+                 VALUES (?, NOW(), ?, ?, ?, ?, ?, ?, NOW(), 'Routine', 'Hospital Order', 'Separation Only Service', 'Separation Only', ?, 'Approved', 'Fulfilled', ?, NOW(), ?, ?)",
+                [$reqCode, $hospitalId, $patientId, $anchorBg, $firstCompId, $reqUnits, $reqUnits, $receiverName, $uid, $remarks, $uid]
+            );
+
+            $issueCode = next_document_number('issue');
+            $voucherNo = next_document_number('voucher');
+            $issueId = db_insert(
+                "INSERT INTO blood_issues (issue_code, voucher_number, request_id, patient_id, hospital_id, issue_datetime, issued_by, received_by, transport_details, status, notes)
+                 VALUES (?, ?, ?, ?, ?, NOW(), ?, ?, 'Component Separation Service', 'Issued', ?)",
+                [$issueCode, $voucherNo, $reqId, $patientId, $hospitalId, $uid, $receiverName, $remarks ?: $sepCode]
+            );
+
+            foreach ($issuedCreated as $iu) {
+                db_insert(
+                    "INSERT INTO blood_issue_items (issue_id, blood_unit_id, crossmatch_id, component_id, blood_group, unit_barcode, quantity, expiry_date)
+                     VALUES (?, ?, NULL, ?, ?, ?, 1, ?)",
+                    [$issueId, $iu['unit_id'], $iu['component_id'], $iu['blood_group'], $iu['barcode'], $iu['expiry_date']]
+                );
+            }
+
+            if ($feeAmount > 0) {
+                $isDue = (stripos($paymentMethod, 'Due') !== false);
+                $paidAmt = $isDue ? 0.0 : $feeAmount;
+                $balAmt = $isDue ? $feeAmount : 0.0;
+                $invStatus = $isDue ? 'Unpaid' : 'Paid';
+                $invNo = next_document_number('invoice');
+                $invNotes = trim(($isDue ? '[Payment: Due] ' : "[Payment: {$paymentMethod}] ") . "Separation Only ({$sepCode}) " . $remarks);
+                $invoiceId = db_insert(
+                    "INSERT INTO invoices (invoice_number, invoice_date, hospital_id, patient_id, request_id, issue_id, subtotal, discount_amount, tax_amount, total_amount, paid_amount, balance_amount, status, notes, created_by)
+                     VALUES (?, CURDATE(), ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)",
+                    [$invNo, $hospitalId, $patientId, $reqId, $issueId, $feeAmount, $feeAmount, $paidAmt, $balAmt, $invStatus, $invNotes, $uid]
+                );
+                $descParts = [];
+                if (!empty($issuedList)) $descParts[] = 'Issued: ' . implode(', ', $issuedList);
+                if (!empty($reservedList)) $descParts[] = 'Reserved: ' . implode(', ', $reservedList);
+                $invDesc = "Separation Only ({$qty} bag(s)) — " . implode(' | ', $descParts);
+                db_insert(
+                    "INSERT INTO invoice_items (invoice_id, item_type, description, blood_unit_id, quantity, unit_price, line_total)
+                     VALUES (?, 'Service Fee', ?, NULL, ?, ?, ?)",
+                    [$invoiceId, $invDesc, $qty, round($feeAmount / $qty, 2), $feeAmount]
+                );
+                if ($paidAmt > 0) {
+                    $rcptNo = next_document_number('receipt');
+                    db_insert(
+                        "INSERT INTO payments (receipt_number, invoice_id, hospital_id, payment_date, payment_method, amount, payment_type, notes, received_by, status)
+                         VALUES (?, ?, ?, CURDATE(), ?, ?, 'Invoice Payment', ?, ?, 'Completed')",
+                        [$rcptNo, $invoiceId, $hospitalId, $paymentMethod, $paidAmt, "Separation Only ({$sepCode})", $uid]
+                    );
+                }
+            }
+        }
+
+        db_insert(
+            "INSERT INTO separation_only_logs (sep_code, hospital_id, hospital_name, blood_group, quantity, issued_components, reserved_components, fee_amount, payment_method, issue_id, invoice_id, remarks, created_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                $sepCode,
+                $hospitalId,
+                $hospName,
+                $bloodGroup !== '' ? $bloodGroup : null,
+                $qty,
+                implode(', ', $issuedList),
+                implode(', ', $reservedList),
+                $feeAmount,
+                $paymentMethod,
+                $issueId,
+                $invoiceId,
+                $remarks !== '' ? $remarks : null,
+                $uid,
+            ]
+        );
+
+        audit_log('SEPARATION_ONLY_RECORDED', 'components', $donId, $sepCode, null, [
+            'hospital' => $hospName,
+            'qty' => $qty,
+            'issued' => $issuedList,
+            'reserved' => $reservedList,
+            'reserved_units' => count($reservedCreated),
+            'fee' => $feeAmount,
+            'payment' => $paymentMethod,
+        ]);
+
+        db_commit();
+        return [
+            'sep_code' => $sepCode,
+            'hospital_name' => $hospName,
+            'qty' => $qty,
+            'issued_count' => count($issuedCreated),
+            'reserved_count' => count($reservedCreated),
+            'issued_list' => $issuedList,
+            'reserved_list' => $reservedList,
+            'issue_id' => $issueId,
+            'invoice_id' => $invoiceId,
+            'fee_amount' => $feeAmount,
+            'payment_method' => $paymentMethod,
+        ];
+    } catch (Throwable $e) {
+        db_rollback();
+        throw $e;
+    }
+}
+
+
 
 

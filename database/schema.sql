@@ -1139,4 +1139,27 @@ CREATE TABLE IF NOT EXISTS `consumable_movements` (
   CONSTRAINT `fk_cons_mov_item` FOREIGN KEY (`consumable_id`) REFERENCES `consumable_items` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- ---------------------------------------------------------------------------
+-- 11. Separation Only Service Records
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `separation_only_logs` (
+  `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `sep_code` VARCHAR(32) NOT NULL,
+  `hospital_id` INT UNSIGNED NOT NULL,
+  `hospital_name` VARCHAR(160) NOT NULL,
+  `blood_group` VARCHAR(10) DEFAULT NULL,
+  `quantity` INT UNSIGNED NOT NULL DEFAULT 1,
+  `issued_components` VARCHAR(120) DEFAULT NULL,
+  `reserved_components` VARCHAR(120) DEFAULT NULL,
+  `fee_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  `payment_method` VARCHAR(50) NOT NULL DEFAULT 'Cash',
+  `issue_id` INT UNSIGNED DEFAULT NULL,
+  `invoice_id` INT UNSIGNED DEFAULT NULL,
+  `remarks` TEXT DEFAULT NULL,
+  `created_by` INT UNSIGNED DEFAULT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_sep_hosp` (`hospital_id`, `id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 SET FOREIGN_KEY_CHECKS = 1;

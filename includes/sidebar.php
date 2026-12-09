@@ -39,6 +39,7 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?= $navItem('pending_stock.php', 'bi-hourglass-split', 'Pending Stock', 'inventory.view', $sidebarPendingCount) ?>
             <?= $navItem('quick_issue.php', 'bi-truck', 'Stock Out (Issue / Sell)', 'issues.view') ?>
             <?= $navItem('quick_donate.php', 'bi-heart-pulse', 'Donor Entry (New Donor)', 'donations.create') ?>
+            <?= $navItem('separation_only.php', 'bi-layers-half', 'Separation Only', 'inventory.create') ?>
             <?= $navItem('consumables.php', 'bi-box2-heart', 'Consumable Items', 'inventory.view') ?>
             <?= $navItem('inventory.php', 'bi-droplet-half', 'Blood Stock & Expiry', 'inventory.view') ?>
             <?= $navItem('simple_reports.php', 'bi-bar-chart-line', 'Sales & Reports', 'reports.view') ?>
@@ -83,6 +84,7 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <div class="bbms-nav-section">Laboratory</div>
             <?= $navItem('laboratory.php', 'bi-virus', 'Screening & Grouping', 'laboratory.view') ?>
             <?= $navItem('components.php', 'bi-layers', 'Component Processing', 'components.view') ?>
+            <?= $navItem('separation_only.php', 'bi-layers-half', 'Separation Only', 'components.view') ?>
             <?php endif; ?>
 
             <?php if (has_any_perm(['inventory.view', 'cold_chain.view', 'reservations.view'])): ?>
