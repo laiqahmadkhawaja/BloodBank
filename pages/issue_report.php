@@ -538,7 +538,7 @@ include __DIR__ . '/../includes/layout_start.php';
 
         <div class="consent-sigs">
             <div class="consent-sig-line">Patient / Guardian Signature (دستخط مریض / لواحقین)</div>
-            <div class="consent-sig-line">Receiver's Name &amp; Sign: <?= e($issue['received_by']) ?></div>
+            <div class="consent-sig-line">Receiver's Name &amp; Sign: <?= e($issue['received_by']) ?><?= !empty($issue['receiver_id_no']) ? ' (' . e($issue['receiver_id_no']) . ')' : '' ?></div>
             <div class="consent-sig-line">Issued By: <?= e($issue['issued_by_name'] ?? 'Blood Bank Staff') ?></div>
         </div>
     </div>

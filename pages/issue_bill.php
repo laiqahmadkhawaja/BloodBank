@@ -134,7 +134,7 @@ include __DIR__ . '/../includes/layout_start.php';
         <div class="col-md-6"><strong>Hospital / Counter:</strong> <?= e($issue['hospital_name']) ?></div>
         <div class="col-md-6"><strong>Buyer / Patient:</strong> <?= e($issue['patient_name']) ?></div>
         <div class="col-md-4"><strong>Phone:</strong> <?= e($issue['contact_phone'] ?: '—') ?></div>
-        <div class="col-md-4"><strong>Received By:</strong> <?= e($issue['received_by']) ?></div>
+        <div class="col-md-4"><strong>Received By:</strong> <?= e($issue['received_by']) ?><?= !empty($issue['receiver_id_no']) ? ' (' . e($issue['receiver_id_no']) . ')' : '' ?></div>
         <div class="col-md-4"><strong>Cross Match:</strong> <?= e($issue['special_requirements'] ?: 'Cross Match Compatible') ?></div>
     </div>
 

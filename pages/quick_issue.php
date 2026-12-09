@@ -123,7 +123,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         } else {
             $patientName = trim((string)($_POST['new_patient_name'] ?? ''));
-            $patientPhone = trim((string)($_POST['new_patient_phone'] ?? ''));
+            $patientPhone = trim((string)($_POST['new_patient_phone'] ?? $_POST['receiver_phone'] ?? ''));
             $isBulkSale = ($patientMode === 'bulk_sale');
             $patientGender = $isBulkSale ? 'Other' : trim((string)($_POST['new_patient_gender'] ?? 'Male'));
             $patientAge = $isBulkSale ? 0 : max(0, min(120, (int)($_POST['new_patient_age'] ?? 30)));
@@ -173,10 +173,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // Issue & subtract from Available Stock
         $issueCode = next_document_number('issue');
         $voucherNo = next_document_number('voucher');
+        $receiverPhone = trim((string)($_POST['receiver_phone'] ?? ''));
         $issueId = db_insert(
-            "INSERT INTO blood_issues (issue_code, voucher_number, request_id, patient_id, hospital_id, issue_datetime, issued_by, received_by, transport_details, status, notes)
-             VALUES (?, ?, ?, ?, ?, NOW(), ?, ?, 'Insulated Cold Box (2-6C)', 'Issued', ?)",
-            [$issueCode, $voucherNo, $reqId, $patientId, $hospitalId, $uid, $receiverName, $notes]
+            "INSERT INTO blood_issues (issue_code, voucher_number, request_id, patient_id, hospital_id, issue_datetime, issued_by, received_by, receiver_id_no, transport_details, status, notes)
+             VALUES (?, ?, ?, ?, ?, NOW(), ?, ?, ?, 'Insulated Cold Box (2-6C)', 'Issued', ?)",
+            [$issueCode, $voucherNo, $reqId, $patientId, $hospitalId, $uid, $receiverName, ($receiverPhone !== '' ? $receiverPhone : null), $notes]
         );
 
         $xmHours = max(1, (int)setting('crossmatch_validity_hours', 72));
@@ -361,20 +362,13 @@ include __DIR__ . '/../includes/layout_start.php';
                 </div>
 
                 <div id="newPatFields" class="row g-2">
-                    <div class="col-md-7">
+                    <div class="col-12">
                         <label class="form-label small fw-semibold" id="lblPatName">Patient Full Name *</label>
                         <input type="text" name="new_patient_name" class="form-control form-control-sm" placeholder="Name">
                     </div>
-                    <div class="col-md-5">
-                        <label class="form-label small fw-semibold">Phone</label>
-                        <input type="text" name="new_patient_phone" class="form-control form-control-sm" placeholder="0300-...">
-                    </div>
-                    <div class="col-md-4" id="newPatBgWrap">
-                        <label class="form-label small fw-semibold">Blood Group</label>
-                        <select name="new_patient_blood_group" id="newPatBg" class="form-select form-select-sm">
-                            <option value="">Auto / Any</option>
-                            <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>"><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
-                        </select>
+                    <div class="col-md-4" id="newPatAgeWrap">
+                        <label class="form-label small fw-semibold">Age</label>
+                        <input type="number" name="new_patient_age" class="form-control form-control-sm" value="32" min="0" max="120">
                     </div>
                     <div class="col-md-4" id="newPatGenderWrap">
                         <label class="form-label small fw-semibold">Gender</label>
@@ -382,13 +376,12 @@ include __DIR__ . '/../includes/layout_start.php';
                             <option value="Male">Male</option><option value="Female">Female</option><option value="Other">Other</option>
                         </select>
                     </div>
-                    <div class="col-md-4" id="newPatAgeWrap">
-                        <label class="form-label small fw-semibold">Age</label>
-                        <input type="number" name="new_patient_age" class="form-control form-control-sm" value="32" min="0" max="120">
-                    </div>
-                    <div class="col-12" id="newPatDiagWrap">
-                        <label class="form-label small fw-semibold">Diagnosis / Sale Note</label>
-                        <input type="text" name="new_diagnosis" class="form-control form-control-sm" placeholder="e.g. Surgery / Anemia / Direct Sale">
+                    <div class="col-md-4" id="newPatBgWrap">
+                        <label class="form-label small fw-semibold">Blood Group</label>
+                        <select name="new_patient_blood_group" id="newPatBg" class="form-select form-select-sm">
+                            <option value="">Auto / Any</option>
+                            <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>"><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
+                        </select>
                     </div>
                     <div class="col-12">
                         <div class="form-check">
@@ -401,9 +394,8 @@ include __DIR__ . '/../includes/layout_start.php';
                 </div>
 
                 <div id="existingPatFields" class="d-none">
-                    <div class="d-flex gap-2 mb-2 flex-wrap">
-                        <input type="text" class="form-control form-control-sm flex-fill" placeholder="Search Hospital, Party Name, Phone, or Code..." data-filter-select="qiExistingPat">
-                        <button type="button" class="btn btn-sm btn-primary text-nowrap fw-semibold" id="btnToggleQuickParty">
+                    <div class="mb-2">
+                        <button type="button" class="btn btn-sm btn-primary w-100 fw-semibold" id="btnToggleQuickParty">
                             <i class="bi bi-plus-circle me-1"></i>Add New Hospital / Party
                         </button>
                     </div>
@@ -424,6 +416,8 @@ include __DIR__ . '/../includes/layout_start.php';
                             </div>
                         </div>
                     </div>
+
+                    <input type="text" class="form-control form-control-sm mb-2" placeholder="Search by Name, Phone, or Code..." data-filter-select="qiExistingPat">
 
                     <select name="existing_patient_id" id="qiExistingPat" class="form-select form-select-sm">
                         <option value="">-- Select Hospital / Regular Party / Existing Patient --</option>
@@ -492,11 +486,11 @@ include __DIR__ . '/../includes/layout_start.php';
                         <label class="form-label small fw-semibold">Doctor / Attendant</label>
                         <input type="text" name="doctor_name" class="form-control form-control-sm" value="Attending Physician">
                     </div>
-                    <div class="col-md-6">
-                        <label class="form-label small fw-semibold">Received By (Name)</label>
-                        <input type="text" name="received_by" class="form-control form-control-sm" placeholder="Same as patient if blank">
+                    <div class="col-md-6" id="newPatDiagWrap">
+                        <label class="form-label small fw-semibold">Diagnosis / Sale Note</label>
+                        <input type="text" name="new_diagnosis" class="form-control form-control-sm" placeholder="e.g. Surgery / Anemia / Direct Sale">
                     </div>
-                    <div class="col-md-6">
+                    <div class="col-md-6" id="qiRemarksWrap">
                         <label class="form-label small fw-semibold">Remarks</label>
                         <input type="text" name="notes" class="form-control form-control-sm" placeholder="Optional note">
                     </div>
@@ -550,10 +544,10 @@ include __DIR__ . '/../includes/layout_start.php';
                     </table>
                 </div>
 
-                <!-- Cross Match Option inside/below Option 2 -->
+                <!-- Cross Match Option & Receiver Details inside/below Option 2 -->
                 <div class="border-top mt-3 pt-3">
                     <label class="form-label fw-bold small mb-2">Cross Match Option (کراس میچ)</label>
-                    <div class="btn-group w-100" role="group">
+                    <div class="btn-group w-100 mb-3" role="group">
                         <input type="radio" class="btn-check" name="crossmatch_mode" id="xmCompat" value="compatible" checked>
                         <label class="btn btn-sm btn-outline-success fw-semibold" for="xmCompat">
                             <i class="bi bi-check2-circle me-1"></i>Cross Match Compatible
@@ -562,6 +556,16 @@ include __DIR__ . '/../includes/layout_start.php';
                         <label class="btn btn-sm btn-outline-warning fw-semibold text-dark" for="xmWithout">
                             <i class="bi bi-exclamation-circle me-1"></i>Without Cross Match
                         </label>
+                    </div>
+                    <div class="row g-2">
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold mb-1">Received By (Name)</label>
+                            <input type="text" name="received_by" class="form-control form-control-sm" placeholder="Receiver full name (blank = patient/party)">
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold mb-1">Receiver Phone</label>
+                            <input type="text" name="receiver_phone" class="form-control form-control-sm" placeholder="0300-...">
+                        </div>
                     </div>
                 </div>
             </div>
@@ -675,12 +679,16 @@ document.addEventListener("DOMContentLoaded", function(){
     const doctorWrap = document.getElementById("qiDoctorWrap");
     function syncPatMode() {
         const isBulk = pmBulk.checked;
-        exBox.classList.toggle("d-none", !pmEx.checked);
-        newBox.classList.toggle("d-none", pmEx.checked);
+        const isEx = pmEx.checked;
+        exBox.classList.toggle("d-none", !isEx);
+        newBox.classList.toggle("d-none", isEx);
         lblName.textContent = isBulk ? "Buyer / Hospital / Person Name *" : "Patient Full Name *";
-        [newBgWrap, newGenderWrap, newAgeWrap, newDiagWrap, doctorWrap].forEach(function(el){
+        [newBgWrap, newGenderWrap, newAgeWrap, doctorWrap].forEach(function(el){
             if (el) el.classList.toggle("d-none", isBulk);
         });
+        if (newDiagWrap) {
+            newDiagWrap.classList.toggle("d-none", isBulk || isEx);
+        }
     }
     [pmNew, pmEx, pmBulk].forEach(el => el.addEventListener("change", syncPatMode));
     syncPatMode();
