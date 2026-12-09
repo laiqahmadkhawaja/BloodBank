@@ -36,7 +36,23 @@ $items = db_fetch_all(
     'i'
 );
 
+$overridesMap = bbms_get_issue_donor_overrides($issueId);
 foreach ($items as &$it) {
+    $ov = $overridesMap[(int)$it['blood_unit_id']] ?? null;
+    if ($ov) {
+        if (!empty($ov['donor_name'])) {
+            $it['_ov_donor_name'] = $ov['donor_name'];
+        }
+        if (!empty($ov['donor_age_sex'])) {
+            $it['_ov_donor_age_sex'] = $ov['donor_age_sex'];
+        }
+        if (!empty($ov['donor_blood_group'])) {
+            $it['blood_group'] = $ov['donor_blood_group'];
+        }
+        if (!empty($ov['bag_number'])) {
+            $it['unit_barcode'] = $ov['bag_number'];
+        }
+    }
     $it['_method'] = bbms_unit_screening_method((int)$it['blood_unit_id']);
     $it['_tests'] = db_fetch_all(
         "SELECT test_name, method_kit, result FROM blood_unit_tests WHERE blood_unit_id = ? ORDER BY id ASC",
@@ -69,11 +85,16 @@ $donorBgRaw = $primary['blood_group'] ?? '';
 $donorNameDisplay = '—';
 $donorAgeSexDisplay = '—';
 if ($primary) {
-    if (($primary['donor_type'] ?? '') === 'External Purchase') {
+    if (!empty($primary['_ov_donor_name'])) {
+        $donorNameDisplay = $primary['_ov_donor_name'];
+    } elseif (($primary['donor_type'] ?? '') === 'External Purchase') {
         $donorNameDisplay = 'Screened Stock';
-        $donorAgeSexDisplay = '—';
     } else {
         $donorNameDisplay = $primary['donor_name'] ?: '—';
+    }
+    if (!empty($primary['_ov_donor_age_sex'])) {
+        $donorAgeSexDisplay = $primary['_ov_donor_age_sex'];
+    } elseif (($primary['donor_type'] ?? '') !== 'External Purchase') {
         $dAge = calculate_age($primary['donor_dob'] ?? null);
         $dSex = !empty($primary['donor_gender']) ? substr($primary['donor_gender'], 0, 1) : '';
         $donorAgeSexDisplay = ($dAge !== null ? $dAge . ' Y' : '') . ($dSex !== '' ? '/' . $dSex : '');
@@ -85,10 +106,28 @@ $visibleBags = array_values(array_filter(array_map('bbms_display_bag_no', array_
 $bagListDisplay = !empty($visibleBags) ? implode(', ', $visibleBags) : '—';
 
 $donorNames = array_values(array_unique(array_filter(array_map(function ($it) {
+    if (!empty($it['_ov_donor_name'])) {
+        return trim((string)$it['_ov_donor_name']);
+    }
     return (($it['donor_type'] ?? '') === 'External Purchase') ? 'Screened Stock' : trim((string)($it['donor_name'] ?? ''));
 }, $items))));
 if (!empty($donorNames)) {
     $donorNameDisplay = implode(', ', $donorNames);
+}
+
+$donorAgeSexes = array_values(array_unique(array_filter(array_map(function ($it) {
+    if (!empty($it['_ov_donor_age_sex'])) {
+        return trim((string)$it['_ov_donor_age_sex']);
+    }
+    if (($it['donor_type'] ?? '') === 'External Purchase') {
+        return '';
+    }
+    $dAge = calculate_age($it['donor_dob'] ?? null);
+    $dSex = !empty($it['donor_gender']) ? substr($it['donor_gender'], 0, 1) : '';
+    return ($dAge !== null ? $dAge . ' Y' : '') . ($dSex !== '' ? '/' . $dSex : '');
+}, $items))));
+if (!empty($donorAgeSexes)) {
+    $donorAgeSexDisplay = implode(', ', $donorAgeSexes);
 }
 
 $unitCount = max(1, count($items));
@@ -333,16 +372,31 @@ include __DIR__ . '/../includes/layout_start.php';
     margin-top: 6px;
     border-radius: 2px;
 }
+.cm-instructions {
+    margin-top: 6px;
+    padding-top: 5px;
+    border-top: 1px dashed #999;
+    font-family: Arial, sans-serif;
+    font-size: 9.5px;
+    line-height: 1.32;
+    color: #222;
+}
+.cm-instructions-title {
+    font-weight: 700;
+    text-transform: uppercase;
+    font-size: 9.5px;
+    margin-bottom: 2px;
+}
 .cut-divider {
-    border-top: 1.5px dashed #666;
-    margin: 10px 0 8px;
+    border-top: 1.5px dashed #555;
+    margin: 9px 0 7px;
     position: relative;
     text-align: center;
 }
 .cut-divider span {
     background: #fff;
     padding: 0 8px;
-    font-size: 9.5px;
+    font-size: 9px;
     color: #555;
     position: relative;
     top: -8px;
@@ -350,35 +404,46 @@ include __DIR__ . '/../includes/layout_start.php';
 }
 .consent-card {
     border: 1.5px solid #222;
-    padding: 9px 14px 10px;
+    padding: 8px 13px 9px;
     background: #fcfcfd;
     font-family: Arial, sans-serif;
 }
 .consent-heading {
     text-align: center;
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 700;
     text-transform: uppercase;
     border-bottom: 1px solid #888;
     padding-bottom: 3px;
     margin-bottom: 6px;
 }
-.consent-lines {
-    font-size: 10.5px;
-    line-height: 1.42;
-    margin-bottom: 8px;
+.consent-patient-strip {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 4px 10px;
+    font-size: 10px;
+    background: #f3f5f8;
+    border: 1px solid #d5dbe3;
+    border-radius: 4px;
+    padding: 4px 8px;
+    margin-bottom: 6px;
+}
+.consent-ack {
+    font-size: 10px;
+    line-height: 1.35;
+    margin-bottom: 7px;
 }
 .consent-meta {
     display: grid;
-    grid-template-columns: 1.4fr 1fr 0.9fr;
+    grid-template-columns: 1.3fr 1fr 1fr;
     gap: 10px;
     font-size: 10.5px;
-    margin-bottom: 22px;
+    margin-bottom: 24px;
 }
 .consent-sigs {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 16px;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 28px;
     text-align: center;
     font-size: 10.5px;
     font-weight: 600;
@@ -514,31 +579,50 @@ include __DIR__ . '/../includes/layout_start.php';
         <?php if ($footerAddr !== ''): ?>
         <div class="cm-footer"><?= e($footerAddr) ?></div>
         <?php endif; ?>
-    </div>
 
-    <!-- SUBTLE DIVIDER -->
-    <div class="cut-divider"><span>PATIENT TRANSFUSION CONSENT FORM</span></div>
-
-    <!-- BOTTOM: 5-6 LINES OF CONSENT FORM + SIGNATURES ON THE SAME PAGE -->
-    <div class="consent-card">
-        <div class="consent-heading">
-            Transfusion Instructions &amp; Patient Consent Form (ہدایات و اجازت نامہ برائے انتقالِ خون)
-        </div>
-        <div class="consent-lines">
+        <?php if (!empty($instructionLines)): ?>
+        <div class="cm-instructions">
+            <div class="cm-instructions-title">Transfusion Instructions (ہدایات برائے انتقالِ خون):</div>
             <?php foreach ($instructionLines as $line): ?>
                 <div><?= e($line) ?></div>
             <?php endforeach; ?>
         </div>
+        <?php endif; ?>
+    </div>
+
+    <!-- TEAR-OFF DIVIDER -->
+    <div class="cut-divider"><span>&#9986; TEAR HERE &mdash; PATIENT TRANSFUSION CONSENT FORM &#9986;</span></div>
+
+    <!-- BOTTOM: TEAR-OFF CONSENT FORM (Auto-filled Patient Details + Receiver/Relation/Phone + Signatures) -->
+    <?php $consentPhone = trim((string)($issue['receiver_id_no'] ?: $issue['contact_phone'])); ?>
+    <div class="consent-card">
+        <div class="consent-heading">
+            Patient Transfusion Consent Form (اجازت نامہ برائے انتقالِ خون) &mdash; <?= e($issue['voucher_number']) ?>
+        </div>
+
+        <div class="consent-patient-strip">
+            <div><strong>Patient Name:</strong> <?= e($issue['patient_name']) ?></div>
+            <div><strong>Age / Sex:</strong> <?= (int)$issue['age_years'] ?> Y / <?= e($issue['gender']) ?></div>
+            <div><strong>Blood Group:</strong> <?= e($formatShortBg($issue['patient_bg'])) ?></div>
+            <div><strong>Blood Bag #:</strong> <?= e($bagListDisplay) ?></div>
+            <div><strong>Hospital:</strong> <?= e($issue['hospital_name']) ?></div>
+            <div><strong>Date:</strong> <?= e(date('d/m/Y', strtotime($issue['issue_datetime']))) ?></div>
+            <div><strong>Time Out:</strong> <?= e(date('h:i A', strtotime($issue['issue_datetime']))) ?></div>
+            <div><strong>Units:</strong> <?= count($items) ?></div>
+        </div>
+
+        <div class="consent-ack">
+            I confirm that the blood transfusion procedure, risks, and instructions above have been explained to me, and I give consent to transfuse the above blood unit(s) to patient <strong><?= e($issue['patient_name']) ?></strong>.
+        </div>
 
         <div class="consent-meta">
-            <div><strong>Patient / Attendant Name:</strong> _______________________</div>
-            <div><strong>Phone #:</strong> <?= e($issue['contact_phone'] ?: '_______________') ?></div>
-            <div><strong>Relation / CNIC:</strong> ______________</div>
+            <div><strong>Receiver's Name:</strong> <?= e($issue['received_by'] ?: '_______________________') ?></div>
+            <div><strong>Relation:</strong> ______________________</div>
+            <div><strong>Phone #:</strong> <?= e($consentPhone !== '' ? $consentPhone : '_________________') ?></div>
         </div>
 
         <div class="consent-sigs">
-            <div class="consent-sig-line">Patient / Guardian Signature (دستخط مریض / لواحقین)</div>
-            <div class="consent-sig-line">Receiver's Name &amp; Sign: <?= e($issue['received_by']) ?><?= !empty($issue['receiver_id_no']) ? ' (' . e($issue['receiver_id_no']) . ')' : '' ?></div>
+            <div class="consent-sig-line">Patient / Receiver Signature (دستخط مریض / وصول کنندہ)</div>
             <div class="consent-sig-line">Issued By: <?= e($issue['issued_by_name'] ?? 'Blood Bank Staff') ?></div>
         </div>
     </div>

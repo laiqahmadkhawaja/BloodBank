@@ -140,7 +140,7 @@ include __DIR__ . '/../includes/layout_start.php';
 <!-- SIMPLE, EASY STRAIGHTFORWARD HOME SCREEN -->
 <div class="row g-3 mb-3">
     <?php if (has_perm('inventory.create')): ?>
-    <div class="col-6 col-lg-3">
+    <div class="col-6 col-md-4 col-lg">
         <a href="<?= e(url('pages/stock_purchase.php')) ?>" class="text-decoration-none">
             <div class="bbms-stat-card border-primary-subtle text-center p-3 h-100">
                 <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-primary-subtle text-primary mb-2" style="width:52px;height:52px;"><i class="bi bi-bag-plus fs-4"></i></div>
@@ -151,28 +151,37 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
     <?php endif; ?>
     <?php if (has_perm('issues.view')): ?>
-    <div class="col-6 col-lg-3">
+    <div class="col-6 col-md-4 col-lg">
         <a href="<?= e(url('pages/quick_issue.php')) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card border-danger-subtle text-center p-3 h-100">
+                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-danger-subtle text-danger mb-2" style="width:52px;height:52px;"><i class="bi bi-file-earmark-medical fs-4"></i></div>
+                <div class="fw-bold text-dark fs-6">Patient Issue &amp; Report</div>
+                <div class="small text-muted">مریض + کراس میچ رپورٹ</div>
+            </div>
+        </a>
+    </div>
+    <div class="col-6 col-md-4 col-lg">
+        <a href="<?= e(url('pages/bulk_sale.php')) ?>" class="text-decoration-none">
             <div class="bbms-stat-card border-warning-subtle text-center p-3 h-100">
                 <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-warning-subtle text-warning mb-2" style="width:52px;height:52px;"><i class="bi bi-truck fs-4"></i></div>
-                <div class="fw-bold text-dark fs-6">Stock Out (Issue / Sell)</div>
-                <div class="small text-muted">مریض / سیل (- اسٹاک)</div>
+                <div class="fw-bold text-dark fs-6">Bulk Stock Out</div>
+                <div class="small text-muted">پارٹی / ہسپتال بل سیل</div>
             </div>
         </a>
     </div>
     <?php endif; ?>
     <?php if (has_perm('donations.create')): ?>
-    <div class="col-6 col-lg-3">
+    <div class="col-6 col-md-6 col-lg">
         <a href="<?= e(url('pages/quick_donate.php')) ?>" class="text-decoration-none">
             <div class="bbms-stat-card border-danger-subtle text-center p-3 h-100">
                 <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-danger-subtle text-danger mb-2" style="width:52px;height:52px;"><i class="bi bi-heart-pulse fs-4"></i></div>
-                <div class="fw-bold text-dark fs-6">Donor Entry (New Donor)</div>
+                <div class="fw-bold text-dark fs-6">Donor Entry</div>
                 <div class="small text-muted">ڈونر انٹری (+ اسٹاک)</div>
             </div>
         </a>
     </div>
     <?php endif; ?>
-    <div class="col-6 col-lg-3">
+    <div class="col-6 col-md-6 col-lg">
         <a href="<?= e(url('pages/simple_reports.php?tab=stock')) ?>" class="text-decoration-none">
             <div class="bbms-stat-card border-success-subtle text-center p-3 h-100">
                 <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-success-subtle text-success mb-2" style="width:52px;height:52px;"><i class="bi bi-bar-chart-line fs-4"></i></div>

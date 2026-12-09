@@ -4,6 +4,7 @@ require_once __DIR__ . '/../includes/simple_ops.php';
 require_perm('issues.view');
 
 bbms_simple_defaults_ensure();
+bbms_ensure_issue_donor_overrides_table();
 $bloodGroups = get_blood_groups();
 $paymentMethods = get_lookups('payment_method');
 
@@ -34,295 +35,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         redirect('pages/quick_issue.php');
     }
 
-    $patientMode = $_POST['patient_mode'] ?? 'new'; // new | existing | bulk_sale
-    $existingPartyRaw = trim((string)($_POST['existing_patient_id'] ?? ''));
-    $unitIds = array_unique(array_filter(array_map('intval', $_POST['unit_ids'] ?? [])));
-    $discount = max(0, (float)($_POST['discount_amount'] ?? 0));
-    $paidAmount = max(0, (float)($_POST['paid_amount'] ?? 0));
-    $paymentMethod = trim((string)($_POST['payment_method'] ?? 'Cash'));
-    $hospitalSel = trim((string)($_POST['hospital_id'] ?? '0'));
-    $customHospitalName = trim((string)($_POST['custom_hospital_name'] ?? ''));
-    $crossmatchMode = (($_POST['crossmatch_mode'] ?? 'compatible') === 'without') ? 'without' : 'compatible';
-    $doctorName = trim((string)($_POST['doctor_name'] ?? 'Attending Physician'));
-    $notes = trim((string)($_POST['notes'] ?? ''));
-
-    if (empty($unitIds)) {
-        set_flash('danger', 'Please select at least one available blood bag to issue/sell.');
-        redirect('pages/quick_issue.php');
-    }
-
-    db_begin();
     try {
-        $uid = (int)current_user()['id'];
-        if ($customHospitalName !== '') {
-            $hospitalId = bbms_get_or_create_custom_hospital($customHospitalName);
-        } elseif ((int)$hospitalSel > 0) {
-            $hospitalId = (int)$hospitalSel;
-        } else {
-            $hospitalId = bbms_get_or_create_walkin_hospital();
-        }
-
-        // Lock and validate all selected blood bags
-        $selectedUnits = [];
-        $subtotal = 0.0;
-        foreach ($unitIds as $unitId) {
-            $u = db_fetch_one(
-                "SELECT bu.*, bc.code AS comp_code, bc.name AS comp_name, bc.default_price
-                 FROM blood_units bu
-                 INNER JOIN blood_components bc ON bc.id = bu.component_id
-                 WHERE bu.id = ? AND bu.is_deleted = 0 FOR UPDATE",
-                [$unitId],
-                'i'
-            );
-            if (!$u) {
-                throw new RuntimeException("Blood bag #{$unitId} not found.");
-            }
-            if ($u['expiry_date'] < date('Y-m-d')) {
-                throw new RuntimeException("Bag #{$u['barcode']} is expired ({$u['expiry_date']}).");
-            }
-            if ($u['inventory_status'] !== 'Available' || $u['is_quarantined'] || $u['testing_status'] !== 'Approved') {
-                throw new RuntimeException("Bag #{$u['barcode']} is not Available for issue (Status: {$u['inventory_status']}).");
-            }
-            $price = bbms_calculate_unit_sale_price($u);
-            $u['_sale_price'] = $price;
-            $subtotal += $price;
-            $selectedUnits[] = $u;
-        }
-
-        $firstBg = $selectedUnits[0]['confirmed_blood_group'] ?: $selectedUnits[0]['initial_blood_group'];
-        $firstCompId = (int)$selectedUnits[0]['component_id'];
-
-        // Resolve or create Patient / Buyer
-        if ($patientMode === 'existing') {
-            if (str_starts_with($existingPartyRaw, 'H:')) {
-                $selHospId = (int)substr($existingPartyRaw, 2);
-                $selHosp = db_fetch_one("SELECT * FROM hospitals WHERE id = ? AND is_deleted = 0", [$selHospId], 'i');
-                if (!$selHosp) {
-                    throw new RuntimeException('Please select a valid Hospital / Regular Party.');
-                }
-                if ($customHospitalName === '') {
-                    $hospitalId = $selHospId;
-                }
-                $patientId = bbms_get_or_create_hospital_account_patient($selHospId, $firstBg, $uid);
-                $patientName = (string)$selHosp['hospital_name'];
-                $patientBg = $firstBg;
-                $doctorName = 'Hospital Order';
-                $receiverName = trim((string)($_POST['received_by'] ?? '')) ?: $patientName;
-            } else {
-                $existingPatientId = str_starts_with($existingPartyRaw, 'P:')
-                    ? (int)substr($existingPartyRaw, 2)
-                    : (int)$existingPartyRaw;
-                $pat = db_fetch_one("SELECT * FROM patients WHERE id = ? AND is_deleted = 0", [$existingPatientId], 'i');
-                if (!$pat) {
-                    throw new RuntimeException('Please select a valid Regular Party / Existing Patient.');
-                }
-                $patientId = (int)$pat['id'];
-                $patientName = $pat['full_name'];
-                $patientBg = $pat['blood_group'];
-                $receiverName = trim((string)($_POST['received_by'] ?? '')) ?: $patientName;
-            }
-        } else {
-            $patientName = trim((string)($_POST['new_patient_name'] ?? ''));
-            $patientPhone = trim((string)($_POST['new_patient_phone'] ?? $_POST['receiver_phone'] ?? ''));
-            $isBulkSale = ($patientMode === 'bulk_sale');
-            $patientGender = $isBulkSale ? 'Other' : trim((string)($_POST['new_patient_gender'] ?? 'Male'));
-            $patientAge = $isBulkSale ? 0 : max(0, min(120, (int)($_POST['new_patient_age'] ?? 30)));
-            $patientBg = $isBulkSale ? $firstBg : (trim((string)($_POST['new_patient_blood_group'] ?? '')) ?: $firstBg);
-            $diagnosis = $isBulkSale ? 'Direct / Bulk Blood Sale' : trim((string)($_POST['new_diagnosis'] ?? 'Blood Transfusion'));
-            if ($isBulkSale) {
-                $doctorName = 'Direct / Bulk Sale';
-            }
-            $receiverName = trim((string)($_POST['received_by'] ?? '')) ?: $patientName;
-
-            if ($patientName === '') {
-                throw new RuntimeException('Please enter Patient / Buyer Name.');
-            }
-            if (!in_array($patientBg, $bloodGroups, true) && $patientBg !== 'FFP') {
-                $patientBg = $firstBg;
-            }
-            $linkKhata = !empty($_POST['link_existing_khata']);
-            $matchedPat = $linkKhata
-                ? bbms_find_matching_party_patient($patientName, $patientPhone, $hospitalId, $isBulkSale || $linkKhata)
-                : null;
-            if ($matchedPat) {
-                $patientId = (int)$matchedPat['id'];
-                if ($patientPhone !== '' && empty($matchedPat['contact_phone'])) {
-                    db_exec("UPDATE patients SET contact_phone = ? WHERE id = ?", [$patientPhone, $patientId], 'si');
-                }
-            } else {
-                $patCode = next_document_number('patient');
-                $patientId = db_insert(
-                    "INSERT INTO patients (patient_code, full_name, gender, age_years, hospital_id, consultant_name, blood_group, diagnosis, contact_phone, status, created_by)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?)",
-                    [$patCode, $patientName, $patientGender, $patientAge, $hospitalId, $doctorName, $patientBg, $diagnosis, $patientPhone, $uid]
-                );
-                audit_log('PATIENT_CREATED', 'patients', $patientId, $patCode);
-            }
-        }
-
-        // Auto-create & fulfill request for clean traceability (records Cross Match option)
-        $reqCode = next_document_number('request');
-        $qty = count($selectedUnits);
-        $xmLabel = $crossmatchMode === 'without' ? 'Without Cross Match' : 'Cross Match Compatible';
-        $reqId = db_insert(
-            "INSERT INTO blood_requests (request_code, request_datetime, hospital_id, patient_id, blood_group, component_id, units_requested, units_fulfilled, required_datetime, priority, doctor_name, clinical_indication, special_requirements, requested_by_name, approval_status, status, approved_by, approved_at, remarks, created_by)
-             VALUES (?, NOW(), ?, ?, ?, ?, ?, ?, NOW(), 'Routine', ?, ?, ?, ?, 'Approved', 'Fulfilled', ?, NOW(), ?, ?)",
-            [$reqCode, $hospitalId, $patientId, $patientBg, $firstCompId, $qty, $qty, $doctorName, ($patientMode === 'bulk_sale' ? 'Direct Bulk Sale' : 'Direct Patient Issue'), $xmLabel, $receiverName, $uid, $notes, $uid]
-        );
-
-        // Issue & subtract from Available Stock
-        $issueCode = next_document_number('issue');
-        $voucherNo = next_document_number('voucher');
-        $receiverPhone = trim((string)($_POST['receiver_phone'] ?? ''));
-        $issueId = db_insert(
-            "INSERT INTO blood_issues (issue_code, voucher_number, request_id, patient_id, hospital_id, issue_datetime, issued_by, received_by, receiver_id_no, transport_details, status, notes)
-             VALUES (?, ?, ?, ?, ?, NOW(), ?, ?, ?, 'Insulated Cold Box (2-6C)', 'Issued', ?)",
-            [$issueCode, $voucherNo, $reqId, $patientId, $hospitalId, $uid, $receiverName, ($receiverPhone !== '' ? $receiverPhone : null), $notes]
-        );
-
-        $xmHours = max(1, (int)setting('crossmatch_validity_hours', 72));
-        foreach ($selectedUnits as $u) {
-            $uBg = $u['confirmed_blood_group'] ?: $u['initial_blood_group'];
-            $xmId = null;
-            if ($crossmatchMode === 'compatible') {
-                $xmCode = next_document_number('crossmatch');
-                $validUntil = date('Y-m-d H:i:s', time() + ($xmHours * 3600));
-                $xmId = db_insert(
-                    "INSERT INTO crossmatch_records (crossmatch_code, request_id, patient_id, blood_unit_id, donor_blood_group, patient_blood_group, test_method, test_datetime, valid_until, technician_id, result, reviewer_id, approved_by, approved_at, is_valid, remarks)
-                     VALUES (?, ?, ?, ?, ?, ?, 'Cross Match Compatible', NOW(), ?, ?, 'Compatible', ?, ?, NOW(), 1, 'Recorded during Quick Issue')",
-                    [$xmCode, $reqId, $patientId, (int)$u['id'], $uBg, $patientBg, $validUntil, $uid, $uid, $uid]
-                );
-            }
-
-            db_insert(
-                "INSERT INTO blood_issue_items (issue_id, blood_unit_id, crossmatch_id, component_id, blood_group, unit_barcode, quantity, expiry_date)
-                 VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
-                [$issueId, (int)$u['id'], $xmId, (int)$u['component_id'], $uBg, $u['barcode'], $u['expiry_date']]
-            );
-            db_exec(
-                "UPDATE blood_units SET inventory_status = 'Issued', is_reserved = 0, reserved_for_request_id = NULL WHERE id = ?",
-                [(int)$u['id']],
-                'i'
-            );
-            record_inventory_movement([
-                'blood_unit_id' => (int)$u['id'],
-                'from_status' => 'Available',
-                'to_status' => 'Issued',
-                'from_location_id' => $u['storage_location_id'],
-                'to_location_id' => null,
-                'transaction_type' => 'Issue',
-                'reference_type' => 'blood_issue',
-                'reference_id' => $issueId,
-                'reference_code' => $issueCode,
-                'reason' => ($patientMode === 'bulk_sale' ? 'Direct sale' : 'Issued') . " to {$patientName} ({$xmLabel})",
-            ]);
-        }
-
-        // Create Invoice & Payment Receipt (handle Due & custom total cleanly)
-        $calcNet = max(0, $subtotal - $discount);
-        $customTotalRaw = trim((string)($_POST['custom_total_amount'] ?? ''));
-        $netTotal = ($customTotalRaw !== '' && is_numeric($customTotalRaw)) ? max(0, (float)$customTotalRaw) : $calcNet;
-        $invSubtotal = ($netTotal > $subtotal) ? $netTotal : $subtotal;
-        $invDiscount = ($netTotal < $invSubtotal) ? round($invSubtotal - $netTotal, 2) : 0.0;
-        $isDueMode = (stripos($paymentMethod, 'Due') !== false);
-        $actualPaid = $isDueMode ? 0.0 : min($netTotal, $paidAmount);
-        $balance = max(0, $netTotal - $actualPaid);
-        $invStatus = $balance <= 0.009 ? 'Paid' : ($actualPaid > 0 ? 'Partially Paid' : 'Unpaid');
-        $invNotes = trim(($isDueMode ? '[Payment: Due] ' : "[Payment: {$paymentMethod}] ") . $notes);
-
-        $invNo = next_document_number('invoice');
-        $invId = db_insert(
-            "INSERT INTO invoices (invoice_number, invoice_date, hospital_id, patient_id, request_id, issue_id, subtotal, discount_amount, tax_amount, total_amount, paid_amount, balance_amount, status, notes, created_by)
-             VALUES (?, CURDATE(), ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)",
-            [$invNo, $hospitalId, $patientId, $reqId, $issueId, $invSubtotal, $invDiscount, $netTotal, $actualPaid, $balance, $invStatus, $invNotes, $uid]
-        );
-        foreach ($selectedUnits as $u) {
-            $method = bbms_unit_screening_method((int)$u['id']);
-            $uBg = $u['confirmed_blood_group'] ?: $u['initial_blood_group'];
-            $dispBag = bbms_display_bag_no($u['barcode']);
-            $bagDescPart = $dispBag !== '' ? " - Bag {$dispBag}" : " - No Bag #";
-            db_insert(
-                "INSERT INTO invoice_items (invoice_id, item_type, description, blood_unit_id, quantity, unit_price, line_total)
-                 VALUES (?, 'Blood Unit', ?, ?, 1, ?, ?)",
-                [$invId, "{$u['comp_name']} ({$uBg}){$bagDescPart} [{$method}]", (int)$u['id'], $u['_sale_price'], $u['_sale_price']]
-            );
-        }
-        if ($actualPaid > 0) {
-            $rcptNo = next_document_number('receipt');
-            db_insert(
-                "INSERT INTO payments (receipt_number, invoice_id, hospital_id, payment_date, payment_method, amount, payment_type, notes, received_by, status)
-                 VALUES (?, ?, ?, CURDATE(), ?, ?, 'Invoice Payment', ?, ?, 'Completed')",
-                [$rcptNo, $invId, $hospitalId, $paymentMethod, $actualPaid, "Payment for {$issueCode}", $uid]
-            );
-        }
-
-        audit_log('QUICK_ISSUE_COMPLETED', 'blood_issues', $issueId, $issueCode, null, ['units' => $qty, 'total' => $netTotal, 'paid' => $actualPaid, 'due' => $balance, 'crossmatch' => $xmLabel]);
-        db_commit();
-        $dueText = $balance > 0 ? ' | Due Balance: ' . format_money($balance) : '';
-        set_flash('success', "Issued {$qty} blood bag(s) ({$issueCode}, {$xmLabel})! Stock updated (-{$qty}){$dueText}.");
-        $submitAction = $_POST['submit_action'] ?? 'issue_only';
+        $res = bbms_execute_quick_issue($_POST, $uid, $bloodGroups);
+        $dueText = $res['balance'] > 0 ? ' | Due Balance: ' . format_money($res['balance']) : '';
+        set_flash('success', "Issued {$res['qty']} blood bag(s) ({$res['issue_code']}, {$res['xm_label']})! Stock updated (-{$res['qty']}){$dueText}.");
+        $submitAction = $_POST['submit_action'] ?? 'issue_report';
         if ($submitAction === 'issue_bill') {
-            redirect('pages/issue_bill.php?id=' . $issueId);
+            redirect('pages/issue_bill.php?id=' . $res['issue_id']);
         } elseif ($submitAction === 'issue_report') {
-            redirect('pages/issue_report.php?id=' . $issueId);
+            redirect('pages/issue_report.php?id=' . $res['issue_id']);
         }
-        redirect('pages/quick_issue.php?issued_id=' . $issueId);
+        redirect('pages/quick_issue.php?issued_id=' . $res['issue_id']);
     } catch (Throwable $e) {
-        db_rollback();
         set_flash('danger', $e->getMessage());
         redirect('pages/quick_issue.php');
     }
 }
 
-$availableUnits = db_fetch_all(
-    "SELECT bu.id, bu.barcode, bu.confirmed_blood_group, bu.initial_blood_group, bu.expiry_date, bu.volume_ml,
-            bc.short_code AS comp_code, bc.name AS comp_name, bc.default_price
-     FROM blood_units bu
-     INNER JOIN blood_components bc ON bc.id = bu.component_id
-     WHERE bu.is_deleted = 0 AND bu.inventory_status = 'Available' AND bu.testing_status = 'Approved'
-       AND bu.is_quarantined = 0 AND bu.expiry_date >= CURDATE()
-     ORDER BY bu.expiry_date ASC, bu.id ASC"
-);
-foreach ($availableUnits as &$au) {
-    $au['_method'] = bbms_unit_screening_method((int)$au['id']);
-    $au['_price'] = bbms_calculate_unit_sale_price($au);
-    $au['_bg'] = $au['confirmed_blood_group'] ?: $au['initial_blood_group'];
-}
-unset($au);
-
-$patients = db_fetch_all(
-    "SELECT p.id, p.patient_code, p.full_name, p.blood_group, p.contact_phone, p.age_years, p.gender,
-            p.hospital_id, COALESCE(h.hospital_name, '') AS hospital_name,
-            COALESCE((SELECT SUM(inv.balance_amount) FROM invoices inv WHERE inv.patient_id = p.id AND inv.is_deleted = 0 AND inv.status IN ('Unpaid','Partially Paid')), 0) AS due_balance
-     FROM patients p
-     LEFT JOIN hospitals h ON h.id = p.hospital_id
-     WHERE p.is_deleted = 0 AND COALESCE(p.diagnosis, '') != 'Hospital Account'
-     ORDER BY p.id DESC LIMIT 200"
-);
-$hospitals = db_fetch_all(
-    "SELECT h.id, h.hospital_code, h.hospital_name, h.contact_phone,
-            COALESCE((SELECT SUM(inv.balance_amount) FROM invoices inv WHERE inv.hospital_id = h.id AND inv.is_deleted = 0 AND inv.status IN ('Unpaid','Partially Paid')), 0) AS due_balance
-     FROM hospitals h
-     WHERE h.is_deleted = 0 AND h.status = 'Active'
-     ORDER BY h.hospital_name ASC"
-);
-$initMode = in_array($_GET['mode'] ?? '', ['new', 'existing', 'bulk_sale'], true) ? $_GET['mode'] : 'new';
+$formData = bbms_load_issue_form_data();
+$availableUnits = $formData['availableUnits'];
+$patients = $formData['patients'];
+$hospitals = $formData['hospitals'];
+$recentIssues = $formData['recentIssues'];
+$initMode = in_array($_GET['mode'] ?? '', ['new', 'existing'], true) ? $_GET['mode'] : 'new';
 $preselectParty = trim((string)($_GET['party'] ?? ''));
 $openAddParty = !empty($_GET['add_party']);
-$recentIssues = db_fetch_all(
-    "SELECT bi.id, bi.issue_code, bi.voucher_number, bi.issue_datetime, bi.received_by, p.full_name AS patient_name,
-            (SELECT COUNT(*) FROM blood_issue_items bii WHERE bii.issue_id = bi.id) AS qty,
-            (SELECT total_amount FROM invoices inv WHERE inv.issue_id = bi.id AND inv.is_deleted = 0 LIMIT 1) AS total_amount,
-            (SELECT balance_amount FROM invoices inv WHERE inv.issue_id = bi.id AND inv.is_deleted = 0 LIMIT 1) AS balance_amount
-     FROM blood_issues bi
-     INNER JOIN patients p ON p.id = bi.patient_id
-     WHERE bi.status != 'Voided'
-     ORDER BY bi.id DESC LIMIT 10"
-);
 
-$page_title = 'Issue / Sell Blood (Patient Entry & Stock Out)';
-$page_subtitle = 'پیشنٹ انٹری اور بلڈ سیل — Enter patient or buyer, pick 1 or multiple bags, deduct stock, and print Report + Consent Form';
-$breadcrumbs = [['label' => 'Issue / Sell Blood']];
+$page_title = 'Patient Issue & Cross Match Report';
+$page_subtitle = 'مریض انٹری اور کراس میچ رپورٹ — Issue blood for a patient, enter/edit donor & bag details, and print Report + Consent';
+$page_actions = '<a href="' . e(url('pages/bulk_sale.php')) . '" class="btn btn-sm btn-outline-dark"><i class="bi bi-truck me-1"></i>Bulk Stock Out / Party Sale &rarr;</a>';
+$breadcrumbs = [['label' => 'Patient Issue & Report']];
 include __DIR__ . '/../includes/layout_start.php';
 ?>
 
@@ -351,14 +93,12 @@ include __DIR__ . '/../includes/layout_start.php';
         <div class="col-lg-7">
             <!-- OPTION 1 -->
             <div class="bbms-card p-3 mb-3">
-                <label class="form-label fw-bold small">1. Patient / Buyer Details (مریض یا خریدار)</label>
+                <label class="form-label fw-bold small">1. Patient Details (مریض کی تفصیل)</label>
                 <div class="btn-group w-100 mb-3" role="group">
                     <input type="radio" class="btn-check" name="patient_mode" id="pmNew" value="new" <?= $initMode === 'new' ? 'checked' : '' ?>>
                     <label class="btn btn-sm btn-outline-danger" for="pmNew">New Patient</label>
                     <input type="radio" class="btn-check" name="patient_mode" id="pmExisting" value="existing" <?= $initMode === 'existing' ? 'checked' : '' ?>>
-                    <label class="btn btn-sm btn-outline-primary" for="pmExisting">Regular Party / Existing (کھاتہ)</label>
-                    <input type="radio" class="btn-check" name="patient_mode" id="pmBulk" value="bulk_sale" <?= $initMode === 'bulk_sale' ? 'checked' : '' ?>>
-                    <label class="btn btn-sm btn-outline-dark" for="pmBulk">Direct / Bulk Sale</label>
+                    <label class="btn btn-sm btn-outline-primary" for="pmExisting">Existing Patient / Party (کھاتہ)</label>
                 </div>
 
                 <div id="newPatFields" class="row g-2">
@@ -383,13 +123,27 @@ include __DIR__ . '/../includes/layout_start.php';
                             <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>"><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
                         </select>
                     </div>
-                    <div class="col-12">
-                        <div class="form-check">
-                            <input class="form-check-input" type="checkbox" name="link_existing_khata" id="chkLinkKhata" value="1" checked>
-                            <label class="form-check-label small text-primary fw-semibold" for="chkLinkKhata">
-                                Link to existing Khata if same Party/Phone already exists (پرانے کھاتے میں جوڑیں)
-                            </label>
-                        </div>
+                </div>
+
+                <!-- Hospital Name right below Blood Group & above Link Khata -->
+                <div class="mt-2" id="qiHospitalWrap">
+                    <label class="form-label small fw-semibold mb-1">Hospital Name (ہسپتال کا نام)</label>
+                    <select name="hospital_id" id="qiHospitalSelect" class="form-select form-select-sm mb-1">
+                        <option value="0">Walk-In / Direct Counter</option>
+                        <option value="__custom__">+ Type Custom Hospital Name (خود نام لکھیں)</option>
+                        <?php foreach ($hospitals as $hp):
+                            $hpDue = (float)($hp['due_balance'] ?? 0);
+                        ?><option value="<?= (int)$hp['id'] ?>"><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= $hpDue > 0 ? ' (Due: PKR ' . number_format($hpDue, 0) . ')' : '' ?></option><?php endforeach; ?>
+                    </select>
+                    <input type="text" name="custom_hospital_name" id="qiCustomHospital" class="form-control form-control-sm" placeholder="Or type hospital name directly (ہسپتال کا نام)">
+                </div>
+
+                <div id="newPatKhataWrap" class="mt-2">
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" name="link_existing_khata" id="chkLinkKhata" value="1" checked>
+                        <label class="form-check-label small text-primary fw-semibold" for="chkLinkKhata">
+                            Link to existing Khata if same Party/Phone already exists (پرانے کھاتے میں جوڑیں)
+                        </label>
                     </div>
                 </div>
 
@@ -471,26 +225,15 @@ include __DIR__ . '/../includes/layout_start.php';
 
                 <hr class="my-3">
                 <div class="row g-2">
-                    <div class="col-md-6">
-                        <label class="form-label small fw-semibold">Hospital / Party Account (ہسپتال / پارٹی)</label>
-                        <select name="hospital_id" id="qiHospitalSelect" class="form-select form-select-sm mb-1">
-                            <option value="0">Walk-In / Direct Counter</option>
-                            <option value="__custom__">+ Type Custom Hospital / Party Name (خود نام لکھیں)</option>
-                            <?php foreach ($hospitals as $hp):
-                                $hpDue = (float)($hp['due_balance'] ?? 0);
-                            ?><option value="<?= (int)$hp['id'] ?>"><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= $hpDue > 0 ? ' (Due: PKR ' . number_format($hpDue, 0) . ')' : '' ?></option><?php endforeach; ?>
-                        </select>
-                        <input type="text" name="custom_hospital_name" id="qiCustomHospital" class="form-control form-control-sm" placeholder="Or type hospital name directly (ہسپتال کا نام)">
-                    </div>
-                    <div class="col-md-6" id="qiDoctorWrap">
+                    <div class="col-md-4" id="qiDoctorWrap">
                         <label class="form-label small fw-semibold">Doctor / Attendant</label>
                         <input type="text" name="doctor_name" class="form-control form-control-sm" value="Attending Physician">
                     </div>
-                    <div class="col-md-6" id="newPatDiagWrap">
+                    <div class="col-md-4" id="newPatDiagWrap">
                         <label class="form-label small fw-semibold">Diagnosis / Sale Note</label>
                         <input type="text" name="new_diagnosis" class="form-control form-control-sm" placeholder="e.g. Surgery / Anemia / Direct Sale">
                     </div>
-                    <div class="col-md-6" id="qiRemarksWrap">
+                    <div class="col-md-4" id="qiRemarksWrap">
                         <label class="form-label small fw-semibold">Remarks</label>
                         <input type="text" name="notes" class="form-control form-control-sm" placeholder="Optional note">
                     </div>
@@ -527,7 +270,13 @@ include __DIR__ . '/../includes/layout_start.php';
                             <?php foreach ($availableUnits as $au): $dispBag = bbms_display_bag_no($au['barcode']); ?>
                             <tr class="bag-row" data-bg="<?= e($au['_bg']) ?>" data-search="<?= e(strtolower(($dispBag !== '' ? $dispBag : 'no bag') . ' ' . $au['_bg'] . ' ' . format_blood_group($au['_bg']) . ' ' . $au['comp_code'] . ' ' . $au['_method'])) ?>">
                                 <td>
-                                    <input type="checkbox" class="form-check-input bag-chk" name="unit_ids[]" value="<?= (int)$au['id'] ?>" data-price="<?= e($au['_price']) ?>">
+                                    <input type="checkbox" class="form-check-input bag-chk" name="unit_ids[]" value="<?= (int)$au['id'] ?>"
+                                           data-price="<?= e($au['_price']) ?>"
+                                           data-bg="<?= e($au['_bg']) ?>"
+                                           data-comp="<?= e($au['comp_code']) ?>"
+                                           data-bagno="<?= e($au['_bag_no']) ?>"
+                                           data-donor-name="<?= e($au['_donor_name']) ?>"
+                                           data-donor-agesex="<?= e($au['_donor_age_sex']) ?>">
                                 </td>
                                 <td><?= $dispBag !== '' ? '<code>' . e($dispBag) . '</code>' : '<span class="text-muted">—</span>' ?></td>
                                 <td><?= blood_group_badge($au['_bg']) ?></td>
@@ -542,6 +291,14 @@ include __DIR__ . '/../includes/layout_start.php';
                             <?php endif; ?>
                         </tbody>
                     </table>
+                </div>
+
+                <!-- Selected Bag / Donor Details (Editable per checked bag for Cross Match Report) -->
+                <div id="selectedBagsDetailWrap" class="border border-primary-subtle rounded p-2 mt-3 bg-light d-none">
+                    <div class="small fw-bold text-primary mb-2">
+                        <i class="bi bi-pencil-square me-1"></i>Donor &amp; Bag Details for Report (ڈونر اور بیگ کی تفصیل — ایڈٹ کریں)
+                    </div>
+                    <div id="selectedBagsDetailList" class="d-flex flex-column gap-2"></div>
                 </div>
 
                 <!-- Cross Match Option & Receiver Details inside/below Option 2 -->
@@ -608,21 +365,21 @@ include __DIR__ . '/../includes/layout_start.php';
                     </div>
                 </div>
                 <div class="d-grid gap-2">
+                    <button type="submit" name="submit_action" value="issue_report" class="btn btn-blood btn-lg w-100 fw-semibold">
+                        <i class="bi bi-file-earmark-medical me-1"></i>Issue &amp; Print Cross Match Report + Consent
+                    </button>
                     <div class="row g-2">
                         <div class="col-6">
-                            <button type="submit" name="submit_action" value="issue_only" class="btn btn-blood w-100 fw-semibold py-2">
-                                <i class="bi bi-check2-circle me-1"></i>Issue Blood Bag
-                            </button>
-                        </div>
-                        <div class="col-6">
-                            <button type="submit" name="submit_action" value="issue_bill" class="btn btn-dark w-100 fw-semibold py-2">
+                            <button type="submit" name="submit_action" value="issue_bill" class="btn btn-dark btn-sm w-100 fw-semibold py-2">
                                 <i class="bi bi-receipt me-1"></i>Issue &amp; Print Bill
                             </button>
                         </div>
+                        <div class="col-6">
+                            <button type="submit" name="submit_action" value="issue_only" class="btn btn-outline-secondary btn-sm w-100 fw-semibold py-2">
+                                <i class="bi bi-check2-circle me-1"></i>Save / Issue Only
+                            </button>
+                        </div>
                     </div>
-                    <button type="submit" name="submit_action" value="issue_report" class="btn btn-outline-secondary btn-sm w-100">
-                        <i class="bi bi-file-earmark-medical me-1"></i>Issue &amp; Print Cross Match Report + Consent
-                    </button>
                 </div>
             </div>
 
@@ -668,29 +425,18 @@ $extra_scripts = '<script>
 document.addEventListener("DOMContentLoaded", function(){
     const pmNew = document.getElementById("pmNew");
     const pmEx = document.getElementById("pmExisting");
-    const pmBulk = document.getElementById("pmBulk");
     const newBox = document.getElementById("newPatFields");
     const exBox = document.getElementById("existingPatFields");
-    const lblName = document.getElementById("lblPatName");
-    const newBgWrap = document.getElementById("newPatBgWrap");
-    const newGenderWrap = document.getElementById("newPatGenderWrap");
-    const newAgeWrap = document.getElementById("newPatAgeWrap");
     const newDiagWrap = document.getElementById("newPatDiagWrap");
-    const doctorWrap = document.getElementById("qiDoctorWrap");
+    const newKhataWrap = document.getElementById("newPatKhataWrap");
     function syncPatMode() {
-        const isBulk = pmBulk.checked;
         const isEx = pmEx.checked;
         exBox.classList.toggle("d-none", !isEx);
         newBox.classList.toggle("d-none", isEx);
-        lblName.textContent = isBulk ? "Buyer / Hospital / Person Name *" : "Patient Full Name *";
-        [newBgWrap, newGenderWrap, newAgeWrap, doctorWrap].forEach(function(el){
-            if (el) el.classList.toggle("d-none", isBulk);
-        });
-        if (newDiagWrap) {
-            newDiagWrap.classList.toggle("d-none", isBulk || isEx);
-        }
+        if (newKhataWrap) newKhataWrap.classList.toggle("d-none", isEx);
+        if (newDiagWrap) newDiagWrap.classList.toggle("d-none", isEx);
     }
-    [pmNew, pmEx, pmBulk].forEach(el => el.addEventListener("change", syncPatMode));
+    [pmNew, pmEx].forEach(el => { if (el) el.addEventListener("change", syncPatMode); });
     syncPatMode();
 
     const btnToggleQuickParty = document.getElementById("btnToggleQuickParty");
@@ -719,6 +465,7 @@ document.addEventListener("DOMContentLoaded", function(){
     hospCustom.addEventListener("input", function(){
         if (this.value.trim() !== "") {
             hospSel.value = "__custom__";
+            hospSel.dispatchEvent(new Event("bbms:sync"));
         }
     });
 
@@ -825,12 +572,103 @@ document.addEventListener("DOMContentLoaded", function(){
         updateDue();
     }
 
+    const bgChoices = ' . json_encode(array_map(fn($bg) => ['val' => $bg, 'label' => format_blood_group($bg)], array_merge($bloodGroups, ['FFP']))) . ';
+    const detailWrap = document.getElementById("selectedBagsDetailWrap");
+    const detailList = document.getElementById("selectedBagsDetailList");
+    const bagDrafts = {};
+    function saveCurrentDrafts() {
+        if (!detailList) return;
+        detailList.querySelectorAll("[data-unit-card]").forEach(function(card){
+            const uid = card.getAttribute("data-unit-card");
+            bagDrafts[uid] = {
+                donor_name: (card.querySelector(".ov-donor-name") || {}).value || "",
+                donor_age_sex: (card.querySelector(".ov-donor-agesex") || {}).value || "",
+                donor_bg: (card.querySelector(".ov-donor-bg") || {}).value || "",
+                bag_no: (card.querySelector(".ov-bag-no") || {}).value || ""
+            };
+        });
+    }
+    function syncSelectedBagsDetails() {
+        if (!detailWrap || !detailList) return;
+        saveCurrentDrafts();
+        const checked = Array.from(document.querySelectorAll(".bag-chk:checked"));
+        detailWrap.classList.toggle("d-none", checked.length === 0);
+        detailList.innerHTML = "";
+        checked.forEach(function(cb, idx){
+            const uid = cb.value;
+            const draft = bagDrafts[uid] || {};
+            const dName = (draft.donor_name !== undefined) ? draft.donor_name : (cb.getAttribute("data-donor-name") || "");
+            const dAgeSex = (draft.donor_age_sex !== undefined) ? draft.donor_age_sex : (cb.getAttribute("data-donor-agesex") || "");
+            const dBg = (draft.donor_bg !== undefined && draft.donor_bg !== "") ? draft.donor_bg : (cb.getAttribute("data-bg") || "");
+            const dBag = (draft.bag_no !== undefined) ? draft.bag_no : (cb.getAttribute("data-bagno") || "");
+            const comp = cb.getAttribute("data-comp") || "WB";
+
+            const card = document.createElement("div");
+            card.className = "border rounded bg-white p-2";
+            card.setAttribute("data-unit-card", uid);
+
+            const hdr = document.createElement("div");
+            hdr.className = "small fw-semibold text-dark mb-1";
+            hdr.textContent = "Bag #" + (idx + 1) + " (" + comp + ")";
+            card.appendChild(hdr);
+
+            const row = document.createElement("div");
+            row.className = "row g-2";
+
+            function mkInput(colCls, lbl, name, cls, val, ph) {
+                const col = document.createElement("div");
+                col.className = colCls;
+                const l = document.createElement("label");
+                l.className = "form-label small mb-0 text-muted";
+                l.style.fontSize = "0.72rem";
+                l.textContent = lbl;
+                const inp = document.createElement("input");
+                inp.type = "text";
+                inp.name = name;
+                inp.className = "form-control form-control-sm " + cls;
+                inp.value = val;
+                inp.placeholder = ph;
+                col.appendChild(l);
+                col.appendChild(inp);
+                return col;
+            }
+
+            row.appendChild(mkInput("col-6 col-md-4", "Donor Name", "donor_name_override[" + uid + "]", "ov-donor-name", dName, "Enter donor name"));
+            row.appendChild(mkInput("col-6 col-md-2", "Age / Sex", "donor_age_sex_override[" + uid + "]", "ov-donor-agesex", dAgeSex, "e.g. 28 Y/M"));
+
+            const bgCol = document.createElement("div");
+            bgCol.className = "col-6 col-md-3";
+            const bgLbl = document.createElement("label");
+            bgLbl.className = "form-label small mb-0 text-muted";
+            bgLbl.style.fontSize = "0.72rem";
+            bgLbl.textContent = "Blood Group";
+            const bgSel = document.createElement("select");
+            bgSel.name = "donor_bg_override[" + uid + "]";
+            bgSel.className = "form-select form-select-sm ov-donor-bg";
+            bgChoices.forEach(function(optData){
+                const opt = document.createElement("option");
+                opt.value = optData.val;
+                opt.textContent = optData.label;
+                if (optData.val === dBg) opt.selected = true;
+                bgSel.appendChild(opt);
+            });
+            bgCol.appendChild(bgLbl);
+            bgCol.appendChild(bgSel);
+            row.appendChild(bgCol);
+
+            row.appendChild(mkInput("col-6 col-md-3", "Blood Bag #", "bag_no_override[" + uid + "]", "ov-bag-no", dBag, "Enter bag #"));
+
+            card.appendChild(row);
+            detailList.appendChild(card);
+        });
+    }
+
     payMethodEl.addEventListener("change", function(){
         paidEdited = false;
         recalcTotals();
     });
     document.getElementById("availBagsTable").addEventListener("change", function(e){
-        if (e.target.classList.contains("bag-chk")) { netEdited = false; recalcTotals(); }
+        if (e.target.classList.contains("bag-chk")) { netEdited = false; recalcTotals(); syncSelectedBagsDetails(); }
     });
     discEl.addEventListener("input", function(){ netEdited = false; recalcTotals(); });
 
@@ -839,8 +677,9 @@ document.addEventListener("DOMContentLoaded", function(){
         const tr = e.target.closest("tr.bag-row");
         if (!tr || e.target.tagName === "INPUT") return;
         const cb = tr.querySelector(".bag-chk");
-        if (cb) { cb.checked = !cb.checked; netEdited = false; recalcTotals(); }
+        if (cb) { cb.checked = !cb.checked; netEdited = false; recalcTotals(); syncSelectedBagsDetails(); }
     });
+    syncSelectedBagsDetails();
 });
 </script>';
 include __DIR__ . '/../includes/layout_end.php';

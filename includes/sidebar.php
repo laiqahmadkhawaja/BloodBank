@@ -37,7 +37,8 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?= $navItem('dashboard.php', 'bi-house-heart', 'Home', 'dashboard.view') ?>
             <?= $navItem('stock_purchase.php', 'bi-bag-plus', 'Stock In (Bulk Buy)', 'inventory.create') ?>
             <?= $navItem('pending_stock.php', 'bi-hourglass-split', 'Pending Stock', 'inventory.view', $sidebarPendingCount) ?>
-            <?= $navItem('quick_issue.php', 'bi-truck', 'Stock Out (Issue / Sell)', 'issues.view') ?>
+            <?= $navItem('quick_issue.php', 'bi-file-earmark-medical', 'Patient Issue & Report', 'issues.view') ?>
+            <?= $navItem('bulk_sale.php', 'bi-truck', 'Bulk Stock Out (Party Sale)', 'issues.view') ?>
             <?= $navItem('quick_donate.php', 'bi-heart-pulse', 'Donor Entry (New Donor)', 'donations.create') ?>
             <?= $navItem('separation_only.php', 'bi-layers-half', 'Separation Only', 'inventory.create') ?>
             <?= $navItem('consumables.php', 'bi-box2-heart', 'Consumable Items', 'inventory.view') ?>
@@ -103,6 +104,8 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?= $navItem('requests.php', 'bi-journal-medical', 'Blood Requests', 'requests.view') ?>
             <?= $navItem('crossmatch.php', 'bi-bezier2', 'Cross-Matching', 'crossmatch.view') ?>
             <?= $navItem('issues.php', 'bi-truck', 'Blood Issue / Dispatch', 'issues.view') ?>
+            <?= $navItem('quick_issue.php', 'bi-file-earmark-medical', 'Patient Issue & Report', 'issues.view') ?>
+            <?= $navItem('bulk_sale.php', 'bi-receipt', 'Bulk Stock Out (Party Sale)', 'issues.view') ?>
             <?php endif; ?>
 
             <?php if (has_any_perm(['returns.view', 'discards.view', 'quality.view', 'audit.view'])): ?>

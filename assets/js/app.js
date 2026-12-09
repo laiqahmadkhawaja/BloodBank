@@ -118,40 +118,256 @@
         }
     };
 
-    // Searchable dropdown filter helper (data-filter-select="targetSelectId")
+    // Global Search-Inside-Select Enhancer (replaces external [data-filter-select] & enhances searchable selects)
+    const externalFilterMap = {};
     document.querySelectorAll('[data-filter-select]').forEach(function (input) {
         const selectId = input.getAttribute('data-filter-select');
-        const selectEl = document.getElementById(selectId);
-        if (!selectEl) return;
-        const origOptions = Array.from(selectEl.options).map(function (o) {
-            const parentGroup = (o.parentElement && o.parentElement.tagName === 'OPTGROUP')
-                ? o.parentElement.getAttribute('label') : '';
-            return { node: o.cloneNode(true), value: o.value, text: o.text, group: parentGroup };
-        });
-        input.addEventListener('input', function () {
-            const q = input.value.trim().toLowerCase();
-            const currentVal = selectEl.value;
-            selectEl.innerHTML = '';
-            const groupMap = {};
-            origOptions.forEach(function (item) {
-                if (item.value === '' || item.text.toLowerCase().indexOf(q) !== -1) {
-                    const o = item.node.cloneNode(true);
-                    o.selected = (item.value === currentVal);
-                    if (item.group) {
-                        if (!groupMap[item.group]) {
-                            const og = document.createElement('optgroup');
-                            og.label = item.group;
-                            groupMap[item.group] = og;
-                            selectEl.appendChild(og);
-                        }
-                        groupMap[item.group].appendChild(o);
-                    } else {
-                        selectEl.appendChild(o);
-                    }
-                }
-            });
-        });
+        if (selectId) {
+            externalFilterMap[selectId] = input;
+        }
     });
+
+    function shouldEnhanceSelect(sel) {
+        if (!sel || sel.multiple || sel.dataset.noSearch === '1' || sel.dataset.sselectWired === '1') {
+            return false;
+        }
+        if (sel.closest('.bbms-sselect') || sel.closest('.bbms-toast-container')) {
+            return false;
+        }
+        if (sel.id && externalFilterMap[sel.id]) {
+            return true;
+        }
+        if (sel.dataset.searchable === '1') {
+            return true;
+        }
+        const name = (sel.getAttribute('name') || '').toLowerCase();
+        if (/(donor_id|patient_id|hospital_id|existing_patient_id|blood_unit_id|parent_unit_id|request_id|issue_item_id|equipment_id|user_id|party)/.test(name)) {
+            return true;
+        }
+        return sel.options.length > 8;
+    }
+
+    window.bbmsEnhanceSelect = function (sel, searchPlaceholder) {
+        if (!sel || sel.dataset.sselectWired === '1') return;
+        sel.dataset.sselectWired = '1';
+
+        const extInput = (sel.id && externalFilterMap[sel.id]) ? externalFilterMap[sel.id] : null;
+        let ph = searchPlaceholder || (extInput ? extInput.getAttribute('placeholder') : '') || 'Type to search...';
+        if (extInput) {
+            extInput.classList.add('d-none');
+        }
+
+        const wrap = document.createElement('div');
+        wrap.className = 'bbms-sselect';
+        if (sel.style.width) {
+            wrap.style.width = sel.style.width;
+        }
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        const isSm = sel.classList.contains('form-select-sm');
+        const isLg = sel.classList.contains('form-select-lg');
+        btn.className = 'form-select bbms-sselect-btn' + (isSm ? ' form-select-sm' : '') + (isLg ? ' form-select-lg' : '');
+        const btnText = document.createElement('span');
+        btnText.className = 'bbms-sselect-btn-text';
+        btn.appendChild(btnText);
+
+        const menu = document.createElement('div');
+        menu.className = 'bbms-sselect-menu';
+
+        const searchWrap = document.createElement('div');
+        searchWrap.className = 'bbms-sselect-search-wrap';
+        const searchInp = document.createElement('input');
+        searchInp.type = 'search';
+        searchInp.className = 'form-control form-control-sm';
+        searchInp.placeholder = ph;
+        searchInp.autocomplete = 'off';
+        const countBadge = document.createElement('span');
+        countBadge.className = 'bbms-sselect-count';
+        searchWrap.appendChild(searchInp);
+        searchWrap.appendChild(countBadge);
+
+        const listEl = document.createElement('div');
+        listEl.className = 'bbms-sselect-list';
+        menu.appendChild(searchWrap);
+        menu.appendChild(listEl);
+
+        sel.parentNode.insertBefore(wrap, sel);
+        wrap.appendChild(btn);
+        wrap.appendChild(menu);
+        wrap.appendChild(sel);
+        sel.classList.add('bbms-sselect-native');
+        sel.tabIndex = -1;
+
+        let hlIndex = -1;
+
+        function syncLabel() {
+            const opt = sel.options[sel.selectedIndex];
+            const txt = opt ? opt.text : '-- Select --';
+            btnText.textContent = txt;
+            btnText.classList.toggle('text-muted', !opt || opt.value === '');
+        }
+
+        function buildOptions(query) {
+            const q = (query || '').trim().toLowerCase();
+            listEl.innerHTML = '';
+            hlIndex = -1;
+            let currentGroup = null;
+            let matchedCount = 0;
+
+            Array.from(sel.options).forEach(function (opt) {
+                const optText = opt.text || '';
+                const isPlaceholder = (opt.value === '');
+                if (q !== '' && isPlaceholder) {
+                    return;
+                }
+                if (q !== '' && optText.toLowerCase().indexOf(q) === -1) {
+                    return;
+                }
+                const parentGroup = (opt.parentElement && opt.parentElement.tagName === 'OPTGROUP')
+                    ? (opt.parentElement.getAttribute('label') || '') : '';
+                if (parentGroup && parentGroup !== currentGroup) {
+                    currentGroup = parentGroup;
+                    const grpEl = document.createElement('div');
+                    grpEl.className = 'bbms-sselect-group';
+                    grpEl.textContent = parentGroup;
+                    listEl.appendChild(grpEl);
+                }
+
+                const item = document.createElement('button');
+                item.type = 'button';
+                item.className = 'bbms-sselect-item' + (opt.value === sel.value ? ' active' : '') + (isPlaceholder ? ' text-muted' : '');
+                item.textContent = optText;
+                item.dataset.value = opt.value;
+                if (opt.disabled) {
+                    item.disabled = true;
+                    item.classList.add('text-muted');
+                }
+                item.addEventListener('click', function () {
+                    if (opt.disabled) return;
+                    sel.value = opt.value;
+                    syncLabel();
+                    closeMenu();
+                    sel.dispatchEvent(new Event('change', { bubbles: true }));
+                    btn.focus();
+                });
+                listEl.appendChild(item);
+                if (!isPlaceholder) matchedCount++;
+            });
+
+            if (listEl.children.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'bbms-sselect-empty';
+                empty.textContent = 'No matching records found';
+                listEl.appendChild(empty);
+            }
+            countBadge.textContent = q ? (matchedCount + ' found') : (matchedCount + ' items');
+        }
+
+        function openMenu(initialChar) {
+            document.querySelectorAll('.bbms-sselect.open').forEach(function (other) {
+                if (other !== wrap) other.classList.remove('open', 'open-up');
+            });
+            const rect = btn.getBoundingClientRect();
+            const spaceBelow = window.innerHeight - rect.bottom;
+            wrap.classList.toggle('open-up', spaceBelow < 280 && rect.top > 280);
+            wrap.classList.add('open');
+            searchInp.value = initialChar || '';
+            buildOptions(searchInp.value);
+            setTimeout(function () {
+                searchInp.focus();
+                if (initialChar) {
+                    searchInp.setSelectionRange(searchInp.value.length, searchInp.value.length);
+                }
+            }, 0);
+        }
+
+        function closeMenu() {
+            wrap.classList.remove('open', 'open-up');
+            hlIndex = -1;
+        }
+
+        btn.addEventListener('click', function () {
+            if (wrap.classList.contains('open')) {
+                closeMenu();
+            } else {
+                openMenu('');
+            }
+        });
+
+        btn.addEventListener('keydown', function (e) {
+            if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                openMenu('');
+            } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                e.preventDefault();
+                openMenu(e.key);
+            }
+        });
+
+        searchInp.addEventListener('input', function () {
+            buildOptions(searchInp.value);
+        });
+
+        searchInp.addEventListener('keydown', function (e) {
+            const items = Array.from(listEl.querySelectorAll('.bbms-sselect-item:not(:disabled)'));
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                closeMenu();
+                btn.focus();
+            } else if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                if (items.length === 0) return;
+                hlIndex = (hlIndex + 1) % items.length;
+                items.forEach((it, i) => it.classList.toggle('highlighted', i === hlIndex));
+                items[hlIndex].scrollIntoView({ block: 'nearest' });
+            } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                if (items.length === 0) return;
+                hlIndex = (hlIndex <= 0) ? items.length - 1 : hlIndex - 1;
+                items.forEach((it, i) => it.classList.toggle('highlighted', i === hlIndex));
+                items[hlIndex].scrollIntoView({ block: 'nearest' });
+            } else if (e.key === 'Enter') {
+                e.preventDefault();
+                const target = (hlIndex >= 0 && items[hlIndex]) ? items[hlIndex] : items.find(i => i.dataset.value !== '') || items[0];
+                if (target) target.click();
+            }
+        });
+
+        sel.addEventListener('change', syncLabel);
+        sel.addEventListener('bbms:sync', syncLabel);
+        sel.addEventListener('invalid', function () {
+            btn.classList.add('is-invalid');
+            openMenu('');
+        });
+        const obs = new MutationObserver(function () {
+            syncLabel();
+            if (wrap.classList.contains('open')) {
+                buildOptions(searchInp.value);
+            }
+        });
+        obs.observe(sel, { childList: true, subtree: true });
+
+        syncLabel();
+    };
+
+    window.initSearchableSelects = function (root) {
+        (root || document).querySelectorAll('select').forEach(function (sel) {
+            if (shouldEnhanceSelect(sel)) {
+                window.bbmsEnhanceSelect(sel);
+            }
+        });
+    };
+
+    document.addEventListener('click', function (e) {
+        if (!e.target.closest('.bbms-sselect')) {
+            document.querySelectorAll('.bbms-sselect.open').forEach(function (w) {
+                w.classList.remove('open', 'open-up');
+            });
+        }
+    });
+
+    window.initSearchableSelects(document);
 
     // Lightweight Code 128B Barcode SVG Renderer (Zero external dependencies)
     const CODE128_PATTERNS = [
