@@ -313,24 +313,19 @@ html, body {
 }
 .bbms-sselect-menu {
     display: none;
-    position: absolute;
+    position: fixed;
     left: 0;
-    right: 0;
-    top: calc(100% + 2px);
-    z-index: 1065;
+    top: 0;
+    z-index: 1085;
     background: #fff;
     border: 1px solid #cbd5e1;
     border-radius: 8px;
-    box-shadow: 0 10px 25px rgba(15, 30, 54, 0.14);
+    box-shadow: 0 10px 25px rgba(15, 30, 54, 0.16);
     overflow: hidden;
     min-width: 220px;
 }
 .bbms-sselect.open .bbms-sselect-menu {
     display: block;
-}
-.bbms-sselect.open-up .bbms-sselect-menu {
-    top: auto;
-    bottom: calc(100% + 2px);
 }
 .bbms-sselect-search-wrap {
     padding: 0.45rem;

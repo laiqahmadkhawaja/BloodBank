@@ -109,18 +109,11 @@ $wastageTotal = (int)db_fetch_val("SELECT COUNT(*) FROM blood_units WHERE is_del
 $openTempAlerts = (int)db_fetch_val("SELECT COUNT(*) FROM temperature_alerts WHERE status != 'Resolved'");
 $pendingStockCount = bbms_get_pending_stock_count();
 $consumableItems = $simpleMode ? bbms_get_consumables() : [];
-
-$recentRequests = db_fetch_all(
-    "SELECT br.id, br.request_code, br.blood_group, br.units_requested, br.units_fulfilled, br.priority, br.status, br.request_datetime,
-            h.hospital_name, p.full_name AS patient_name, bc.name AS component_name, bc.short_code AS component_code
-     FROM blood_requests br
-     INNER JOIN hospitals h ON h.id = br.hospital_id
-     INNER JOIN patients p ON p.id = br.patient_id
-     INNER JOIN blood_components bc ON bc.id = br.component_id
-     WHERE br.is_deleted = 0 AND br.status IN ('Submitted','Pending Approval','Approved','Partially Fulfilled')
-     ORDER BY FIELD(br.priority,'Emergency','Urgent','Routine'), br.request_datetime DESC
-     LIMIT 8"
-);
+$progressDate = $simpleMode ? (bbms_parse_date((string)($_GET['progress_date'] ?? ''), date('Y-m-d')) ?: date('Y-m-d')) : date('Y-m-d');
+$dailyProgress = $simpleMode ? bbms_get_daily_working_summary($progressDate) : [];
+$todayProgress = $simpleMode ? (($progressDate === date('Y-m-d')) ? $dailyProgress : bbms_get_daily_working_summary(date('Y-m-d'))) : [];
+$todayTotals = $todayProgress['totals'] ?? [];
+$progTotals = $dailyProgress['totals'] ?? [];
 
 $page_title = $simpleMode ? 'Welcome to ' . setting('blood_bank_short_name', 'Blood Bank') : 'Operational Dashboard';
 $page_subtitle = $simpleMode ? 'آسان بلڈ بینک سسٹم — Quick blood availability, donor help, and requests' : 'Real-time blood unit traceability, stock thresholds, and clinical demand';
@@ -137,68 +130,221 @@ include __DIR__ . '/../includes/layout_start.php';
 <?php endif; ?>
 
 <?php if ($simpleMode): ?>
-<!-- SIMPLE, EASY STRAIGHTFORWARD HOME SCREEN -->
-<div class="row g-3 mb-3">
+<!-- SIMPLE, EASY STRAIGHTFORWARD HOME SCREEN (Exact Client Layout Order) -->
+
+<!-- ROW 1: People Waiting for Blood | Pending Stock -->
+<div class="row g-2 g-md-3 mb-2 mb-md-3">
+    <div class="col-6">
+        <div class="bbms-stat-card border-danger-subtle text-center p-3 h-100 position-relative d-flex flex-column justify-content-between">
+            <a href="<?= e(url('pages/requests.php?open=1')) ?>" class="stretched-link text-decoration-none">
+                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-danger-subtle text-danger mb-2" style="width:46px;height:46px;"><i class="bi bi-journal-medical fs-4"></i></div>
+                <div class="fw-bold text-dark fs-6 lh-sm">People Waiting for Blood</div>
+                <div class="small text-muted mt-1"><span class="badge bg-danger-subtle text-danger"><?= (int)($reqStats['pending_requests'] ?? 0) ?> Waiting</span></div>
+            </a>
+            <?php if (has_perm('requests.create')): ?>
+            <div class="mt-2" style="position:relative;z-index:2;">
+                <a href="<?= e(url('pages/requests.php?action=new')) ?>" class="btn btn-sm btn-blood py-1 px-2 w-100">+ New Request</a>
+            </div>
+            <?php endif; ?>
+        </div>
+    </div>
+    <div class="col-6">
+        <a href="<?= e(url('pages/pending_stock.php')) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card <?= $pendingStockCount > 0 ? 'border-warning bg-warning-subtle' : 'border-secondary-subtle' ?> text-center p-3 h-100 d-flex flex-column justify-content-center">
+                <div class="d-inline-flex align-items-center justify-content-center rounded-circle <?= $pendingStockCount > 0 ? 'bg-warning text-dark' : 'bg-warning-subtle text-warning' ?> mx-auto mb-2" style="width:46px;height:46px;"><i class="bi bi-hourglass-split fs-4"></i></div>
+                <div class="fw-bold text-dark fs-6 lh-sm">Pending Stock</div>
+                <div class="small text-muted">پینڈنگ اسٹاک</div>
+                <div class="mt-1"><span class="badge <?= $pendingStockCount > 0 ? 'bg-dark text-warning' : 'bg-secondary-subtle text-secondary' ?>"><?= $pendingStockCount ?> Waiting</span></div>
+            </div>
+        </a>
+    </div>
+</div>
+
+<!-- ROW 2: Patient Issue & Report | Daily Stock Report -->
+<div class="row g-2 g-md-3 mb-2 mb-md-3">
+    <?php if (has_perm('issues.view')): ?>
+    <div class="col-6">
+        <a href="<?= e(url('pages/quick_issue.php')) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card border-danger-subtle text-center p-3 h-100">
+                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-danger-subtle text-danger mb-2" style="width:46px;height:46px;"><i class="bi bi-file-earmark-medical fs-4"></i></div>
+                <div class="fw-bold text-dark fs-6 lh-sm">Patient Issue &amp; Report</div>
+                <div class="small text-muted">مریض + کراس میچ رپورٹ</div>
+            </div>
+        </a>
+    </div>
+    <?php endif; ?>
+    <div class="<?= has_perm('issues.view') ? 'col-6' : 'col-12' ?>">
+        <a href="<?= e(url('pages/daily_report.php')) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card border-success-subtle text-center p-3 h-100">
+                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-success-subtle text-success mb-2" style="width:46px;height:46px;"><i class="bi bi-clipboard2-data fs-4"></i></div>
+                <div class="fw-bold text-dark fs-6 lh-sm">Daily Stock Report</div>
+                <div class="small text-muted">روزانہ ورکنگ اور ہینڈ اوور</div>
+                <div class="mt-1"><span class="badge bg-success-subtle text-success">Cash: <?= format_money($todayTotals['net_cash_hand'] ?? 0) ?></span></div>
+            </div>
+        </a>
+    </div>
+</div>
+
+<!-- ROW 3: Stock In | Stock Out -->
+<div class="row g-2 g-md-3 mb-2 mb-md-3">
     <?php if (has_perm('inventory.create')): ?>
-    <div class="col-6 col-md-4 col-lg">
+    <div class="col-6">
         <a href="<?= e(url('pages/stock_purchase.php')) ?>" class="text-decoration-none">
             <div class="bbms-stat-card border-primary-subtle text-center p-3 h-100">
-                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-primary-subtle text-primary mb-2" style="width:52px;height:52px;"><i class="bi bi-bag-plus fs-4"></i></div>
-                <div class="fw-bold text-dark fs-6">Stock In (Bulk Buy)</div>
+                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-primary-subtle text-primary mb-2" style="width:46px;height:46px;"><i class="bi bi-bag-plus fs-4"></i></div>
+                <div class="fw-bold text-dark fs-6 lh-sm">Stock In (Bulk Buy)</div>
                 <div class="small text-muted">اکٹھا بلڈ خریدیں</div>
             </div>
         </a>
     </div>
     <?php endif; ?>
     <?php if (has_perm('issues.view')): ?>
-    <div class="col-6 col-md-4 col-lg">
-        <a href="<?= e(url('pages/quick_issue.php')) ?>" class="text-decoration-none">
-            <div class="bbms-stat-card border-danger-subtle text-center p-3 h-100">
-                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-danger-subtle text-danger mb-2" style="width:52px;height:52px;"><i class="bi bi-file-earmark-medical fs-4"></i></div>
-                <div class="fw-bold text-dark fs-6">Patient Issue &amp; Report</div>
-                <div class="small text-muted">مریض + کراس میچ رپورٹ</div>
-            </div>
-        </a>
-    </div>
-    <div class="col-6 col-md-4 col-lg">
+    <div class="col-6">
         <a href="<?= e(url('pages/bulk_sale.php')) ?>" class="text-decoration-none">
             <div class="bbms-stat-card border-warning-subtle text-center p-3 h-100">
-                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-warning-subtle text-warning mb-2" style="width:52px;height:52px;"><i class="bi bi-truck fs-4"></i></div>
-                <div class="fw-bold text-dark fs-6">Bulk Stock Out</div>
-                <div class="small text-muted">پارٹی / ہسپتال بل سیل</div>
+                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-warning-subtle text-warning mb-2" style="width:46px;height:46px;"><i class="bi bi-truck fs-4"></i></div>
+                <div class="fw-bold text-dark fs-6 lh-sm">Stock Out (Bulk Sale)</div>
+                <div class="small text-muted">پارٹی / ہسپتال بلک سیل</div>
             </div>
         </a>
     </div>
     <?php endif; ?>
-    <?php if (has_perm('donations.create')): ?>
-    <div class="col-6 col-md-6 col-lg">
-        <a href="<?= e(url('pages/quick_donate.php')) ?>" class="text-decoration-none">
-            <div class="bbms-stat-card border-danger-subtle text-center p-3 h-100">
-                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-danger-subtle text-danger mb-2" style="width:52px;height:52px;"><i class="bi bi-heart-pulse fs-4"></i></div>
-                <div class="fw-bold text-dark fs-6">Donor Entry</div>
-                <div class="small text-muted">ڈونر انٹری (+ اسٹاک)</div>
+</div>
+
+<!-- ROW 4: Ready Blood Bags | Active Donor List -->
+<div class="row g-2 g-md-3 mb-2 mb-md-3">
+    <div class="col-6">
+        <a href="<?= e(url('pages/inventory.php?status=Available')) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card h-100">
+                <div class="text-muted small fw-semibold">Ready Blood Bags</div>
+                <div class="fs-2 fw-bold text-success lh-sm my-1"><?= max(0, (int)($invSummary['total_available'] ?? 0) - $ffpAvailableCount) ?></div>
+                <div class="small text-muted">FFP Ready: <strong><?= $ffpAvailableCount ?></strong></div>
             </div>
         </a>
     </div>
-    <?php endif; ?>
-    <div class="col-6 col-md-6 col-lg">
-        <a href="<?= e(url('pages/simple_reports.php?tab=stock')) ?>" class="text-decoration-none">
-            <div class="bbms-stat-card border-success-subtle text-center p-3 h-100">
-                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-success-subtle text-success mb-2" style="width:52px;height:52px;"><i class="bi bi-bar-chart-line fs-4"></i></div>
-                <div class="fw-bold text-dark fs-6">Stock, Expiry &amp; Sales</div>
-                <div class="small text-muted">رپورٹس اور ایکسپائری</div>
+    <div class="col-6">
+        <div class="bbms-stat-card h-100 position-relative d-flex flex-column justify-content-between">
+            <a href="<?= e(url('pages/donors.php?status=Active')) ?>" class="stretched-link text-decoration-none">
+                <div class="text-muted small fw-semibold">Active Donor List</div>
+                <div class="fs-2 fw-bold text-primary lh-sm my-1"><?= (int)($donorStats['active_donors'] ?? 0) ?></div>
+                <div class="small text-muted">Registered Lifesavers</div>
+            </a>
+            <?php if (has_perm('donations.create')): ?>
+            <div class="mt-2" style="position:relative;z-index:2;">
+                <a href="<?= e(url('pages/quick_donate.php')) ?>" class="btn btn-sm btn-outline-danger py-0 px-2 w-100">+ Donor Entry</a>
+            </div>
+            <?php endif; ?>
+        </div>
+    </div>
+</div>
+
+<!-- ROW 5: Open Requests | Expiring in 7 Days -->
+<div class="row g-2 g-md-3 mb-3">
+    <div class="col-6">
+        <a href="<?= e(url('pages/requests.php?open=1')) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card h-100">
+                <div class="text-muted small fw-semibold">Open Requests</div>
+                <div class="fs-2 fw-bold text-danger lh-sm my-1"><?= (int)($reqStats['pending_requests'] ?? 0) ?></div>
+                <div class="small text-muted">Emergency: <strong><?= (int)($reqStats['emergency_requests'] ?? 0) ?></strong></div>
+            </div>
+        </a>
+    </div>
+    <div class="col-6">
+        <a href="<?= e(url('pages/inventory.php?expiring=' . $expUrgentDays . '&sort=fefo')) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card h-100">
+                <div class="text-muted small fw-semibold">Expiring in <?= $expUrgentDays ?> Days</div>
+                <div class="fs-2 fw-bold text-warning lh-sm my-1"><?= (int)($invSummary['exp_7_days'] ?? 0) ?></div>
+                <div class="small text-muted">Use Priority (FEFO)</div>
             </div>
         </a>
     </div>
 </div>
 
-<?php if ($pendingStockCount > 0 && has_perm('inventory.view')): ?>
-<div class="alert alert-warning d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
-    <div><i class="bi bi-hourglass-split me-2"></i><strong>Pending Stock (پینڈنگ اسٹاک):</strong> <?= $pendingStockCount ?> blood bag(s) waiting for verification before entering Available Stock.</div>
-    <a href="<?= e(url('pages/pending_stock.php')) ?>" class="btn btn-sm btn-dark">Review &amp; Approve</a>
+<!-- ROW 6: Blood Available Right Now (8 Groups: +ve Left / -ve Right on mobile, 4x2 on desktop) -->
+<?php
+$renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
+    $bgCode = $bgItem['item_code'];
+    $avail = (int)($bgMap[$bgCode]['available_qty'] ?? 0);
+    $critThresh = (int)($bgItem['meta']['critical_threshold'] ?? 2);
+    $lowThresh = (int)($bgItem['meta']['low_threshold'] ?? 5);
+    $badge = $avail === 0
+        ? '<span class="badge bg-danger">Out of Stock</span>'
+        : ($avail <= $critThresh ? '<span class="badge bg-danger">Very Low</span>' : ($avail <= $lowThresh ? '<span class="badge bg-warning text-dark">Low</span>' : '<span class="badge bg-success-subtle text-success">Available</span>'));
+    $levelCls = $avail <= $critThresh ? 'level-critical' : ($avail <= $lowThresh ? 'level-low' : '');
+    $html = '<div class="col-12 col-md-3"><div class="bbms-blood-tile text-center ' . $levelCls . '">';
+    $html .= '<div class="d-flex justify-content-between align-items-center gap-1 mb-1">';
+    $html .= '<span class="fw-bold text-danger text-nowrap" style="font-size:clamp(1.02rem,4vw,1.35rem);">' . e(format_blood_group($bgCode)) . '</span>';
+    $html .= $badge . '</div>';
+    $html .= '<div class="fs-5 fw-bold my-1">' . $avail . ' <span class="small fw-normal text-muted">Bag' . ($avail === 1 ? '' : 's') . ' Ready</span></div>';
+    $html .= '<div class="d-flex gap-1 mt-2">';
+    $html .= '<a href="' . e(url('pages/inventory.php?blood_group=' . urlencode($bgCode) . '&status=Available')) . '" class="btn btn-sm btn-outline-dark flex-fill">Bags</a>';
+    if (has_perm('emergency_finder.view')) {
+        $html .= '<a href="' . e(url('pages/emergency_finder.php?blood_group=' . urlencode($bgCode))) . '" class="btn btn-sm btn-outline-danger flex-fill">Donors</a>';
+    }
+    $html .= '</div></div></div>';
+    return $html;
+};
+?>
+<div class="bbms-card mb-3">
+    <div class="bbms-card-header">
+        <span><i class="bi bi-droplet-fill text-danger me-2"></i>Blood Available Right Now (دستیاب بلڈ گروپس)</span>
+        <a href="<?= e(url('pages/inventory.php?status=Available')) ?>" class="btn btn-sm btn-outline-secondary">View All Bags</a>
+    </div>
+    <div class="p-3">
+        <div class="row g-2">
+            <div class="col-6 col-md-12">
+                <div class="row g-2">
+                    <?php foreach ($posBgLookups as $bgItem): echo $renderSimpleBgTile($bgItem); endforeach; ?>
+                </div>
+            </div>
+            <div class="col-6 col-md-12">
+                <div class="row g-2">
+                    <?php foreach ($negBgLookups as $bgItem): echo $renderSimpleBgTile($bgItem); endforeach; ?>
+                </div>
+            </div>
+        </div>
+    </div>
 </div>
-<?php endif; ?>
 
+<!-- ROW 7: FFP Stock | Separation Only -->
+<div class="row g-2 g-md-3 mb-3">
+    <div class="col-6">
+        <div class="bbms-stat-card border-info-subtle bg-info-subtle h-100 d-flex flex-column justify-content-between p-3 position-relative">
+            <a href="<?= e(url($ffpCompId > 0 ? 'pages/inventory.php?component_id=' . $ffpCompId . '&status=Available' : 'pages/inventory.php?status=Available')) ?>" class="stretched-link text-decoration-none">
+                <div class="d-flex align-items-center justify-content-between gap-1 mb-1">
+                    <span class="badge bg-info text-dark">FFP Stock</span>
+                    <span class="small text-muted d-none d-sm-inline">Plasma</span>
+                </div>
+                <div class="fs-4 fw-bold text-dark lh-sm"><?= $ffpAvailableCount ?> <span class="small fw-normal text-muted">Bags</span></div>
+                <div class="small text-muted">Fresh Frozen Plasma</div>
+            </a>
+            <?php if (has_perm('inventory.create')): ?>
+            <div class="mt-2" style="position:relative;z-index:2;">
+                <a href="<?= e(url('pages/stock_purchase.php?preset=ffp')) ?>" class="btn btn-sm btn-primary py-1 px-2 w-100"><i class="bi bi-plus-circle me-1"></i>Add FFP</a>
+            </div>
+            <?php endif; ?>
+        </div>
+    </div>
+    <div class="col-6">
+        <a href="<?= e(url('pages/separation_only.php')) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card border-danger-subtle h-100 d-flex flex-column justify-content-between p-3">
+                <div>
+                    <div class="d-flex align-items-center justify-content-between gap-1 mb-1">
+                        <span class="badge bg-danger-subtle text-danger">Service</span>
+                        <i class="bi bi-layers-half text-danger"></i>
+                    </div>
+                    <div class="fw-bold text-dark fs-6 lh-sm mt-1">Separation Only</div>
+                    <div class="small text-muted">PCV / FFP / PLT سیپریشن</div>
+                </div>
+                <div class="mt-2">
+                    <span class="btn btn-sm btn-outline-danger py-1 px-2 w-100">Open Entry (Today: <?= (int)($todayTotals['separation_count'] ?? 0) ?>)</span>
+                </div>
+            </div>
+        </a>
+    </div>
+</div>
+
+<!-- ROW 8: Consumable Items -->
 <?php if (has_perm('inventory.view')): ?>
 <div class="bbms-card mb-3">
     <div class="bbms-card-header py-2">
@@ -227,139 +373,91 @@ include __DIR__ . '/../includes/layout_start.php';
 </div>
 <?php endif; ?>
 
-<!-- 4 Clean Summary Numbers -->
-<div class="row g-3 mb-3">
-    <div class="col-6 col-md-3">
-        <div class="bbms-stat-card">
-            <div class="text-muted small">Ready Blood Bags</div>
-            <div class="fs-2 fw-bold text-success"><?= max(0, (int)($invSummary['total_available'] ?? 0) - $ffpAvailableCount) ?></div>
-            <div class="small text-muted">FFP Ready: <strong><?= $ffpAvailableCount ?></strong></div>
-        </div>
-    </div>
-    <div class="col-6 col-md-3">
-        <div class="bbms-stat-card">
-            <div class="text-muted small">Active Donors</div>
-            <div class="fs-2 fw-bold text-primary"><?= (int)($donorStats['active_donors'] ?? 0) ?></div>
-            <div class="small text-muted">Registered Lifesavers</div>
-        </div>
-    </div>
-    <div class="col-6 col-md-3">
-        <div class="bbms-stat-card">
-            <div class="text-muted small">Open Requests</div>
-            <div class="fs-2 fw-bold text-danger"><?= (int)($reqStats['pending_requests'] ?? 0) ?></div>
-            <div class="small text-muted">Emergency: <?= (int)($reqStats['emergency_requests'] ?? 0) ?></div>
-        </div>
-    </div>
-    <div class="col-6 col-md-3">
-        <div class="bbms-stat-card">
-            <div class="text-muted small">Expiring in <?= $expUrgentDays ?> Days</div>
-            <div class="fs-2 fw-bold text-warning"><?= (int)($invSummary['exp_7_days'] ?? 0) ?></div>
-            <div class="small text-muted">Use Priority (FEFO)</div>
-        </div>
-    </div>
-</div>
-
-<!-- Simple 8 Blood Group Availability Grid (Symmetrical: +ve Left / -ve Right on mobile, 4x2 on desktop) -->
-<?php
-$renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
-    $bgCode = $bgItem['item_code'];
-    $avail = (int)($bgMap[$bgCode]['available_qty'] ?? 0);
-    $critThresh = (int)($bgItem['meta']['critical_threshold'] ?? 2);
-    $lowThresh = (int)($bgItem['meta']['low_threshold'] ?? 5);
-    $badge = $avail === 0
-        ? '<span class="badge bg-danger">Out of Stock</span>'
-        : ($avail <= $critThresh ? '<span class="badge bg-danger">Very Low</span>' : ($avail <= $lowThresh ? '<span class="badge bg-warning text-dark">Low</span>' : '<span class="badge bg-success-subtle text-success">Available</span>'));
-    $levelCls = $avail <= $critThresh ? 'level-critical' : ($avail <= $lowThresh ? 'level-low' : '');
-    $html = '<div class="col-12 col-md-3"><div class="bbms-blood-tile text-center ' . $levelCls . '">';
-    $html .= '<div class="d-flex justify-content-between align-items-center gap-1 mb-1">';
-    $html .= '<span class="fw-bold text-danger text-nowrap" style="font-size:clamp(1.02rem,4vw,1.35rem);">' . e(format_blood_group($bgCode)) . '</span>';
-    $html .= $badge . '</div>';
-    $html .= '<div class="fs-5 fw-bold my-1">' . $avail . ' <span class="small fw-normal text-muted">Bag' . ($avail === 1 ? '' : 's') . ' Ready</span></div>';
-    $html .= '<div class="d-flex gap-1 mt-2">';
-    $html .= '<a href="' . e(url('pages/inventory.php?blood_group=' . urlencode($bgCode) . '&status=Available')) . '" class="btn btn-sm btn-outline-dark flex-fill">Bags</a>';
-    if (has_perm('emergency_finder.view')) {
-        $html .= '<a href="' . e(url('pages/emergency_finder.php?blood_group=' . urlencode($bgCode))) . '" class="btn btn-sm btn-outline-danger flex-fill">Donors</a>';
-    }
-    $html .= '</div></div></div>';
-    return $html;
-};
-?>
-<div class="bbms-card mb-3">
-    <div class="bbms-card-header">
-        <span><i class="bi bi-droplet-fill text-danger me-2"></i>Blood Available Right Now (دستیاب بلڈ گروپس)</span>
-        <div class="d-flex gap-2">
-            <?php if (has_perm('inventory.create')): ?>
-            <a href="<?= e(url('pages/separation_only.php')) ?>" class="btn btn-sm btn-outline-danger"><i class="bi bi-layers-half me-1"></i>Separation Only</a>
-            <?php endif; ?>
-            <a href="<?= e(url('pages/inventory.php?status=Available')) ?>" class="btn btn-sm btn-outline-secondary">View All Bags</a>
+<!-- ROW 9: Current Progress Datewise (Linked to Separate Daily Stock Report) -->
+<div class="bbms-card">
+    <div class="bbms-card-header flex-wrap gap-2">
+        <span><i class="bi bi-calendar2-check text-success me-2"></i>Current Progress Datewise (<?= e(format_date($progressDate)) ?>)</span>
+        <div class="d-flex align-items-center gap-2 flex-wrap">
+            <form method="get" class="d-flex align-items-center gap-1">
+                <input type="text" name="progress_date" data-pk-date="1" class="form-control form-control-sm" style="width:115px;" value="<?= e(date('d/m/Y', strtotime($progressDate))) ?>" placeholder="DD/MM/YYYY">
+                <button type="submit" class="btn btn-sm btn-outline-dark py-0 px-2">View</button>
+            </form>
+            <a href="<?= e(url('pages/daily_report.php?date=' . urlencode($progressDate))) ?>" class="btn btn-sm btn-success">
+                <i class="bi bi-clipboard2-data me-1"></i>Open Full Daily Report &amp; Handover
+            </a>
         </div>
     </div>
     <div class="p-3">
-        <div class="row g-2">
-            <div class="col-6 col-md-12">
-                <div class="row g-2">
-                    <?php foreach ($posBgLookups as $bgItem): echo $renderSimpleBgTile($bgItem); endforeach; ?>
+        <div class="row g-2 mb-3">
+            <div class="col-6 col-md-3">
+                <div class="border rounded p-2 bg-light-subtle h-100">
+                    <div class="small text-muted">Stock In</div>
+                    <div class="fs-4 fw-bold text-primary"><?= (int)($progTotals['bags_in'] ?? 0) ?> <span class="small fw-normal">Bags</span></div>
+                    <div class="text-muted" style="font-size:0.72rem;">Buy: <?= (int)($progTotals['bags_in_purchased'] ?? 0) ?> &bull; Donor/Sep: <?= (int)($progTotals['bags_in_donated'] ?? 0) ?></div>
                 </div>
             </div>
-            <div class="col-6 col-md-12">
-                <div class="row g-2">
-                    <?php foreach ($negBgLookups as $bgItem): echo $renderSimpleBgTile($bgItem); endforeach; ?>
+            <div class="col-6 col-md-3">
+                <div class="border rounded p-2 bg-light-subtle h-100">
+                    <div class="small text-muted">Stock Out / Issued</div>
+                    <div class="fs-4 fw-bold text-danger"><?= (int)($progTotals['bags_out'] ?? 0) ?> <span class="small fw-normal">Bags</span></div>
+                    <div class="text-muted" style="font-size:0.72rem;"><?= (int)($progTotals['out_tx_count'] ?? 0) ?> Issue / Sale Bills</div>
+                </div>
+            </div>
+            <div class="col-6 col-md-3">
+                <div class="border rounded p-2 bg-light-subtle h-100">
+                    <div class="small text-muted">Cash &amp; Bank In</div>
+                    <div class="fs-5 fw-bold text-success"><?= format_money((float)($progTotals['cash_in'] ?? 0) + (float)($progTotals['bank_in'] ?? 0)) ?></div>
+                    <div class="text-muted" style="font-size:0.72rem;">Cash: <?= format_money($progTotals['cash_in'] ?? 0) ?> &bull; Bank: <?= format_money($progTotals['bank_in'] ?? 0) ?></div>
+                </div>
+            </div>
+            <div class="col-6 col-md-3">
+                <div class="border rounded p-2 bg-light-subtle h-100">
+                    <div class="small text-muted">Due &amp; Cash Handover</div>
+                    <div class="fs-5 fw-bold text-dark"><?= format_money($progTotals['net_cash_hand'] ?? 0) ?></div>
+                    <div class="text-muted" style="font-size:0.72rem;">Recv Due: <?= format_money($progTotals['receivable_due'] ?? 0) ?> &bull; Pay Due: <?= format_money($progTotals['payable_due'] ?? 0) ?></div>
                 </div>
             </div>
         </div>
 
-        <div class="mt-3 p-2 px-3 rounded border border-info-subtle bg-info-subtle d-flex justify-content-between align-items-center flex-wrap gap-2">
-            <div>
-                <span class="badge bg-info text-dark me-2">FFP</span>
-                <strong>Fresh Frozen Plasma (Separate Stock):</strong>
-                <span class="fs-5 fw-bold text-dark ms-1"><?= $ffpAvailableCount ?></span>
-                <span class="small text-muted">Bag<?= $ffpAvailableCount === 1 ? '' : 's' ?> Ready</span>
-            </div>
-            <div class="d-flex gap-2">
-                <?php if ($ffpCompId > 0): ?>
-                <a href="<?= e(url('pages/inventory.php?component_id=' . $ffpCompId . '&status=Available')) ?>" class="btn btn-sm btn-outline-dark">View FFP</a>
-                <?php endif; ?>
-                <?php if (has_perm('inventory.create')): ?>
-                <a href="<?= e(url('pages/stock_purchase.php?preset=ffp')) ?>" class="btn btn-sm btn-primary"><i class="bi bi-plus-circle me-1"></i>Add FFP</a>
-                <?php endif; ?>
-            </div>
+        <div class="table-responsive">
+            <table class="table table-sm table-hover align-middle mb-0 small">
+                <thead class="table-light">
+                    <tr><th>Time</th><th>Type</th><th>Patient / Source</th><th>Blood / Bags</th><th class="text-end">Amount / Status</th></tr>
+                </thead>
+                <tbody>
+                    <?php
+                    $previewOut = array_slice($dailyProgress['stock_out_rows'] ?? [], 0, 4);
+                    $previewIn = array_slice($dailyProgress['stock_in_rows'] ?? [], 0, 4);
+                    foreach ($previewOut as $po): ?>
+                    <tr>
+                        <td><?= e(date('h:i A', strtotime($po['issue_datetime']))) ?></td>
+                        <td><span class="badge bg-danger-subtle text-danger">Stock Out</span></td>
+                        <td><div class="fw-semibold"><?= e($po['patient_name']) ?></div><small class="text-muted"><?= e($po['hospital_name']) ?></small></td>
+                        <td><?= (int)$po['bag_qty'] ?> Bag(s) &bull; <small><?= e(bbms_format_bags_list($po['bags_list'] ?? '')) ?></small></td>
+                        <td class="text-end fw-semibold"><?= format_money($po['total_amount']) ?><?= (float)$po['balance_amount'] > 0 ? ' <span class="text-danger">(Due ' . format_money($po['balance_amount']) . ')</span>' : '' ?></td>
+                    </tr>
+                    <?php endforeach;
+                    foreach ($previewIn as $pi):
+                        $piBg = $pi['confirmed_blood_group'] ?: $pi['initial_blood_group'];
+                    ?>
+                    <tr>
+                        <td><?= e(date('h:i A', strtotime($pi['collection_datetime']))) ?></td>
+                        <td><span class="badge bg-primary-subtle text-primary">Stock In</span></td>
+                        <td><div class="fw-semibold"><?= e($pi['source_name']) ?></div><small class="text-muted"><?= e($pi['donor_type'] === 'External Purchase' ? 'Purchase' : 'Donor / Sep') ?></small></td>
+                        <td><?= blood_group_badge($piBg) ?> <span class="badge bg-light text-dark border"><?= e($pi['comp_short']) ?></span></td>
+                        <td class="text-end"><?= status_badge($pi['inventory_status']) ?></td>
+                    </tr>
+                    <?php endforeach;
+                    if (empty($previewOut) && empty($previewIn)): ?>
+                    <tr><td colspan="5" class="text-center text-muted py-3">No Stock In or Stock Out recorded on <?= e(format_date($progressDate)) ?>.</td></tr>
+                    <?php endif; ?>
+                </tbody>
+            </table>
         </div>
-    </div>
-</div>
-
-<!-- Simple Pending Blood Requests -->
-<div class="bbms-card">
-    <div class="bbms-card-header">
-        <span><i class="bi bi-journal-medical text-danger me-2"></i>People Waiting for Blood</span>
-        <?php if (has_perm('requests.create')): ?>
-        <a href="<?= e(url('pages/requests.php?action=new')) ?>" class="btn btn-sm btn-blood">+ New Request</a>
-        <?php endif; ?>
-    </div>
-    <div class="table-responsive">
-        <table class="table table-hover align-middle mb-0 small">
-            <thead><tr><th>Patient &amp; Hospital</th><th>Blood Needed</th><th>Urgency</th><th>Status</th><th>Next Step</th></tr></thead>
-            <tbody>
-            <?php if (empty($recentRequests)): ?>
-                <tr><td colspan="5" class="text-center text-muted py-4">No pending blood requests right now.</td></tr>
-            <?php else: foreach ($recentRequests as $rq): ?>
-                <tr>
-                    <td>
-                        <div class="fw-bold"><?= e($rq['patient_name']) ?></div>
-                        <div class="text-muted"><?= e($rq['hospital_name']) ?> &bull; <?= e($rq['request_code']) ?></div>
-                    </td>
-                    <td><?= blood_group_badge($rq['blood_group']) ?> <span class="ms-1 fw-semibold"><?= e($rq['component_name']) ?></span> (<?= (int)$rq['units_fulfilled'] ?>/<?= (int)$rq['units_requested'] ?>)</td>
-                    <td><?= priority_badge($rq['priority']) ?></td>
-                    <td><?= status_badge($rq['status']) ?></td>
-                    <td>
-                        <a href="<?= e(url('pages/requests.php?view=' . $rq['id'])) ?>" class="btn btn-sm btn-outline-primary">Open</a>
-                        <?php if (in_array($rq['status'], ['Approved','Partially Fulfilled'], true) && has_perm('issues.issue')): ?>
-                        <a href="<?= e(url('pages/issues.php?request_id=' . $rq['id'])) ?>" class="btn btn-sm btn-blood">Give Blood</a>
-                        <?php endif; ?>
-                    </td>
-                </tr>
-            <?php endforeach; endif; ?>
-            </tbody>
-        </table>
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-2 pt-2 border-top small">
+            <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" class="text-decoration-none"><i class="bi bi-exclamation-circle text-warning me-1"></i>View Due Payments &amp; Sales Reports</a>
+            <a href="<?= e(url('pages/daily_report.php?date=' . urlencode($progressDate))) ?>" class="fw-bold text-success text-decoration-none">Open Full Daily Stock Report &amp; Shift Handover &rarr;</a>
+        </div>
     </div>
 </div>
 

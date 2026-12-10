@@ -1938,6 +1938,451 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
     }
 }
 
+/**
+ * Ensure daily_shift_handovers table exists for Zero-Cash Shift Start & Handover tracking.
+ */
+function bbms_daily_report_ensure(): void
+{
+    static $done = false;
+    if ($done) {
+        return;
+    }
+    $done = true;
+
+    db()->query(
+        "CREATE TABLE IF NOT EXISTS `daily_shift_handovers` (
+          `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+          `shift_code` VARCHAR(32) NOT NULL,
+          `shift_date` DATE NOT NULL,
+          `started_at` DATETIME NOT NULL,
+          `ended_at` DATETIME DEFAULT NULL,
+          `started_by` INT UNSIGNED NOT NULL,
+          `ended_by` INT UNSIGNED DEFAULT NULL,
+          `staff_name` VARCHAR(120) NOT NULL,
+          `opening_cash` DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+          `opening_stock_json` TEXT DEFAULT NULL,
+          `cash_in_total` DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+          `bank_in_total` DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+          `receivable_due_total` DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+          `cash_out_total` DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+          `payable_due_total` DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+          `closing_cash` DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+          `closing_stock_json` TEXT DEFAULT NULL,
+          `handover_to` VARCHAR(120) DEFAULT NULL,
+          `notes` TEXT DEFAULT NULL,
+          `status` ENUM('Open','Closed') NOT NULL DEFAULT 'Open',
+          `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (`id`),
+          KEY `idx_shift_date` (`shift_date`, `status`, `id`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+    );
+}
+
+/**
+ * Current live blood stock snapshot keyed by blood group + FFP + totals.
+ */
+function bbms_get_current_stock_snapshot(): array
+{
+    $groups = get_blood_groups();
+    $snapshot = [
+        'groups' => array_fill_keys($groups, 0),
+        'ffp' => 0,
+        'reserved' => 0,
+        'pending' => bbms_get_pending_stock_count(),
+        'total_ready' => 0,
+    ];
+
+    $rows = db_fetch_all(
+        "SELECT COALESCE(bu.confirmed_blood_group, bu.initial_blood_group) AS bg,
+                bc.code AS comp_code,
+                bu.inventory_status,
+                COUNT(*) AS cnt
+         FROM blood_units bu
+         INNER JOIN blood_components bc ON bc.id = bu.component_id
+         WHERE bu.is_deleted = 0
+           AND bu.expiry_date >= CURDATE()
+           AND bu.inventory_status IN ('Available', 'Reserved')
+         GROUP BY COALESCE(bu.confirmed_blood_group, bu.initial_blood_group), bc.code, bu.inventory_status"
+    );
+
+    foreach ($rows as $r) {
+        $cnt = (int)$r['cnt'];
+        if ($r['inventory_status'] === 'Reserved') {
+            $snapshot['reserved'] += $cnt;
+            continue;
+        }
+        $snapshot['total_ready'] += $cnt;
+        if ($r['comp_code'] === 'FFP' || $r['bg'] === 'FFP') {
+            $snapshot['ffp'] += $cnt;
+        } elseif (isset($snapshot['groups'][$r['bg']])) {
+            $snapshot['groups'][$r['bg']] += $cnt;
+        }
+    }
+
+    return $snapshot;
+}
+
+/**
+ * Fetch the currently open shift (if any).
+ */
+function bbms_get_open_shift(): ?array
+{
+    bbms_daily_report_ensure();
+    $row = db_fetch_one("SELECT * FROM daily_shift_handovers WHERE status = 'Open' ORDER BY id DESC LIMIT 1");
+    return $row ?: null;
+}
+
+/**
+ * Start a new duty shift starting at Zero Cash (or specified float) and snapshotting current stock.
+ */
+function bbms_start_daily_shift(int $uid, string $staffName, float $openingCash = 0.0, string $notes = ''): int
+{
+    bbms_daily_report_ensure();
+    $existingOpen = bbms_get_open_shift();
+    if ($existingOpen) {
+        throw new RuntimeException('An active shift (' . $existingOpen['shift_code'] . ') is already open. Please close & handover it before starting a new shift.');
+    }
+
+    $today = date('Y-m-d');
+    $seq = (int)db_fetch_val("SELECT COUNT(*) FROM daily_shift_handovers WHERE shift_date = ?", [$today]) + 1;
+    $shiftCode = 'SHF-' . date('Ymd') . '-' . str_pad((string)$seq, 2, '0', STR_PAD_LEFT);
+    $stockSnap = json_encode(bbms_get_current_stock_snapshot());
+
+    $id = db_insert(
+        "INSERT INTO daily_shift_handovers (shift_code, shift_date, started_at, started_by, staff_name, opening_cash, opening_stock_json, notes, status)
+         VALUES (?, ?, NOW(), ?, ?, ?, ?, ?, 'Open')",
+        [$shiftCode, $today, $uid, trim($staffName) !== '' ? trim($staffName) : 'Counter Staff', max(0.0, round($openingCash, 2)), $stockSnap, trim($notes)]
+    );
+    audit_log('SHIFT_STARTED', 'reports', $id, $shiftCode, null, ['opening_cash' => $openingCash]);
+    return $id;
+}
+
+/**
+ * Close an active duty shift and store calculated cash, payables, receivables, and closing stock snapshot.
+ */
+function bbms_close_daily_shift(int $shiftId, int $uid, string $handoverTo = '', string $notes = ''): array
+{
+    bbms_daily_report_ensure();
+    $shift = db_fetch_one("SELECT * FROM daily_shift_handovers WHERE id = ? AND status = 'Open'", [$shiftId], 'i');
+    if (!$shift) {
+        throw new RuntimeException('Open shift record not found.');
+    }
+
+    $now = date('Y-m-d H:i:s');
+    $summary = bbms_get_daily_working_summary($shift['shift_date'], null, $shift['started_at'], $now, (float)$shift['opening_cash']);
+    $closingSnap = json_encode(bbms_get_current_stock_snapshot());
+    $mergedNotes = trim($shift['notes'] . ($notes !== '' ? ($shift['notes'] !== '' ? ' | ' : '') . $notes : ''));
+
+    db_exec(
+        "UPDATE daily_shift_handovers
+         SET ended_at = ?, ended_by = ?, cash_in_total = ?, bank_in_total = ?, receivable_due_total = ?,
+             cash_out_total = ?, payable_due_total = ?, closing_cash = ?, closing_stock_json = ?,
+             handover_to = ?, notes = ?, status = 'Closed'
+         WHERE id = ?",
+        [
+            $now,
+            $uid,
+            $summary['totals']['cash_in'],
+            $summary['totals']['bank_in'],
+            $summary['totals']['receivable_due'],
+            $summary['totals']['cash_out'],
+            $summary['totals']['payable_due'],
+            $summary['totals']['net_cash_hand'],
+            $closingSnap,
+            trim($handoverTo),
+            $mergedNotes,
+            $shiftId,
+        ],
+        'siddddddsssi'
+    );
+    audit_log('SHIFT_HANDOVER_CLOSED', 'reports', $shiftId, $shift['shift_code'], null, [
+        'closing_cash' => $summary['totals']['net_cash_hand'],
+        'handover_to' => $handoverTo,
+    ]);
+
+    return db_fetch_one("SELECT * FROM daily_shift_handovers WHERE id = ?", [$shiftId], 'i') ?: $shift;
+}
+
+/**
+ * Unified Daily / Shift Working Summary (Stock In, Stock Out, Payments, Payables, Group Matrix).
+ * Reused by both pages/daily_report.php and pages/dashboard.php ("Current Progress Datewise").
+ */
+function bbms_get_daily_working_summary(
+    string $reportDate,
+    ?int $staffUserId = null,
+    ?string $sinceDt = null,
+    ?string $untilDt = null,
+    float $openingCash = 0.0
+): array {
+    bbms_separation_ensure();
+    bbms_consumables_ensure();
+
+    $useShiftWindow = ($sinceDt !== null && $sinceDt !== '');
+    $endDt = ($untilDt !== null && $untilDt !== '') ? $untilDt : date('Y-m-d H:i:s');
+
+    $buildTimeWhere = function (string $dateCol, string $dtCol) use ($useShiftWindow, $reportDate, $sinceDt, $untilDt, $endDt): array {
+        if ($useShiftWindow) {
+            if ($untilDt !== null && $untilDt !== '') {
+                return ["{$dtCol} BETWEEN ? AND ?", [$sinceDt, $endDt]];
+            }
+            return ["{$dtCol} >= ?", [$sinceDt]];
+        }
+        return ["DATE({$dateCol}) = ?", [$reportDate]];
+    };
+
+    // 1. Stock Out (Issued / Sold Bags)
+    [$outWhere, $outParams] = $buildTimeWhere('bi.issue_datetime', 'bi.issue_datetime');
+    $outSql = "SELECT bi.id AS issue_id, bi.issue_code, bi.voucher_number, bi.issue_datetime, bi.received_by, bi.notes,
+                      p.full_name AS patient_name, p.contact_phone, h.hospital_name,
+                      COALESCE(u.full_name, 'Staff') AS staff_name,
+                      sol.sep_code,
+                      COALESCE((SELECT GROUP_CONCAT(CONCAT(bii.unit_barcode, ' (', bii.blood_group, ' ', bc.short_code, ')') SEPARATOR ', ')
+                                FROM blood_issue_items bii
+                                INNER JOIN blood_components bc ON bc.id = bii.component_id
+                                WHERE bii.issue_id = bi.id), '') AS bags_list,
+                      COALESCE((SELECT SUM(bii.quantity) FROM blood_issue_items bii WHERE bii.issue_id = bi.id), 0) AS bag_qty,
+                      COALESCE((SELECT inv.total_amount FROM invoices inv WHERE inv.issue_id = bi.id AND inv.is_deleted = 0 ORDER BY inv.id DESC LIMIT 1), 0) AS total_amount,
+                      COALESCE((SELECT inv.paid_amount FROM invoices inv WHERE inv.issue_id = bi.id AND inv.is_deleted = 0 ORDER BY inv.id DESC LIMIT 1), 0) AS paid_amount,
+                      COALESCE((SELECT inv.balance_amount FROM invoices inv WHERE inv.issue_id = bi.id AND inv.is_deleted = 0 ORDER BY inv.id DESC LIMIT 1), 0) AS balance_amount,
+                      COALESCE((SELECT inv.status FROM invoices inv WHERE inv.issue_id = bi.id AND inv.is_deleted = 0 ORDER BY inv.id DESC LIMIT 1), 'Paid') AS inv_status
+               FROM blood_issues bi
+               INNER JOIN patients p ON p.id = bi.patient_id
+               INNER JOIN hospitals h ON h.id = bi.hospital_id
+               LEFT JOIN users u ON u.id = bi.issued_by
+               LEFT JOIN separation_only_logs sol ON sol.issue_id = bi.id
+               WHERE bi.status != 'Voided' AND {$outWhere}";
+    if ($staffUserId !== null && $staffUserId > 0) {
+        $outSql .= " AND bi.issued_by = ?";
+        $outParams[] = $staffUserId;
+    }
+    $outSql .= " ORDER BY bi.issue_datetime DESC, bi.id DESC";
+    $stockOutRows = db_fetch_all($outSql, $outParams);
+
+    // Group-wise Stock Out breakdown
+    [$outItemWhere, $outItemParams] = $buildTimeWhere('bi.issue_datetime', 'bi.issue_datetime');
+    $outItemSql = "SELECT bii.blood_group AS bg, bc.code AS comp_code, SUM(bii.quantity) AS qty
+                   FROM blood_issue_items bii
+                   INNER JOIN blood_issues bi ON bi.id = bii.issue_id
+                   INNER JOIN blood_components bc ON bc.id = bii.component_id
+                   WHERE bi.status != 'Voided' AND {$outItemWhere}";
+    if ($staffUserId !== null && $staffUserId > 0) {
+        $outItemSql .= " AND bi.issued_by = ?";
+        $outItemParams[] = $staffUserId;
+    }
+    $outItemSql .= " GROUP BY bii.blood_group, bc.code";
+    $outByGroupRows = db_fetch_all($outItemSql, $outItemParams);
+
+    // 2. Stock In (Purchased, Donated, Separation Reserved)
+    [$inWhere, $inParams] = $buildTimeWhere('bu.collection_datetime', 'bu.created_at');
+    $inSql = "SELECT bu.id, bu.barcode, bu.confirmed_blood_group, bu.initial_blood_group, bu.inventory_status,
+                     bu.is_quarantined, bu.expiry_date, bu.collection_datetime, bu.created_at, bu.notes,
+                     bc.code AS comp_code, bc.short_code AS comp_short,
+                     d.donor_type, d.full_name AS source_name,
+                     COALESCE(u.full_name, 'Staff') AS staff_name
+              FROM blood_units bu
+              INNER JOIN blood_components bc ON bc.id = bu.component_id
+              INNER JOIN donors d ON d.id = bu.donor_id
+              LEFT JOIN users u ON u.id = bu.collection_staff_id
+              WHERE bu.is_deleted = 0 AND {$inWhere}";
+    if ($staffUserId !== null && $staffUserId > 0) {
+        $inSql .= " AND bu.collection_staff_id = ?";
+        $inParams[] = $staffUserId;
+    }
+    $inSql .= " ORDER BY bu.id DESC";
+    $stockInRows = db_fetch_all($inSql, $inParams);
+
+    // 3. Payments Collected (Cash, Bank, Refunds - includes Sales, Separation Fees & Due/Khata collections)
+    [$payWhere, $payParams] = $buildTimeWhere('py.payment_date', 'py.created_at');
+    $paySql = "SELECT py.*, inv.invoice_number, h.hospital_name, p.full_name AS patient_name,
+                      COALESCE(u.full_name, 'Staff') AS staff_name
+               FROM payments py
+               LEFT JOIN invoices inv ON inv.id = py.invoice_id
+               LEFT JOIN hospitals h ON h.id = py.hospital_id
+               LEFT JOIN patients p ON p.id = inv.patient_id
+               LEFT JOIN users u ON u.id = py.received_by
+               WHERE py.status = 'Completed' AND {$payWhere}";
+    if ($staffUserId !== null && $staffUserId > 0) {
+        $paySql .= " AND py.received_by = ?";
+        $payParams[] = $staffUserId;
+    }
+    $paySql .= " ORDER BY py.id DESC";
+    $paymentRows = db_fetch_all($paySql, $payParams);
+
+    // 4. Invoices / Credit Sales with Due created in period
+    [$invWhere, $invParams] = $buildTimeWhere('inv.invoice_date', 'inv.created_at');
+    $invDueSql = "SELECT inv.id, inv.invoice_number, inv.invoice_date, inv.total_amount, inv.paid_amount, inv.balance_amount,
+                         h.hospital_name, p.full_name AS patient_name, p.contact_phone
+                  FROM invoices inv
+                  LEFT JOIN hospitals h ON h.id = inv.hospital_id
+                  LEFT JOIN patients p ON p.id = inv.patient_id
+                  WHERE inv.is_deleted = 0 AND inv.status IN ('Unpaid','Partially Paid') AND inv.balance_amount > 0 AND {$invWhere}";
+    if ($staffUserId !== null && $staffUserId > 0) {
+        $invDueSql .= " AND inv.created_by = ?";
+        $invParams[] = $staffUserId;
+    }
+    $invDueSql .= " ORDER BY inv.id DESC";
+    $receivableDueRows = db_fetch_all($invDueSql, $invParams);
+
+    // 5. Expenses & Stock Purchases (Cash Paid, Bank Paid, Supplier Due Payable)
+    [$expWhere, $expParams] = $buildTimeWhere('ex.expense_date', 'ex.created_at');
+    $expSql = "SELECT ex.*, COALESCE(u.full_name, 'Staff') AS staff_name
+               FROM expenses ex
+               LEFT JOIN users u ON u.id = ex.created_by
+               WHERE ex.is_deleted = 0 AND ex.status != 'Voided' AND {$expWhere}";
+    if ($staffUserId !== null && $staffUserId > 0) {
+        $expSql .= " AND ex.created_by = ?";
+        $expParams[] = $staffUserId;
+    }
+    $expSql .= " ORDER BY ex.id DESC";
+    $expenseRows = db_fetch_all($expSql, $expParams);
+
+    // 6. Separation Only Logs
+    [$sepWhere, $sepParams] = $buildTimeWhere('sol.created_at', 'sol.created_at');
+    $sepSql = "SELECT sol.*, COALESCE(u.full_name, 'Staff') AS staff_name
+               FROM separation_only_logs sol
+               LEFT JOIN users u ON u.id = sol.created_by
+               WHERE {$sepWhere}";
+    if ($staffUserId !== null && $staffUserId > 0) {
+        $sepSql .= " AND sol.created_by = ?";
+        $sepParams[] = $staffUserId;
+    }
+    $sepSql .= " ORDER BY sol.id DESC";
+    $separationRows = db_fetch_all($sepSql, $sepParams);
+
+    // 7. Consumable Movements
+    [$consWhere, $consParams] = $buildTimeWhere('cm.created_at', 'cm.created_at');
+    $consSql = "SELECT cm.*, ci.item_name, ci.unit_label, COALESCE(u.full_name, 'Staff') AS staff_name
+                FROM consumable_movements cm
+                INNER JOIN consumable_items ci ON ci.id = cm.consumable_id
+                LEFT JOIN users u ON u.id = cm.user_id
+                WHERE {$consWhere}";
+    if ($staffUserId !== null && $staffUserId > 0) {
+        $consSql .= " AND cm.user_id = ?";
+        $consParams[] = $staffUserId;
+    }
+    $consSql .= " ORDER BY cm.id DESC";
+    $consumableMovRows = db_fetch_all($consSql, $consParams);
+
+    // Compute totals cleanly
+    $totals = [
+        'opening_cash' => round($openingCash, 2),
+        'bags_in' => count($stockInRows),
+        'bags_in_purchased' => 0,
+        'bags_in_donated' => 0,
+        'bags_in_pending' => 0,
+        'bags_out' => 0,
+        'out_tx_count' => count($stockOutRows),
+        'sales_billed' => 0.0,
+        'cash_in' => 0.0,
+        'bank_in' => 0.0,
+        'cash_refund' => 0.0,
+        'bank_refund' => 0.0,
+        'receivable_due' => 0.0,
+        'cash_out' => 0.0,
+        'bank_out' => 0.0,
+        'payable_due' => 0.0,
+        'separation_count' => count($separationRows),
+        'separation_fees' => 0.0,
+        'net_cash_hand' => 0.0,
+    ];
+
+    $groupMovement = [];
+    foreach (get_blood_groups() as $g) {
+        $groupMovement[$g] = ['in' => 0, 'out' => 0];
+    }
+    $groupMovement['FFP'] = ['in' => 0, 'out' => 0];
+
+    foreach ($stockInRows as $si) {
+        $bg = $si['confirmed_blood_group'] ?: $si['initial_blood_group'];
+        if ($si['comp_code'] === 'FFP' || $bg === 'FFP') {
+            $groupMovement['FFP']['in']++;
+        } elseif (isset($groupMovement[$bg])) {
+            $groupMovement[$bg]['in']++;
+        }
+        if ($si['inventory_status'] === 'Testing Pending' && (int)$si['is_quarantined'] === 1) {
+            $totals['bags_in_pending']++;
+        }
+        if ($si['donor_type'] === 'External Purchase') {
+            $totals['bags_in_purchased']++;
+        } else {
+            $totals['bags_in_donated']++;
+        }
+    }
+
+    foreach ($outByGroupRows as $ob) {
+        $qty = (int)$ob['qty'];
+        if ($ob['comp_code'] === 'FFP' || $ob['bg'] === 'FFP') {
+            $groupMovement['FFP']['out'] += $qty;
+        } elseif (isset($groupMovement[$ob['bg']])) {
+            $groupMovement[$ob['bg']]['out'] += $qty;
+        }
+    }
+
+    foreach ($stockOutRows as $so) {
+        $totals['bags_out'] += (int)$so['bag_qty'];
+        $totals['sales_billed'] += (float)$so['total_amount'];
+    }
+
+    foreach ($paymentRows as $py) {
+        $amt = (float)$py['amount'];
+        $isCash = (strtolower(trim((string)$py['payment_method'])) === 'cash');
+        if ((int)$py['is_refund'] === 1) {
+            if ($isCash) {
+                $totals['cash_refund'] += $amt;
+            } else {
+                $totals['bank_refund'] += $amt;
+            }
+        } else {
+            if ($isCash) {
+                $totals['cash_in'] += $amt;
+            } else {
+                $totals['bank_in'] += $amt;
+            }
+        }
+    }
+
+    foreach ($receivableDueRows as $rd) {
+        $totals['receivable_due'] += (float)$rd['balance_amount'];
+    }
+
+    foreach ($expenseRows as $ex) {
+        $amt = (float)$ex['amount'];
+        $pm = (string)$ex['payment_method'];
+        if (stripos($pm, 'Due') !== false) {
+            $totals['payable_due'] += $amt;
+        } elseif (strtolower(trim($pm)) === 'cash') {
+            $totals['cash_out'] += $amt;
+        } else {
+            $totals['bank_out'] += $amt;
+        }
+    }
+
+    foreach ($separationRows as $sp) {
+        $totals['separation_fees'] += (float)$sp['fee_amount'];
+    }
+
+    $totals['net_cash_hand'] = round(
+        $totals['opening_cash'] + $totals['cash_in'] - $totals['cash_refund'] - $totals['cash_out'],
+        2
+    );
+
+    return [
+        'date' => $reportDate,
+        'use_shift_window' => $useShiftWindow,
+        'since_dt' => $sinceDt,
+        'until_dt' => $untilDt,
+        'totals' => $totals,
+        'group_movement' => $groupMovement,
+        'stock_out_rows' => $stockOutRows,
+        'stock_in_rows' => $stockInRows,
+        'payment_rows' => $paymentRows,
+        'receivable_due_rows' => $receivableDueRows,
+        'expense_rows' => $expenseRows,
+        'separation_rows' => $separationRows,
+        'consumable_movements' => $consumableMovRows,
+    ];
+}
+
 
 
 

@@ -43,6 +43,7 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?= $navItem('separation_only.php', 'bi-layers-half', 'Separation Only', 'inventory.create') ?>
             <?= $navItem('consumables.php', 'bi-box2-heart', 'Consumable Items', 'inventory.view') ?>
             <?= $navItem('inventory.php', 'bi-droplet-half', 'Blood Stock & Expiry', 'inventory.view') ?>
+            <?= $navItem('daily_report.php', 'bi-clipboard2-data', 'Daily Stock Report', 'dashboard.view') ?>
             <?= $navItem('simple_reports.php', 'bi-bar-chart-line', 'Sales & Reports', 'reports.view') ?>
             <?php if (has_perm('reports.view')): ?>
             <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" class="bbms-nav-link<?= ($currentPage === 'simple_reports.php' && ($_GET['tab'] ?? '') === 'due') ? ' active' : '' ?>">
@@ -123,6 +124,7 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?php endif; ?>
             <?= $navItem('party_ledger.php', 'bi-journal-text', 'Party Khata (Ledger)', 'reports.view') ?>
             <?= $navItem('notifications.php', 'bi-chat-dots', 'Notifications Log', 'notifications.view') ?>
+            <?= $navItem('daily_report.php', 'bi-clipboard2-data', 'Daily Stock Report', 'dashboard.view') ?>
             <?= $navItem('reports.php', 'bi-bar-chart-line', 'Reports & Analytics', 'reports.view') ?>
             <?php endif; ?>
 

@@ -203,6 +203,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
 $page_title = 'Stock, Expiry, Sales & Due Reports';
 $page_subtitle = 'اسٹاک، ایکسپائری، سیل اور واجب الادا رپورٹس — View stock bags, expiry alerts, sales, and separate Due payments';
 $breadcrumbs = [['label' => 'Sales & Reports']];
+$page_actions = '<a href="' . e(url('pages/daily_report.php')) . '" class="btn btn-sm btn-success bbms-no-print"><i class="bi bi-clipboard2-data me-1"></i>Daily Stock &amp; Shift Report</a>';
 include __DIR__ . '/../includes/layout_start.php';
 ?>
 

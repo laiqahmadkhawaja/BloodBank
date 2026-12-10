@@ -134,6 +134,9 @@
         if (sel.closest('.bbms-sselect') || sel.closest('.bbms-toast-container')) {
             return false;
         }
+        if (sel.closest('table, .table-responsive') && sel.dataset.searchable !== '1') {
+            return false;
+        }
         if (sel.id && externalFilterMap[sel.id]) {
             return true;
         }
@@ -144,7 +147,7 @@
         if (/(donor_id|patient_id|hospital_id|existing_patient_id|blood_unit_id|parent_unit_id|request_id|issue_item_id|equipment_id|user_id|party)/.test(name)) {
             return true;
         }
-        return sel.options.length > 8;
+        return sel.options.length > 12;
     }
 
     window.bbmsEnhanceSelect = function (sel, searchPlaceholder) {
@@ -264,13 +267,31 @@
             countBadge.textContent = q ? (matchedCount + ' found') : (matchedCount + ' items');
         }
 
+        function positionMenu() {
+            const rect = btn.getBoundingClientRect();
+            const spaceBelow = window.innerHeight - rect.bottom;
+            const openUp = (spaceBelow < 280 && rect.top > 280);
+            wrap.classList.toggle('open-up', openUp);
+
+            const menuW = Math.min(Math.max(rect.width, 220), window.innerWidth - 16);
+            const left = Math.max(8, Math.min(rect.left, window.innerWidth - menuW - 8));
+            menu.style.width = menuW + 'px';
+            menu.style.left = left + 'px';
+            menu.style.right = 'auto';
+            if (openUp) {
+                menu.style.top = 'auto';
+                menu.style.bottom = (window.innerHeight - rect.top + 2) + 'px';
+            } else {
+                menu.style.bottom = 'auto';
+                menu.style.top = (rect.bottom + 2) + 'px';
+            }
+        }
+
         function openMenu(initialChar) {
             document.querySelectorAll('.bbms-sselect.open').forEach(function (other) {
                 if (other !== wrap) other.classList.remove('open', 'open-up');
             });
-            const rect = btn.getBoundingClientRect();
-            const spaceBelow = window.innerHeight - rect.bottom;
-            wrap.classList.toggle('open-up', spaceBelow < 280 && rect.top > 280);
+            positionMenu();
             wrap.classList.add('open');
             searchInp.value = initialChar || '';
             buildOptions(searchInp.value);
@@ -365,6 +386,17 @@
                 w.classList.remove('open', 'open-up');
             });
         }
+    });
+    window.addEventListener('scroll', function (e) {
+        if (e.target && e.target.closest && e.target.closest('.bbms-sselect-menu')) return;
+        document.querySelectorAll('.bbms-sselect.open').forEach(function (w) {
+            w.classList.remove('open', 'open-up');
+        });
+    }, true);
+    window.addEventListener('resize', function () {
+        document.querySelectorAll('.bbms-sselect.open').forEach(function (w) {
+            w.classList.remove('open', 'open-up');
+        });
     });
 
     window.initSearchableSelects(document);

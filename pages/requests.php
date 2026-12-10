@@ -429,11 +429,14 @@ if (($_GET['action'] ?? '') === 'new') {
     exit;
 }
 
-$statusFilter = trim((string)($_GET['status'] ?? ''));
+$openOnly = !empty($_GET['open']) || (($_GET['status'] ?? '') === '__open__');
+$statusFilter = $openOnly ? '__open__' : trim((string)($_GET['status'] ?? ''));
 $prioFilter = trim((string)($_GET['priority'] ?? ''));
 $where = ["br.is_deleted = 0"];
 $params = [];
-if ($statusFilter !== '') {
+if ($openOnly) {
+    $where[] = "br.status IN ('Submitted','Pending Approval','Approved','Partially Fulfilled')";
+} elseif ($statusFilter !== '') {
     $where[] = "br.status = ?";
     $params[] = $statusFilter;
 }
@@ -453,9 +456,9 @@ $requests = db_fetch_all(
     $params
 );
 
-$page_title = 'Blood Requests';
+$page_title = $openOnly ? 'People Waiting for Blood (Open Requests)' : 'Blood Requests';
 $page_subtitle = 'Hospital and patient blood component requests, stock verification, and approvals';
-$breadcrumbs = [['label' => 'Hospital Operations'], ['label' => 'Blood Requests']];
+$breadcrumbs = [['label' => 'Hospital Operations'], ['label' => $openOnly ? 'People Waiting for Blood' : 'Blood Requests']];
 $page_actions = has_perm('requests.create') ? '<a href="' . e(url('pages/requests.php?action=new')) . '" class="btn btn-sm btn-blood"><i class="bi bi-plus-circle me-1"></i>New Request</a>' : '';
 include __DIR__ . '/../includes/layout_start.php';
 ?>
@@ -475,6 +478,7 @@ include __DIR__ . '/../includes/layout_start.php';
             <label class="form-label small fw-semibold">Status</label>
             <select name="status" class="form-select form-select-sm">
                 <option value="">All</option>
+                <option value="__open__" <?= $statusFilter === '__open__' ? 'selected' : '' ?>>Open / Waiting Only</option>
                 <?php foreach (['Submitted','Pending Approval','Approved','Partially Fulfilled','Fulfilled','Rejected','Cancelled'] as $st): ?>
                 <option value="<?= $st ?>" <?= $statusFilter === $st ? 'selected' : '' ?>><?= $st ?></option>
                 <?php endforeach; ?>
