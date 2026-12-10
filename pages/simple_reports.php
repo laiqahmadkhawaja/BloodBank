@@ -270,8 +270,8 @@ include __DIR__ . '/../includes/layout_start.php';
 </div>
 <div class="bbms-card">
     <div class="table-responsive">
-        <table class="table table-sm table-hover align-middle mb-0 small">
-            <thead class="table-light"><tr><th>Date</th><th>Voucher #</th><th>Patient / Hospital</th><th>Bags Issued</th><th>Qty</th><th class="text-end">Total</th><th class="text-end">Paid</th><th class="text-end">Due</th><th>Report</th></tr></thead>
+        <table class="table table-sm table-hover align-middle mb-0 small" id="srSalesTable" data-sortable="1">
+            <thead class="table-light"><tr><th>Date</th><th>Voucher #</th><th>Patient / Hospital</th><th>Bags Issued</th><th>Qty</th><th class="text-end">Total</th><th class="text-end">Paid</th><th class="text-end">Due</th><th data-no-sort="1">Report</th></tr></thead>
             <tbody>
                 <?php foreach ($salesRows as $sr): ?>
                 <tr>
@@ -447,8 +447,8 @@ include __DIR__ . '/../includes/layout_start.php';
         <span class="badge bg-primary"><?= count($dueInvoices) ?> Pending</span>
     </div>
     <div class="table-responsive">
-        <table class="table table-sm table-hover align-middle mb-0 small">
-            <thead class="table-light"><tr><th>Date</th><th>Invoice / Voucher</th><th>Patient / Buyer &amp; Hospital</th><th>Bags</th><th class="text-end">Total</th><th class="text-end">Paid</th><th class="text-end text-primary">Receivable Due</th><th class="bbms-no-print">Collect Payment</th></tr></thead>
+        <table class="table table-sm table-hover align-middle mb-0 small" id="srDueTable" data-sortable="1">
+            <thead class="table-light"><tr><th>Date</th><th>Invoice / Voucher</th><th>Patient / Buyer &amp; Hospital</th><th>Bags</th><th class="text-end">Total</th><th class="text-end">Paid</th><th class="text-end text-primary">Receivable Due</th><th class="bbms-no-print" data-no-sort="1">Collect Payment</th></tr></thead>
             <tbody>
                 <?php foreach ($dueInvoices as $di):
                     $diSearch = strtolower(trim(($di['patient_name'] ?? '') . ' ' . ($di['contact_phone'] ?? '') . ' ' . ($di['hospital_name'] ?? '') . ' ' . ($di['invoice_number'] ?? '')));
@@ -579,7 +579,7 @@ include __DIR__ . '/../includes/layout_start.php';
 <?php endif; ?>
 <div class="bbms-card">
     <div class="table-responsive">
-        <table class="table table-sm table-hover align-middle mb-0 small">
+        <table class="table table-sm table-hover align-middle mb-0 small" id="srStockTable" data-sortable="1">
             <thead class="table-light"><tr><th>Bag #</th><th>Blood Group</th><th>Comp</th><th>Screening</th><th>Source (Donor/Vendor)</th><th>Expiry Date</th><th>Days Left</th><th>Status</th></tr></thead>
             <tbody>
                 <?php foreach ($stockRows as $st):

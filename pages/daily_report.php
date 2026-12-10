@@ -372,15 +372,15 @@ include __DIR__ . '/../includes/layout_start.php';
                 <span><i class="bi bi-box-arrow-up-right text-danger me-2"></i>Stock Out / Blood Issued (<?= (int)$totals['bags_out'] ?> Bags in <?= count($summary['stock_out_rows']) ?> Entries)</span>
                 <a href="<?= e(url('pages/quick_issue.php')) ?>" class="btn btn-sm btn-outline-danger py-0 px-2 bbms-no-print">+ Patient Issue</a>
             </div>
-            <div class="table-responsive">
-                <table class="table table-sm table-hover align-middle mb-0 small">
+            <div class="table-responsive bbms-scroll-table">
+                <table class="table table-sm table-hover align-middle mb-0 small" id="drStockOutTable" data-sortable="1">
                     <thead class="table-light">
-                        <tr><th>Time</th><th>Patient / Hospital</th><th>Bags</th><th class="text-end">Total</th><th class="text-end">Paid</th><th class="text-end">Due</th><th class="bbms-no-print">Print</th></tr>
+                        <tr><th>Time</th><th>Patient / Hospital</th><th>Bags</th><th class="text-end">Total</th><th class="text-end">Paid</th><th class="text-end">Due</th><th class="bbms-no-print" data-no-sort="1">Print</th></tr>
                     </thead>
                     <tbody>
                         <?php foreach ($summary['stock_out_rows'] as $so): ?>
                         <tr>
-                            <td>
+                            <td data-sort-val="<?= (int)strtotime($so['issue_datetime']) ?>">
                                 <div><?= e(date('h:i A', strtotime($so['issue_datetime']))) ?></div>
                                 <small class="text-muted"><?= e($so['voucher_number']) ?></small>
                             </td>
@@ -428,8 +428,8 @@ include __DIR__ . '/../includes/layout_start.php';
                 <span><i class="bi bi-box-arrow-in-down text-primary me-2"></i>Stock In / Purchases &amp; Donations (<?= (int)$totals['bags_in'] ?> Bags)</span>
                 <a href="<?= e(url('pages/stock_purchase.php')) ?>" class="btn btn-sm btn-outline-primary py-0 px-2 bbms-no-print">+ Stock In</a>
             </div>
-            <div class="table-responsive">
-                <table class="table table-sm table-hover align-middle mb-0 small">
+            <div class="table-responsive bbms-scroll-table">
+                <table class="table table-sm table-hover align-middle mb-0 small" id="drStockInTable" data-sortable="1">
                     <thead class="table-light">
                         <tr><th>Time</th><th>Bag #</th><th>Group / Comp</th><th>Source</th><th>Status</th></tr>
                     </thead>
@@ -438,10 +438,11 @@ include __DIR__ . '/../includes/layout_start.php';
                             $dispBag = bbms_display_bag_no($si['barcode']);
                             $bg = $si['confirmed_blood_group'] ?: $si['initial_blood_group'];
                             $isPendingUnit = ($si['inventory_status'] === 'Testing Pending' && (int)$si['is_quarantined'] === 1);
-                            $srcType = $si['donor_type'] === 'External Purchase' ? 'Purchase' : (stripos((string)$si['notes'], 'Separation Only') !== false ? 'Separation' : 'Donor');
+                            $isSepUnit = (($si['donation_type'] ?? '') === 'Separation Only' || stripos((string)$si['notes'], 'Separation Only') !== false);
+                            $srcType = $isSepUnit ? 'Separation' : ($si['donor_type'] === 'External Purchase' ? 'Purchase' : 'Donor');
                         ?>
                         <tr>
-                            <td><?= e(date('h:i A', strtotime($si['collection_datetime']))) ?></td>
+                            <td data-sort-val="<?= (int)strtotime($si['collection_datetime'] ?: $si['created_at']) ?>"><?= e(date('h:i A', strtotime($si['collection_datetime']))) ?></td>
                             <td><?= $dispBag !== '' ? '<code>' . e($dispBag) . '</code>' : '<span class="text-muted">—</span>' ?></td>
                             <td><?= blood_group_badge($bg) ?> <span class="badge bg-light text-dark border"><?= e($si['comp_short']) ?></span></td>
                             <td>
@@ -469,8 +470,8 @@ include __DIR__ . '/../includes/layout_start.php';
                 <span><i class="bi bi-cash-coin text-success me-2"></i>Cash &amp; Bank Collected (<?= count($summary['payment_rows']) ?> Receipts)</span>
                 <span class="badge bg-success"><?= format_money($totals['cash_in'] + $totals['bank_in']) ?></span>
             </div>
-            <div class="table-responsive">
-                <table class="table table-sm table-hover align-middle mb-0 small">
+            <div class="table-responsive bbms-scroll-table">
+                <table class="table table-sm table-hover align-middle mb-0 small" id="drPaymentsTable" data-sortable="1">
                     <thead class="table-light">
                         <tr><th>Receipt #</th><th>Party / Patient</th><th>Method</th><th class="text-end">Amount</th></tr>
                     </thead>
@@ -506,8 +507,8 @@ include __DIR__ . '/../includes/layout_start.php';
                 <span><i class="bi bi-receipt-cutoff text-danger me-2"></i>Expenses, Stock Purchases &amp; Payables (<?= count($summary['expense_rows']) ?>)</span>
                 <span class="badge bg-danger"><?= format_money($totals['cash_out'] + $totals['bank_out'] + $totals['payable_due']) ?></span>
             </div>
-            <div class="table-responsive">
-                <table class="table table-sm table-hover align-middle mb-0 small">
+            <div class="table-responsive bbms-scroll-table">
+                <table class="table table-sm table-hover align-middle mb-0 small" id="drExpensesTable" data-sortable="1">
                     <thead class="table-light">
                         <tr><th>Code</th><th>Vendor / Details</th><th>Mode</th><th class="text-end">Amount</th></tr>
                     </thead>
@@ -545,8 +546,8 @@ include __DIR__ . '/../includes/layout_start.php';
                 <span><i class="bi bi-layers-half text-danger me-2"></i>Separation Only Orders (<?= count($summary['separation_rows']) ?>)</span>
                 <span class="badge bg-dark"><?= format_money($totals['separation_fees']) ?></span>
             </div>
-            <div class="table-responsive">
-                <table class="table table-sm align-middle mb-0 small">
+            <div class="table-responsive bbms-scroll-table">
+                <table class="table table-sm align-middle mb-0 small" id="drSepTable" data-sortable="1">
                     <thead class="table-light"><tr><th>Code</th><th>Hospital</th><th>Qty / Group</th><th>Issued / Reserved</th><th class="text-end">Fee</th></tr></thead>
                     <tbody>
                         <?php foreach ($summary['separation_rows'] as $sp): ?>
@@ -570,8 +571,8 @@ include __DIR__ . '/../includes/layout_start.php';
             <div class="bbms-card-header">
                 <span><i class="bi bi-box2-heart text-primary me-2"></i>Consumable Items Used / Added (<?= count($summary['consumable_movements']) ?>)</span>
             </div>
-            <div class="table-responsive">
-                <table class="table table-sm align-middle mb-0 small">
+            <div class="table-responsive bbms-scroll-table">
+                <table class="table table-sm align-middle mb-0 small" id="drConsTable" data-sortable="1">
                     <thead class="table-light"><tr><th>Time</th><th>Item</th><th>Type</th><th class="text-end">Change</th><th class="text-end">Balance</th></tr></thead>
                     <tbody>
                         <?php foreach ($summary['consumable_movements'] as $cm): ?>

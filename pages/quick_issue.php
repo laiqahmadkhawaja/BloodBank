@@ -190,7 +190,7 @@ include __DIR__ . '/../includes/layout_start.php';
                                 data-due="<?= e(number_format($hpDue, 2, '.', '')) ?>"
                                 data-code="<?= e($hp['hospital_code']) ?>"
                                 data-khata="<?= e(url('pages/party_ledger.php?mode=hospital&key=' . (int)$hp['id'])) ?>">
-                            [Hospital] <?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= $hpPhone ? ' — ' . e($hpPhone) : '' ?><?= $hpDue > 0 ? ' [Due: PKR ' . number_format($hpDue, 0) . ']' : '' ?>
+                            <?= e($hp['hospital_name']) ?> (Hospital) [<?= e($hp['hospital_code']) ?>]<?= $hpPhone ? ' — ' . e($hpPhone) : '' ?><?= $hpDue > 0 ? ' [Due: PKR ' . number_format($hpDue, 0) . ']' : '' ?>
                         </option>
                         <?php endforeach; ?>
                         </optgroup>

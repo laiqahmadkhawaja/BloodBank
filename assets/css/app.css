@@ -383,3 +383,43 @@ html, body {
     font-size: 0.82rem;
     color: #64748b;
 }
+
+/* Sortable DataTable Column Headers */
+th.bbms-th-sort {
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+    transition: background-color 0.12s ease;
+}
+th.bbms-th-sort:hover {
+    background-color: #e2e8f0 !important;
+}
+.bbms-sort-icon {
+    display: inline-block;
+    margin-left: 0.3rem;
+    font-size: 0.72em;
+    opacity: 0.45;
+    vertical-align: middle;
+}
+th.bbms-th-sort.sort-asc .bbms-sort-icon,
+th.bbms-th-sort.sort-desc .bbms-sort-icon {
+    opacity: 1;
+    color: #dc2626;
+}
+
+/* Scrollable Data Table Containers (sticky header on screen, full expansion on print) */
+.bbms-scroll-table {
+    max-height: 340px;
+    overflow-y: auto;
+}
+.bbms-scroll-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+}
+@media print {
+    .bbms-scroll-table {
+        max-height: none !important;
+        overflow: visible !important;
+    }
+}

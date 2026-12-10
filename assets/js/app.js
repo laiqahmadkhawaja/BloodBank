@@ -539,4 +539,108 @@
         });
     };
     window.initPkDates(document);
+
+    // Lightweight Click-to-Sort DataTable Columns (table[data-sortable="1"])
+    window.initSortableTables = function (root) {
+        (root || document).querySelectorAll('table[data-sortable="1"]').forEach(function (tbl) {
+            if (tbl.dataset.sortWired === '1') return;
+            tbl.dataset.sortWired = '1';
+
+            const thead = tbl.tHead;
+            const tbody = tbl.tBodies && tbl.tBodies[0];
+            if (!thead || !tbody) return;
+            const hdrRow = thead.rows[thead.rows.length - 1];
+            if (!hdrRow) return;
+
+            const ths = Array.from(hdrRow.cells);
+            const initCol = tbl.hasAttribute('data-init-sort-col') ? parseInt(tbl.getAttribute('data-init-sort-col'), 10) : -1;
+            const initDir = tbl.getAttribute('data-init-sort-dir') === 'desc' ? 'desc' : 'asc';
+
+            function extractVal(td) {
+                if (!td) return { num: NaN, str: '' };
+                const raw = td.hasAttribute('data-sort-val')
+                    ? td.getAttribute('data-sort-val')
+                    : td.textContent.trim();
+                const cleaned = raw.replace(/,/g, '').trim();
+                if (/^[+-]?\d+(\.\d+)?$/.test(cleaned)) {
+                    return { num: parseFloat(cleaned), str: raw.toLowerCase() };
+                }
+                const moneyMatch = cleaned.match(/^(?:PKR|Rs\.?|USD|\$)?\s*([+-]?\d+(?:\.\d+)?)(?:\s|$)/i);
+                if (moneyMatch) {
+                    return { num: parseFloat(moneyMatch[1]), str: raw.toLowerCase() };
+                }
+                return { num: NaN, str: raw.toLowerCase() };
+            }
+
+            function sortByColumn(colIdx, dir) {
+                const allRows = Array.from(tbody.rows);
+                const emptyRows = allRows.filter(function (r) {
+                    return r.cells.length === 1 && r.cells[0].colSpan > 1;
+                });
+                const dataRows = allRows.filter(function (r) {
+                    return !(r.cells.length === 1 && r.cells[0].colSpan > 1);
+                });
+
+                dataRows.sort(function (a, b) {
+                    const va = extractVal(a.cells[colIdx]);
+                    const vb = extractVal(b.cells[colIdx]);
+                    let cmp = 0;
+                    if (!isNaN(va.num) && !isNaN(vb.num)) {
+                        cmp = va.num - vb.num;
+                    } else {
+                        cmp = va.str.localeCompare(vb.str, undefined, { numeric: true, sensitivity: 'base' });
+                    }
+                    return dir === 'desc' ? -cmp : cmp;
+                });
+
+                dataRows.forEach(function (r) { tbody.appendChild(r); });
+                emptyRows.forEach(function (r) { tbody.appendChild(r); });
+
+                ths.forEach(function (th, i) {
+                    const icon = th.querySelector('.bbms-sort-icon');
+                    th.classList.remove('sort-asc', 'sort-desc');
+                    if (icon) {
+                        if (i === colIdx) {
+                            th.classList.add(dir === 'desc' ? 'sort-desc' : 'sort-asc');
+                            th.dataset.sortDir = dir;
+                            icon.textContent = dir === 'desc' ? '▼' : '▲';
+                        } else {
+                            delete th.dataset.sortDir;
+                            icon.textContent = '⇅';
+                        }
+                    }
+                });
+            }
+
+            ths.forEach(function (th, idx) {
+                if (th.getAttribute('data-no-sort') === '1') return;
+                th.classList.add('bbms-th-sort');
+                th.setAttribute('role', 'button');
+                th.setAttribute('tabindex', '0');
+                const icon = document.createElement('span');
+                icon.className = 'bbms-sort-icon';
+                if (idx === initCol) {
+                    th.classList.add(initDir === 'desc' ? 'sort-desc' : 'sort-asc');
+                    th.dataset.sortDir = initDir;
+                    icon.textContent = initDir === 'desc' ? '▼' : '▲';
+                } else {
+                    icon.textContent = '⇅';
+                }
+                th.appendChild(icon);
+
+                function trigger() {
+                    const nextDir = th.dataset.sortDir === 'asc' ? 'desc' : 'asc';
+                    sortByColumn(idx, nextDir);
+                }
+                th.addEventListener('click', trigger);
+                th.addEventListener('keydown', function (e) {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        trigger();
+                    }
+                });
+            });
+        });
+    };
+    window.initSortableTables(document);
 })();

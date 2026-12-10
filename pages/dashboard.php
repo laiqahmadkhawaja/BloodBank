@@ -417,7 +417,7 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                 <div class="border rounded p-2 bg-light-subtle h-100">
                     <div class="small text-muted">Stock In</div>
                     <div class="fs-4 fw-bold text-primary"><?= (int)($progTotals['bags_in'] ?? 0) ?> <span class="small fw-normal">Bags</span></div>
-                    <div class="text-muted" style="font-size:0.72rem;">Buy: <?= (int)($progTotals['bags_in_purchased'] ?? 0) ?> &bull; Donor/Sep: <?= (int)($progTotals['bags_in_donated'] ?? 0) ?></div>
+                    <div class="text-muted" style="font-size:0.72rem;">Buy: <?= (int)($progTotals['bags_in_purchased'] ?? 0) ?> &bull; Donor: <?= max(0, (int)($progTotals['bags_in_donated'] ?? 0) - (int)($progTotals['bags_in_separation'] ?? 0)) ?> &bull; Sep: <?= (int)($progTotals['bags_in_separation'] ?? 0) ?></div>
                 </div>
             </div>
             <div class="col-6 col-md-3">
@@ -443,22 +443,84 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
             </div>
         </div>
 
-        <div class="table-responsive">
-            <table class="table table-sm table-hover align-middle mb-0 small">
-                <thead class="table-light">
+        <?php
+        $activityTimeline = [];
+        foreach (($dailyProgress['stock_out_rows'] ?? []) as $po) {
+            $ts = (int)strtotime((string)$po['issue_datetime']);
+            $isSepOut = !empty($po['sep_code']);
+            $activityTimeline[] = [
+                'sort_ts' => $ts,
+                'sort_seq' => 200000 + (int)$po['issue_id'],
+                'kind' => $isSepOut ? 'sep_out' : 'out',
+                'is_sep' => $isSepOut,
+                'row' => $po,
+            ];
+        }
+        foreach (($dailyProgress['stock_in_rows'] ?? []) as $pi) {
+            $ts = (int)strtotime((string)($pi['collection_datetime'] ?: $pi['created_at']));
+            $isSepIn = (($pi['donation_type'] ?? '') === 'Separation Only' || stripos((string)($pi['notes'] ?? ''), 'Separation Only') !== false);
+            $activityTimeline[] = [
+                'sort_ts' => $ts,
+                'sort_seq' => 100000 + (int)$pi['id'],
+                'kind' => $isSepIn ? 'sep_in' : 'in',
+                'is_sep' => $isSepIn,
+                'row' => $pi,
+            ];
+        }
+        foreach (($dailyProgress['separation_rows'] ?? []) as $sp) {
+            if (!empty($sp['issue_id'])) {
+                continue;
+            }
+            $ts = (int)strtotime((string)$sp['created_at']);
+            $activityTimeline[] = [
+                'sort_ts' => $ts,
+                'sort_seq' => 300000 + (int)$sp['id'],
+                'kind' => 'sep_order',
+                'is_sep' => true,
+                'row' => $sp,
+            ];
+        }
+        usort($activityTimeline, static function (array $a, array $b): int {
+            $c = $a['sort_ts'] <=> $b['sort_ts'];
+            return $c !== 0 ? $c : ($a['sort_seq'] <=> $b['sort_seq']);
+        });
+        ?>
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2 bbms-no-print">
+            <div class="btn-group btn-group-sm" role="group" id="dashActFilterBtns">
+                <button type="button" class="btn btn-dark active" data-act-filter="all">All (<?= count($activityTimeline) ?>)</button>
+                <button type="button" class="btn btn-outline-primary" data-act-filter="in">Stock In</button>
+                <button type="button" class="btn btn-outline-danger" data-act-filter="out">Stock Out</button>
+                <button type="button" class="btn btn-outline-warning text-dark" data-act-filter="sep">Separation (<?= (int)($progTotals['separation_count'] ?? 0) ?>)</button>
+            </div>
+            <input type="text" id="dashActSearch" class="form-control form-control-sm" style="width:195px;" placeholder="Filter patient, bag, time...">
+        </div>
+        <div class="table-responsive bbms-scroll-table">
+            <table id="dashActivityTable" class="table table-sm table-hover align-middle mb-0 small" data-sortable="1" data-init-sort-col="0" data-init-sort-dir="asc">
+                <thead class="table-light sticky-top">
                     <tr><th>Time</th><th>Type</th><th>Patient / Source</th><th>Blood / Bags</th><th class="text-end">Amount / Status</th></tr>
                 </thead>
                 <tbody>
-                    <?php
-                    $previewOut = array_slice($dailyProgress['stock_out_rows'] ?? [], 0, 4);
-                    $previewIn = array_slice($dailyProgress['stock_in_rows'] ?? [], 0, 4);
-                    foreach ($previewOut as $po): ?>
-                    <tr>
-                        <td><?= e(date('h:i A', strtotime($po['issue_datetime']))) ?></td>
-                        <td><span class="badge bg-danger-subtle text-danger">Stock Out</span></td>
-                        <td><div class="fw-semibold"><?= e($po['patient_name']) ?></div><small class="text-muted"><?= e($po['hospital_name']) ?></small></td>
-                        <td><?= (int)$po['bag_qty'] ?> Bag(s) &bull; <small><?= e(bbms_format_bags_list($po['bags_list'] ?? '')) ?></small></td>
-                        <td class="text-end fw-semibold">
+                    <?php foreach ($activityTimeline as $act):
+                        $ts = (int)$act['sort_ts'];
+                        if ($act['kind'] === 'out' || $act['kind'] === 'sep_out'):
+                            $po = $act['row'];
+                            $typeLabel = $act['is_sep'] ? 'Separation Out' : 'Stock Out';
+                            $bagsStr = bbms_format_bags_list($po['bags_list'] ?? '');
+                            $filterCat = $act['is_sep'] ? 'sep out' : 'out';
+                            $searchStr = strtolower($typeLabel . ' ' . $po['patient_name'] . ' ' . $po['hospital_name'] . ' ' . $bagsStr . ' ' . ($po['sep_code'] ?? '') . ' ' . date('h:i A', $ts));
+                    ?>
+                    <tr class="dash-act-row" data-act-cat="<?= e($filterCat) ?>" data-search="<?= e($searchStr) ?>">
+                        <td class="text-nowrap" data-sort-val="<?= $ts ?>"><?= e(date('h:i A', $ts)) ?></td>
+                        <td data-sort-val="<?= e($typeLabel) ?>">
+                            <span class="badge bg-danger-subtle text-danger">Stock Out</span>
+                            <?php if ($act['is_sep']): ?><span class="badge bg-warning text-dark ms-1">Separation</span><?php endif; ?>
+                        </td>
+                        <td data-sort-val="<?= e(strtolower($po['patient_name'] ?: $po['hospital_name'])) ?>">
+                            <div class="fw-semibold"><?= e($po['patient_name']) ?></div>
+                            <small class="text-muted"><?= e($po['hospital_name']) ?><?= !empty($po['sep_code']) ? ' &bull; ' . e($po['sep_code']) : '' ?></small>
+                        </td>
+                        <td data-sort-val="<?= e(strtolower($bagsStr)) ?>"><?= (int)$po['bag_qty'] ?> Bag(s) &bull; <small><?= e($bagsStr) ?></small></td>
+                        <td class="text-end fw-semibold" data-sort-val="<?= e(number_format((float)$po['total_amount'], 2, '.', '')) ?>">
                             <div><?= format_money($po['total_amount']) ?><?= (float)$po['balance_amount'] > 0 ? ' <span class="text-danger">(Due ' . format_money($po['balance_amount']) . ')</span>' : '' ?></div>
                             <?php if (has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
                             <div class="mt-1 bbms-no-print">
@@ -472,20 +534,48 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                             <?php endif; ?>
                         </td>
                     </tr>
-                    <?php endforeach;
-                    foreach ($previewIn as $pi):
-                        $piBg = $pi['confirmed_blood_group'] ?: $pi['initial_blood_group'];
+                    <?php elseif ($act['kind'] === 'in' || $act['kind'] === 'sep_in'):
+                            $pi = $act['row'];
+                            $piBg = $pi['confirmed_blood_group'] ?: $pi['initial_blood_group'];
+                            $dispBagPi = bbms_display_bag_no($pi['barcode'] ?? '');
+                            $srcLbl = $act['is_sep'] ? 'Separation Only' : ($pi['donor_type'] === 'External Purchase' ? 'Purchase' : 'Donor');
+                            $typeLabel = $act['is_sep'] ? 'Separation In' : 'Stock In';
+                            $filterCat = $act['is_sep'] ? 'sep in' : 'in';
+                            $searchStr = strtolower($typeLabel . ' ' . $pi['source_name'] . ' ' . $srcLbl . ' ' . $piBg . ' ' . $pi['comp_short'] . ' ' . $dispBagPi . ' ' . date('h:i A', $ts));
                     ?>
-                    <tr>
-                        <td><?= e(date('h:i A', strtotime($pi['collection_datetime']))) ?></td>
-                        <td><span class="badge bg-primary-subtle text-primary">Stock In</span></td>
-                        <td><div class="fw-semibold"><?= e($pi['source_name']) ?></div><small class="text-muted"><?= e($pi['donor_type'] === 'External Purchase' ? 'Purchase' : 'Donor / Sep') ?></small></td>
-                        <td><?= blood_group_badge($piBg) ?> <span class="badge bg-light text-dark border"><?= e($pi['comp_short']) ?></span></td>
-                        <td class="text-end"><?= status_badge($pi['inventory_status']) ?></td>
+                    <tr class="dash-act-row" data-act-cat="<?= e($filterCat) ?>" data-search="<?= e($searchStr) ?>">
+                        <td class="text-nowrap" data-sort-val="<?= $ts ?>"><?= e(date('h:i A', $ts)) ?></td>
+                        <td data-sort-val="<?= e($typeLabel) ?>">
+                            <span class="badge bg-primary-subtle text-primary">Stock In</span>
+                            <?php if ($act['is_sep']): ?><span class="badge bg-warning text-dark ms-1">Separation</span><?php endif; ?>
+                        </td>
+                        <td data-sort-val="<?= e(strtolower($pi['source_name'])) ?>">
+                            <div class="fw-semibold"><?= e($pi['source_name']) ?></div>
+                            <small class="text-muted"><?= e($srcLbl) ?></small>
+                        </td>
+                        <td data-sort-val="<?= e(strtolower($piBg . ' ' . $pi['comp_short'])) ?>">
+                            <?= blood_group_badge($piBg) ?> <span class="badge bg-light text-dark border"><?= e($pi['comp_short']) ?></span>
+                            <?= $dispBagPi !== '' ? '<small class="text-muted ms-1">' . e($dispBagPi) . '</small>' : '' ?>
+                        </td>
+                        <td class="text-end" data-sort-val="<?= e($pi['inventory_status']) ?>"><?= status_badge($pi['inventory_status']) ?></td>
                     </tr>
-                    <?php endforeach;
-                    if (empty($previewOut) && empty($previewIn)): ?>
-                    <tr><td colspan="5" class="text-center text-muted py-3">No Stock In or Stock Out recorded on <?= e(format_date($progressDate)) ?>.</td></tr>
+                    <?php else:
+                            $sp = $act['row'];
+                            $searchStr = strtolower('separation ' . $sp['sep_code'] . ' ' . $sp['hospital_name'] . ' ' . ($sp['blood_group'] ?? '') . ' ' . date('h:i A', $ts));
+                    ?>
+                    <tr class="dash-act-row" data-act-cat="sep" data-search="<?= e($searchStr) ?>">
+                        <td class="text-nowrap" data-sort-val="<?= $ts ?>"><?= e(date('h:i A', $ts)) ?></td>
+                        <td data-sort-val="Separation"><span class="badge bg-warning text-dark">Separation</span></td>
+                        <td data-sort-val="<?= e(strtolower($sp['hospital_name'])) ?>">
+                            <div class="fw-semibold"><?= e($sp['hospital_name']) ?></div>
+                            <small class="text-muted"><?= e($sp['sep_code']) ?></small>
+                        </td>
+                        <td><?= (int)$sp['quantity'] ?> Bag(s) &bull; <small>Resv: <?= e($sp['reserved_components'] ?: 'None') ?></small></td>
+                        <td class="text-end fw-semibold" data-sort-val="<?= e(number_format((float)$sp['fee_amount'], 2, '.', '')) ?>"><?= format_money($sp['fee_amount']) ?> <small class="text-muted">(<?= e($sp['payment_method']) ?>)</small></td>
+                    </tr>
+                    <?php endif; endforeach;
+                    if (empty($activityTimeline)): ?>
+                    <tr><td colspan="5" class="text-center text-muted py-3">No Stock In, Stock Out, or Separation recorded on <?= e(format_date($progressDate)) ?>.</td></tr>
                     <?php endif; ?>
                 </tbody>
             </table>
@@ -496,6 +586,37 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
         </div>
     </div>
 </div>
+<?php
+$extra_scripts = '<script>
+document.addEventListener("DOMContentLoaded", function(){
+    const btnsWrap = document.getElementById("dashActFilterBtns");
+    const searchInp = document.getElementById("dashActSearch");
+    let curCat = "all";
+    function applyActFilter() {
+        const q = (searchInp ? searchInp.value : "").trim().toLowerCase();
+        document.querySelectorAll("#dashActivityTable tr.dash-act-row").forEach(function(tr){
+            const cats = (tr.getAttribute("data-act-cat") || "").split(" ");
+            const okCat = (curCat === "all") || cats.indexOf(curCat) !== -1;
+            const okTxt = !q || (tr.getAttribute("data-search") || "").indexOf(q) !== -1;
+            tr.style.display = (okCat && okTxt) ? "" : "none";
+        });
+    }
+    if (btnsWrap) {
+        btnsWrap.querySelectorAll("[data-act-filter]").forEach(function(b){
+            b.addEventListener("click", function(){
+                curCat = b.getAttribute("data-act-filter") || "all";
+                btnsWrap.querySelectorAll("[data-act-filter]").forEach(function(x){
+                    x.classList.remove("active");
+                });
+                b.classList.add("active");
+                applyActFilter();
+            });
+        });
+    }
+    if (searchInp) searchInp.addEventListener("input", applyActFilter);
+});
+</script>';
+?>
 
 <?php else: ?>
 <!-- FULL ERP & LABORATORY ANALYTICS DASHBOARD -->

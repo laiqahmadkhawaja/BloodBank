@@ -2325,6 +2325,7 @@ function bbms_get_daily_working_summary(
         'bags_in' => count($stockInRows),
         'bags_in_purchased' => 0,
         'bags_in_donated' => 0,
+        'bags_in_separation' => 0,
         'bags_in_pending' => 0,
         'bags_out' => 0,
         'out_tx_count' => count($stockOutRows),
@@ -2351,8 +2352,15 @@ function bbms_get_daily_working_summary(
 
     foreach ($stockInRows as $si) {
         $bg = $si['confirmed_blood_group'] ?: $si['initial_blood_group'];
-        if (($si['donation_type'] ?? '') === 'Separation Only' || stripos((string)$si['notes'], 'Separation Only') !== false) {
+        $isSepIn = (($si['donation_type'] ?? '') === 'Separation Only' || stripos((string)$si['notes'], 'Separation Only') !== false);
+        if ($isSepIn) {
             $groupMovement['SEPARATION_ONLY']['in']++;
+            $totals['bags_in_separation']++;
+            $totals['bags_in_donated']++;
+        } elseif ($si['donor_type'] === 'External Purchase') {
+            $totals['bags_in_purchased']++;
+        } else {
+            $totals['bags_in_donated']++;
         }
         if ($si['comp_code'] === 'FFP' || $bg === 'FFP') {
             $groupMovement['FFP']['in']++;
@@ -2361,11 +2369,6 @@ function bbms_get_daily_working_summary(
         }
         if ($si['inventory_status'] === 'Testing Pending' && (int)$si['is_quarantined'] === 1) {
             $totals['bags_in_pending']++;
-        }
-        if ($si['donor_type'] === 'External Purchase') {
-            $totals['bags_in_purchased']++;
-        } else {
-            $totals['bags_in_donated']++;
         }
     }
 

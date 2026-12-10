@@ -799,7 +799,7 @@ include __DIR__ . '/../includes/layout_start.php';
         <span class="badge bg-dark" id="plPartyCount"><?= count($filteredUnified) ?> Parties</span>
     </div>
     <div class="table-responsive">
-        <table class="table table-sm table-hover align-middle mb-0 small" id="plUnifiedTable">
+        <table class="table table-sm table-hover align-middle mb-0 small" id="plUnifiedTable" data-sortable="1">
             <thead class="table-light">
                 <tr>
                     <th style="width:45px;">#</th>
@@ -809,7 +809,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <th class="text-end text-primary">Receivable (لینے ہیں)</th>
                     <th class="text-end text-danger">Payable (دینے ہیں)</th>
                     <th class="text-end">Net</th>
-                    <th>Combined Khata</th>
+                    <th data-no-sort="1">Combined Khata</th>
                 </tr>
             </thead>
             <tbody>
