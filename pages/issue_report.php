@@ -52,6 +52,12 @@ foreach ($items as &$it) {
         if (!empty($ov['bag_number'])) {
             $it['unit_barcode'] = $ov['bag_number'];
         }
+        if (!empty($ov['component_label'])) {
+            $it['_ov_comp'] = $ov['component_label'];
+        }
+        if (!empty($ov['volume_ml']) && (int)$ov['volume_ml'] > 0) {
+            $it['_ov_vol_ml'] = (int)$ov['volume_ml'];
+        }
     }
     $it['_method'] = bbms_unit_screening_method((int)$it['blood_unit_id']);
     $it['_tests'] = db_fetch_all(
@@ -133,7 +139,15 @@ if (!empty($donorAgeSexes)) {
 $unitCount = max(1, count($items));
 $pintWords = [1 => 'ONE PINT', 2 => 'TWO PINTS', 3 => 'THREE PINTS', 4 => 'FOUR PINTS', 5 => 'FIVE PINTS', 6 => 'SIX PINTS'];
 $pintPhrase = $pintWords[$unitCount] ?? ($unitCount . ' PINTS');
-$compCodes = array_values(array_unique(array_map(fn($i) => ($i['comp_code'] ?? 'WB') === 'WB' ? 'F.W.B' : $i['comp_code'], $items)));
+$totalOvVolMl = 0;
+foreach ($items as $itVol) {
+    $totalOvVolMl += (int)($itVol['_ov_vol_ml'] ?? 0);
+}
+$qtyPhrase = ($totalOvVolMl > 0) ? ($totalOvVolMl . ' ML') : $pintPhrase;
+$compCodes = array_values(array_unique(array_map(
+    fn($i) => !empty($i['_ov_comp']) ? $i['_ov_comp'] : (($i['comp_code'] ?? 'WB') === 'WB' ? 'F.W.B' : $i['comp_code']),
+    $items
+)));
 $compLabel = !empty($compCodes) ? implode(' / ', $compCodes) : 'F.W.B';
 
 // Build clean screening rows matching Image 2 (HbsAG, ANTI HCV, ANTI HIV, SYPHILIS, MALARIA, etc.)
@@ -551,12 +565,12 @@ include __DIR__ . '/../includes/layout_start.php';
         </div>
         <div class="cm-compat">
             <?php if ($isWithoutCrossmatch): ?>
-                ISSUE <?= e($pintPhrase) ?> OF <?= e($compLabel) ?> AFTER GROUPING AND SCREENING &mdash; WITHOUT CROSS MATCH.
+                ISSUE <?= e($qtyPhrase) ?> OF <?= e($compLabel) ?> AFTER GROUPING AND SCREENING &mdash; WITHOUT CROSS MATCH.
             <?php else:
                 if (stripos($compatNote, 'ONE PINT') !== false) {
-                    $resolvedCompat = str_ireplace(['ONE PINT', 'F.W.B'], [$pintPhrase, $compLabel], $compatNote);
+                    $resolvedCompat = str_ireplace(['ONE PINT', 'F.W.B'], [$qtyPhrase, $compLabel], $compatNote);
                 } else {
-                    $resolvedCompat = "ISSUE {$pintPhrase} OF {$compLabel} — {$compatNote}";
+                    $resolvedCompat = "ISSUE {$qtyPhrase} OF {$compLabel} — {$compatNote}";
                 }
             ?>
                 <?= e($resolvedCompat) ?>

@@ -65,6 +65,10 @@ if (empty($hospitals) && empty($patients)) {
     $initMode = 'bulk_sale';
 }
 $preselectParty = trim((string)($_GET['party'] ?? ''));
+$preselectBg = trim((string)($_GET['blood_group'] ?? ''));
+if ($preselectBg !== '' && !in_array($preselectBg, $bloodGroups, true) && $preselectBg !== 'FFP') {
+    $preselectBg = '';
+}
 $openAddParty = !empty($_GET['add_party']);
 
 $page_title = 'Bulk Stock Out / Party Sale (ہسپتال و پارٹی سیل)';
@@ -219,8 +223,8 @@ include __DIR__ . '/../includes/layout_start.php';
                     <div class="d-flex gap-1 align-items-center flex-wrap">
                         <select id="bsFilterBg" class="form-select form-select-sm" style="width:110px;">
                             <option value="">All Groups</option>
-                            <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>"><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
-                            <option value="FFP">FFP</option>
+                            <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>" <?= $preselectBg === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
+                            <option value="FFP" <?= $preselectBg === 'FFP' ? 'selected' : '' ?>>FFP</option>
                         </select>
                         <input type="text" id="bsFilterTxt" class="form-control form-control-sm" style="width:130px;" placeholder="Bag # / Comp...">
                         <div class="input-group input-group-sm" style="width:135px;" title="Quick-pick top matching bags">
@@ -409,6 +413,7 @@ document.addEventListener("DOMContentLoaded", function(){
     }
     bgF.addEventListener("change", filterBags);
     txtF.addEventListener("input", filterBags);
+    if (bgF.value) filterBags();
 
     document.getElementById("bsBtnPickQty").addEventListener("click", function(){
         const n = Math.max(1, parseInt(document.getElementById("bsQuickQty").value || "1", 10));

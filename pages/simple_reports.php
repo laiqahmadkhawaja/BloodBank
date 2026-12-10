@@ -93,6 +93,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             set_flash('danger', $e->getMessage());
         }
         redirect('pages/simple_reports.php?tab=stock');
+    } elseif ($action === 'cancel_return_issue') {
+        require_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create']);
+        $retTab = in_array((string)($_POST['return_tab'] ?? 'sales'), ['sales', 'due'], true) ? (string)$_POST['return_tab'] : 'sales';
+        $retFrom = bbms_parse_date((string)($_POST['return_from'] ?? ''), date('Y-m-01')) ?: date('Y-m-01');
+        $retTo = bbms_parse_date((string)($_POST['return_to'] ?? ''), date('Y-m-d')) ?: date('Y-m-d');
+        try {
+            $res = bbms_cancel_or_return_issue((int)($_POST['issue_id'] ?? 0), 'Returned / Cancelled from Reports', $uid);
+            set_flash('success', bbms_format_return_issue_flash($res));
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+        }
+        redirect('pages/simple_reports.php?tab=' . urlencode($retTab) . '&from=' . urlencode($retFrom) . '&to=' . urlencode($retTo));
     }
 }
 
@@ -275,6 +287,15 @@ include __DIR__ . '/../includes/layout_start.php';
                         <div class="d-flex gap-1">
                             <a href="<?= e(url('pages/issue_bill.php?id=' . (int)$sr['issue_id'])) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" title="Print Bill"><i class="bi bi-receipt"></i></a>
                             <a href="<?= e(url('pages/issue_report.php?id=' . (int)$sr['issue_id'])) ?>" class="btn btn-sm btn-outline-danger py-0 px-2" title="Print Report"><i class="bi bi-printer"></i></a>
+                            <?php if (has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
+                            <?= bbms_render_return_issue_form(
+                                (int)$sr['issue_id'],
+                                (string)($sr['patient_name'] ?: $sr['hospital_name']),
+                                '<input type="hidden" name="return_tab" value="sales"><input type="hidden" name="return_from" value="' . e($fromDate) . '"><input type="hidden" name="return_to" value="' . e($toDate) . '">',
+                                'btn btn-sm btn-outline-danger py-0 px-2',
+                                'Return'
+                            ) ?>
+                            <?php endif; ?>
                         </div>
                     </td>
                 </tr>
@@ -287,7 +308,55 @@ include __DIR__ . '/../includes/layout_start.php';
 
 <?php elseif ($tab === 'due'):
     $netDue = $totalDueReceivable - $totalDuePayable;
+    $duePartyNames = [];
+    foreach ($dueKhatas as $dk) {
+        $n = trim((string)$dk['name']);
+        if ($n !== '') $duePartyNames[strtolower($n)] = $n;
+        $hn = trim((string)$dk['hospital_name']);
+        if ($hn !== '' && $hn !== 'Walk-In / Direct Counter') $duePartyNames[strtolower($hn)] = $hn;
+    }
+    foreach ($dueInvoices as $di) {
+        $n = trim((string)($di['patient_name'] ?: ''));
+        if ($n !== '') $duePartyNames[strtolower($n)] = $n;
+        $hn = trim((string)($di['hospital_name'] ?? ''));
+        if ($hn !== '' && $hn !== 'Walk-In / Direct Counter') $duePartyNames[strtolower($hn)] = $hn;
+    }
+    foreach ($duePurchases as $dp) {
+        $vn = trim((string)($dp['vendor_name'] ?? ''));
+        if ($vn !== '') $duePartyNames[strtolower($vn)] = $vn;
+    }
+    ksort($duePartyNames);
 ?>
+<div class="bbms-card p-3 mb-3 border border-primary-subtle bbms-no-print">
+    <div class="row g-2 align-items-end">
+        <div class="col-md-5">
+            <label class="form-label small fw-bold text-primary mb-1"><i class="bi bi-search me-1"></i>Search Party (لینے اور دینے والا کھاتہ ایک ساتھ دیکھیں)</label>
+            <select id="duePartySelect" class="form-select form-select-sm" data-searchable="1">
+                <option value="">-- All Due Parties (تمام پارٹیز) --</option>
+                <?php foreach ($duePartyNames as $dpName): ?>
+                <option value="<?= e($dpName) ?>"><?= e($dpName) ?></option>
+                <?php endforeach; ?>
+            </select>
+        </div>
+        <div class="col-md-5">
+            <label class="form-label small fw-semibold mb-1">Or Type Name / Phone / Bag (Live Filter)</label>
+            <input type="text" id="duePartySearch" class="form-control form-control-sm" placeholder="Type party, hospital, or phone...">
+        </div>
+        <div class="col-md-2">
+            <button type="button" id="duePartyReset" class="btn btn-sm btn-outline-secondary w-100">Show All</button>
+        </div>
+    </div>
+    <div id="duePartySummaryBar" class="alert alert-info py-2 px-3 small mt-2 mb-0 d-none d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <div>
+            <strong id="dpsName"></strong> &bull;
+            <span class="text-primary fw-bold">Receivable (لینے ہیں): <span id="dpsRec"></span></span> &bull;
+            <span class="text-danger fw-bold">Payable (دینے ہیں): <span id="dpsPay"></span></span> &bull;
+            <span class="fw-bold">Net: <span id="dpsNet"></span></span>
+        </div>
+        <a href="#" id="dpsKhataLink" class="btn btn-sm btn-primary py-0 px-2">Open Combined Khata</a>
+    </div>
+</div>
+
 <div class="row g-2 mb-3">
     <div class="col-md-4">
         <div class="bbms-stat-card py-2 px-3 border-start border-4 border-primary bg-primary-subtle bg-opacity-10">
@@ -333,8 +402,10 @@ include __DIR__ . '/../includes/layout_start.php';
                 </tr>
             </thead>
             <tbody>
-                <?php foreach ($dueKhatas as $dk): ?>
-                <tr>
+                <?php foreach ($dueKhatas as $dk):
+                    $dkSearch = strtolower(trim($dk['name'] . ' ' . $dk['phone'] . ' ' . $dk['hospital_name']));
+                ?>
+                <tr class="due-filter-row" data-due-section="summary" data-due-party="<?= e(strtolower(trim($dk['name']))) ?>" data-due-amt="<?= e($dk['balance_amount']) ?>" data-due-search="<?= e($dkSearch) ?>">
                     <td>
                         <a href="<?= e(url('pages/party_ledger.php?mode=buyer&key=' . urlencode($dk['key']))) ?>" class="fw-bold text-decoration-none text-dark"><?= e($dk['name']) ?></a>
                         <?= $dk['phone'] !== '' ? '<div class="text-muted" style="font-size:0.72rem;">' . e($dk['phone']) . '</div>' : '' ?>
@@ -379,8 +450,10 @@ include __DIR__ . '/../includes/layout_start.php';
         <table class="table table-sm table-hover align-middle mb-0 small">
             <thead class="table-light"><tr><th>Date</th><th>Invoice / Voucher</th><th>Patient / Buyer &amp; Hospital</th><th>Bags</th><th class="text-end">Total</th><th class="text-end">Paid</th><th class="text-end text-primary">Receivable Due</th><th class="bbms-no-print">Collect Payment</th></tr></thead>
             <tbody>
-                <?php foreach ($dueInvoices as $di): ?>
-                <tr>
+                <?php foreach ($dueInvoices as $di):
+                    $diSearch = strtolower(trim(($di['patient_name'] ?? '') . ' ' . ($di['contact_phone'] ?? '') . ' ' . ($di['hospital_name'] ?? '') . ' ' . ($di['invoice_number'] ?? '')));
+                ?>
+                <tr class="due-filter-row" data-due-section="receivable" data-due-amt="<?= e($di['balance_amount']) ?>" data-due-search="<?= e($diSearch) ?>">
                     <td><?= e(format_date($di['invoice_date'])) ?></td>
                     <td>
                         <code><?= e($di['invoice_number']) ?></code>
@@ -401,16 +474,27 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td class="text-end text-success"><?= format_money($di['paid_amount']) ?></td>
                     <td class="text-end fw-bold text-primary"><?= format_money($di['balance_amount']) ?></td>
                     <td class="bbms-no-print">
-                        <form method="post" class="d-flex gap-1 align-items-center">
-                            <?= csrf_field() ?>
-                            <input type="hidden" name="action" value="collect_due_invoice">
-                            <input type="hidden" name="invoice_id" value="<?= (int)$di['invoice_id'] ?>">
-                            <input type="number" step="0.01" min="0.01" max="<?= e($di['balance_amount']) ?>" name="pay_amount" class="form-control form-control-sm" style="width:90px;" value="<?= e($di['balance_amount']) ?>" required>
-                            <select name="payment_method" class="form-select form-select-sm" style="width:105px;">
-                                <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
-                            </select>
-                            <button type="submit" class="btn btn-sm btn-primary text-nowrap">Collect</button>
-                        </form>
+                        <div class="d-flex gap-1 align-items-center flex-wrap">
+                            <form method="post" class="d-flex gap-1 align-items-center">
+                                <?= csrf_field() ?>
+                                <input type="hidden" name="action" value="collect_due_invoice">
+                                <input type="hidden" name="invoice_id" value="<?= (int)$di['invoice_id'] ?>">
+                                <input type="number" step="0.01" min="0.01" max="<?= e($di['balance_amount']) ?>" name="pay_amount" class="form-control form-control-sm" style="width:90px;" value="<?= e($di['balance_amount']) ?>" required>
+                                <select name="payment_method" class="form-select form-select-sm" style="width:105px;">
+                                    <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
+                                </select>
+                                <button type="submit" class="btn btn-sm btn-primary text-nowrap">Collect</button>
+                            </form>
+                            <?php if (!empty($di['issue_id']) && has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
+                            <?= bbms_render_return_issue_form(
+                                (int)$di['issue_id'],
+                                (string)($di['patient_name'] ?: $di['hospital_name']),
+                                '<input type="hidden" name="return_tab" value="due"><input type="hidden" name="return_from" value="' . e($fromDate) . '"><input type="hidden" name="return_to" value="' . e($toDate) . '">',
+                                'btn btn-sm btn-outline-danger text-nowrap',
+                                'Return Bag'
+                            ) ?>
+                            <?php endif; ?>
+                        </div>
                     </td>
                 </tr>
                 <?php endforeach; ?>
@@ -429,8 +513,10 @@ include __DIR__ . '/../includes/layout_start.php';
         <table class="table table-sm table-hover align-middle mb-0 small">
             <thead class="table-light"><tr><th>Code</th><th>Date</th><th>Supplier</th><th>Description</th><th class="text-end text-danger">Payable Due</th><th class="bbms-no-print">Pay Supplier</th></tr></thead>
             <tbody>
-                <?php foreach ($duePurchases as $dp): ?>
-                <tr>
+                <?php foreach ($duePurchases as $dp):
+                    $dpSearch = strtolower(trim(($dp['vendor_name'] ?? '') . ' ' . ($dp['expense_code'] ?? '') . ' ' . ($dp['description'] ?? '')));
+                ?>
+                <tr class="due-filter-row" data-due-section="payable" data-due-amt="<?= e($dp['amount']) ?>" data-due-search="<?= e($dpSearch) ?>">
                     <td><code><?= e($dp['expense_code']) ?></code></td>
                     <td><?= e(format_date($dp['expense_date'])) ?></td>
                     <td class="fw-semibold"><?= e($dp['vendor_name'] ?: '—') ?></td>
@@ -545,4 +631,63 @@ include __DIR__ . '/../includes/layout_start.php';
 </div>
 <?php endif; ?>
 
-<?php include __DIR__ . '/../includes/layout_end.php'; ?>
+<?php
+$extra_scripts = '';
+if ($tab === 'due') {
+    $extra_scripts = '<script>
+document.addEventListener("DOMContentLoaded", function(){
+    const sel = document.getElementById("duePartySelect");
+    const inp = document.getElementById("duePartySearch");
+    const rst = document.getElementById("duePartyReset");
+    const bar = document.getElementById("duePartySummaryBar");
+    function applyDueFilter(qRaw) {
+        const q = (qRaw || "").trim().toLowerCase();
+        let recSum = 0, paySum = 0;
+        document.querySelectorAll("tr.due-filter-row").forEach(function(tr){
+            const hay = tr.getAttribute("data-due-search") || "";
+            const ok = !q || hay.indexOf(q) !== -1;
+            tr.style.display = ok ? "" : "none";
+            if (ok) {
+                const sec = tr.getAttribute("data-due-section");
+                const amt = parseFloat(tr.getAttribute("data-due-amt") || "0");
+                if (sec === "receivable") recSum += amt;
+                else if (sec === "payable") paySum += amt;
+            }
+        });
+        if (bar) {
+            if (q) {
+                const net = recSum - paySum;
+                document.getElementById("dpsName").textContent = "Party Filter: " + (qRaw || "").trim();
+                document.getElementById("dpsRec").textContent = "PKR " + recSum.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2});
+                document.getElementById("dpsPay").textContent = "PKR " + paySum.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2});
+                document.getElementById("dpsNet").textContent = "PKR " + Math.abs(net).toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2}) + (net >= 0 ? " (Net Receivable)" : " (Net Payable)");
+                document.getElementById("dpsKhataLink").href = ' . json_encode(url('pages/party_ledger.php?mode=all&party=')) . ' + encodeURIComponent((qRaw || "").trim());
+                bar.classList.remove("d-none");
+            } else {
+                bar.classList.add("d-none");
+            }
+        }
+    }
+    if (sel) {
+        sel.addEventListener("change", function(){
+            if (inp) inp.value = this.value;
+            applyDueFilter(this.value);
+        });
+    }
+    if (inp) {
+        inp.addEventListener("input", function(){
+            if (sel && sel.value !== "") { sel.value = ""; sel.dispatchEvent(new Event("bbms:sync")); }
+            applyDueFilter(this.value);
+        });
+    }
+    if (rst) {
+        rst.addEventListener("click", function(){
+            if (inp) inp.value = "";
+            if (sel) { sel.value = ""; sel.dispatchEvent(new Event("bbms:sync")); }
+            applyDueFilter("");
+        });
+    }
+});
+</script>';
+}
+include __DIR__ . '/../includes/layout_end.php'; ?>

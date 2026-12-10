@@ -5,19 +5,24 @@ require_perm('reports.view');
 
 bbms_simple_defaults_ensure();
 
-$mode = in_array($_GET['mode'] ?? 'buyer', ['buyer', 'hospital', 'supplier'], true) ? $_GET['mode'] : 'buyer';
+$modeRaw = (string)($_GET['mode'] ?? 'all');
+$mode = in_array($modeRaw, ['all', 'buyer', 'hospital', 'supplier'], true) ? $modeRaw : 'all';
 $selectedKey = trim((string)($_GET['key'] ?? ''));
+$selectedPartyParam = trim((string)($_GET['party'] ?? ''));
 $searchQ = trim((string)($_GET['q'] ?? ''));
-$dueOnly = !isset($_GET['show']) || $_GET['show'] !== 'all';
+// Default to showing ALL parties in 'all' mode; in 'buyer'/'hospital'/'supplier' respect 'show'
+$dueOnly = ($mode === 'all') ? (($_GET['show'] ?? 'all') === 'due') : (!isset($_GET['show']) || $_GET['show'] !== 'all');
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verify_csrf();
     $action = $_POST['action'] ?? '';
     $uid = (int)current_user()['id'];
+    $returnParty = trim((string)($_POST['return_party'] ?? ''));
 
     if ($action === 'collect_khata_lumpsum') {
         require_any_perm(['finance.create', 'issues.issue']);
-        $postMode = in_array($_POST['mode'] ?? 'buyer', ['buyer', 'hospital'], true) ? $_POST['mode'] : 'buyer';
+        $postModeRaw = (string)($_POST['mode'] ?? 'buyer');
+        $postMode = in_array($postModeRaw, ['buyer', 'hospital'], true) ? $postModeRaw : 'buyer';
         $postKey = trim((string)($_POST['party_key'] ?? ''));
         $payAmt = (float)($_POST['pay_amount'] ?? 0);
         $payMethod = trim((string)($_POST['payment_method'] ?? 'Cash'));
@@ -37,6 +42,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         if ($returnTo === 'due') {
             redirect('pages/simple_reports.php?tab=due');
+        }
+        if ($returnParty !== '') {
+            redirect('pages/party_ledger.php?mode=all&party=' . urlencode($returnParty));
         }
         redirect('pages/party_ledger.php?mode=' . urlencode($postMode) . '&key=' . urlencode($postKey));
     } elseif ($action === 'settle_supplier_expense') {
@@ -79,6 +87,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 set_flash('success', "Settled {$cnt} due bill(s) totaling " . format_money($tot) . " for {$vendorKey} via {$payMethod}.");
             }
         }
+        if ($returnParty !== '') {
+            redirect('pages/party_ledger.php?mode=all&party=' . urlencode($returnParty));
+        }
         redirect('pages/party_ledger.php?mode=supplier&key=' . urlencode($vendorKey));
     } elseif ($action === 'quick_add_hospital') {
         require_any_perm(['issues.issue', 'hospitals.create', 'finance.create']);
@@ -95,67 +106,70 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             set_flash('danger', $e->getMessage());
             redirect('pages/party_ledger.php?mode=hospital&show=all');
         }
+    } elseif ($action === 'add_manual_khata') {
+        require_any_perm(['issues.issue', 'hospitals.create', 'finance.create', 'inventory.create']);
+        try {
+            $pName = trim((string)($_POST['party_name'] ?? ''));
+            $pPhone = trim((string)($_POST['party_phone'] ?? ''));
+            $eTypeRaw = (string)($_POST['entry_type'] ?? 'none');
+            $eType = in_array($eTypeRaw, ['none', 'receivable', 'payable'], true) ? $eTypeRaw : 'none';
+            $amt = max(0, (float)($_POST['amount'] ?? 0));
+            $desc = trim((string)($_POST['description'] ?? ''));
+            $res = bbms_add_manual_party_khata_entry($pName, $pPhone, $eType, $amt, $desc, $uid);
+            $msg = "Party '{$res['name']}' saved in Khata.";
+            if ($amt > 0 && $eType === 'receivable') {
+                $msg = "Added Receivable (لینے ہیں) " . format_money($amt) . " for '{$res['name']}'.";
+            } elseif ($amt > 0 && $eType === 'payable') {
+                $msg = "Added Payable (دینے ہیں) " . format_money($amt) . " for '{$res['name']}'.";
+            }
+            set_flash('success', $msg);
+            redirect('pages/party_ledger.php?mode=all&party=' . urlencode($res['name']));
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+            redirect('pages/party_ledger.php?mode=all');
+        }
+    } elseif ($action === 'cancel_return_issue') {
+        require_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create']);
+        $retUrl = trim((string)($_POST['return_to'] ?? ''));
+        try {
+            $res = bbms_cancel_or_return_issue((int)($_POST['issue_id'] ?? 0), 'Returned / Cancelled from Party Khata', $uid);
+            set_flash('success', bbms_format_return_issue_flash($res));
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+        }
+        if ($retUrl !== '' && str_starts_with($retUrl, 'pages/party_ledger.php')) {
+            redirect($retUrl);
+        }
+        redirect('pages/party_ledger.php?mode=all' . ($returnParty !== '' ? '&party=' . urlencode($returnParty) : ''));
     }
 }
 
 $cashMethods = array_values(array_filter(get_lookups('payment_method'), fn($pm) => stripos($pm['item_label'], 'Due') === false));
 
-// Load Khatas for current mode
 $buyerKhatas = bbms_get_receivable_khatas('buyer', false);
 $hospitalKhatas = bbms_get_receivable_khatas('hospital', false);
+$supplierKhatas = bbms_get_supplier_khatas();
+$unifiedParties = bbms_get_unified_party_directory();
 
-// Build Supplier Payable Khatas
-$allPurchaseExpenses = db_fetch_all(
-    "SELECT * FROM expenses WHERE is_deleted = 0 AND status != 'Voided' AND (category = 'Blood Stock Purchase' OR payment_method LIKE '%Due%') ORDER BY expense_date DESC, id DESC"
-);
-$supplierGroups = [];
-foreach ($allPurchaseExpenses as $ex) {
-    $vName = trim((string)($ex['vendor_name'] ?: 'General Supplier'));
-    $vKey = strtolower($vName);
-    if (!isset($supplierGroups[$vKey])) {
-        $supplierGroups[$vKey] = [
-            'key' => $vName,
-            'name' => $vName,
-            'bill_count' => 0,
-            'due_count' => 0,
-            'total_amount' => 0.0,
-            'paid_amount' => 0.0,
-            'due_amount' => 0.0,
-            'last_date' => $ex['expense_date'],
-            'expenses' => [],
-        ];
-    }
-    $sg = &$supplierGroups[$vKey];
-    $isDue = stripos((string)$ex['payment_method'], 'Due') !== false;
-    $amt = (float)$ex['amount'];
-    $sg['bill_count']++;
-    $sg['total_amount'] += $amt;
-    if ($isDue) {
-        $sg['due_count']++;
-        $sg['due_amount'] += $amt;
-    } else {
-        $sg['paid_amount'] += $amt;
-    }
-    if ($ex['expense_date'] > $sg['last_date']) {
-        $sg['last_date'] = $ex['expense_date'];
-    }
-    $sg['expenses'][] = $ex;
-    unset($sg);
-}
-$supplierKhatas = array_values($supplierGroups);
-usort($supplierKhatas, fn($a, $b) => ($b['due_amount'] <=> $a['due_amount']) ?: strcmp($b['last_date'], $a['last_date']));
-
-// Totals for KPI strip
 $totalReceivableAll = array_sum(array_column($buyerKhatas, 'balance_amount'));
 $dueBuyerCount = count(array_filter($buyerKhatas, fn($k) => $k['balance_amount'] > 0.009));
 $totalPayableAll = array_sum(array_column($supplierKhatas, 'due_amount'));
 
 // Selected Party Detail
+$selectedUnified = null;
 $selectedKhata = null;
 $selectedSupplier = null;
 $ledgerTimeline = [];
 
-if ($selectedKey !== '') {
+if ($mode === 'all' && $selectedPartyParam !== '') {
+    $normTarget = strtolower(trim(preg_replace('/\s+/', ' ', $selectedPartyParam)));
+    foreach ($unifiedParties as $up) {
+        if ($up['norm_key'] === $normTarget || strcasecmp($up['name'], $selectedPartyParam) === 0) {
+            $selectedUnified = $up;
+            break;
+        }
+    }
+} elseif ($selectedKey !== '') {
     if ($mode === 'buyer') {
         foreach ($buyerKhatas as $k) {
             if ($k['key'] === $selectedKey) {
@@ -234,7 +248,7 @@ if ($selectedKhata !== null) {
 }
 
 $page_title = 'Party Khata / Running Account Ledger';
-$page_subtitle = 'پارٹی کھاتہ اور اکٹھی وصولی — Track multiple bills per regular party/hospital & accept lump-sum payments';
+$page_subtitle = 'پارٹی کھاتہ (تمام پارٹیز، لینے اور دینے والا حساب) — View all parties line-by-line, search any party for both Receivable & Payable, and add/collect Khata';
 $breadcrumbs = [['label' => 'Due Payments', 'url' => url('pages/simple_reports.php?tab=due')], ['label' => 'Party Khata']];
 include __DIR__ . '/../includes/layout_start.php';
 ?>
@@ -243,27 +257,242 @@ include __DIR__ . '/../includes/layout_start.php';
     <div class="col-md-4">
         <div class="bbms-stat-card py-2 px-3 border-start border-4 border-primary">
             <div class="small fw-bold text-primary"><i class="bi bi-arrow-down-left-circle me-1"></i>TOTAL RECEIVABLE KHATA (لینے ہیں)</div>
-            <div class="fs-4 fw-bold text-primary"><?= format_money($totalReceivableAll) ?> <span class="fs-6 text-muted fw-normal">(<?= $dueBuyerCount ?> parties)</span></div>
+            <div class="fs-4 fw-bold text-primary"><?= format_money($totalReceivableAll) ?> <span class="fs-6 text-muted fw-normal">(<?= $dueBuyerCount ?> open)</span></div>
         </div>
     </div>
     <div class="col-md-4">
         <div class="bbms-stat-card py-2 px-3 border-start border-4 border-danger">
-            <div class="small fw-bold text-danger"><i class="bi bi-arrow-up-right-circle me-1"></i>TOTAL SUPPLIER PAYABLE (دینے ہیں)</div>
+            <div class="small fw-bold text-danger"><i class="bi bi-arrow-up-right-circle me-1"></i>TOTAL PAYABLE KHATA (دینے ہیں)</div>
             <div class="fs-4 fw-bold text-danger"><?= format_money($totalPayableAll) ?></div>
         </div>
     </div>
-    <div class="col-md-4 d-flex align-items-center justify-content-end gap-2">
-        <a href="<?= e(url('pages/quick_issue.php')) ?>" class="btn btn-sm btn-blood"><i class="bi bi-truck me-1"></i>Issue / Sell Blood</a>
+    <div class="col-md-4 d-flex align-items-center justify-content-end flex-wrap gap-2">
+        <a href="<?= e(url('pages/bulk_sale.php')) ?>" class="btn btn-sm btn-blood"><i class="bi bi-truck me-1"></i>Bulk Stock Out</a>
         <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-exclamation-circle me-1"></i>Due List</a>
     </div>
 </div>
 
-<?php if ($selectedKhata !== null): ?>
+<?php if ($selectedUnified !== null):
+    $recCollectMode = $selectedUnified['hospital_key'] !== '' ? 'hospital' : 'buyer';
+    $recCollectKey = $selectedUnified['hospital_key'] !== '' ? $selectedUnified['hospital_key'] : $selectedUnified['buyer_key'];
+?>
 <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3 bbms-no-print">
-    <a href="<?= e(url('pages/party_ledger.php?mode=' . urlencode($mode))) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>All Parties Khata</a>
+    <a href="<?= e(url('pages/party_ledger.php?mode=all')) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>All Parties List</a>
+    <div class="d-flex gap-2">
+        <?php if ($selectedUnified['hospital_id'] > 0): ?>
+        <a href="<?= e(url('pages/bulk_sale.php?mode=existing&party=' . urlencode('H:' . (int)$selectedUnified['hospital_id']))) ?>" class="btn btn-sm btn-blood"><i class="bi bi-truck me-1"></i>Supply / Sale to Party</a>
+        <?php endif; ?>
+        <button type="button" onclick="window.print()" class="btn btn-sm btn-outline-dark"><i class="bi bi-printer me-1"></i>Print Combined Khata</button>
+    </div>
+</div>
+
+<!-- COMBINED PARTY HEADER -->
+<div class="bbms-card p-3 mb-3 border border-primary-subtle">
+    <div class="row g-3 align-items-center">
+        <div class="col-lg-5">
+            <div class="small fw-bold text-uppercase text-muted mb-1">Combined Party Khata (لینے اور دینے والا مکمل کھاتہ)</div>
+            <h2 class="h4 fw-bold mb-1"><?= e($selectedUnified['name']) ?></h2>
+            <div class="small text-muted">
+                <?php if ($selectedUnified['phone'] !== ''): ?><span class="me-2"><i class="bi bi-telephone"></i> <?= e($selectedUnified['phone']) ?></span><?php endif; ?>
+                <?php foreach ($selectedUnified['categories'] as $cat): ?>
+                    <span class="badge bg-light text-dark border me-1"><?= e($cat) ?></span>
+                <?php endforeach; ?>
+            </div>
+        </div>
+        <div class="col-lg-7">
+            <div class="row g-2 text-center">
+                <div class="col-4">
+                    <div class="p-2 rounded bg-primary-subtle border border-primary-subtle">
+                        <div class="text-primary fw-semibold" style="font-size:0.72rem;">Receivable (لینے ہیں)</div>
+                        <div class="fw-bold text-primary fs-6"><?= format_money($selectedUnified['receivable_due']) ?></div>
+                    </div>
+                </div>
+                <div class="col-4">
+                    <div class="p-2 rounded bg-danger-subtle border border-danger-subtle">
+                        <div class="text-danger fw-semibold" style="font-size:0.72rem;">Payable (دینے ہیں)</div>
+                        <div class="fw-bold text-danger fs-6"><?= format_money($selectedUnified['payable_due']) ?></div>
+                    </div>
+                </div>
+                <div class="col-4">
+                    <div class="p-2 rounded bg-light border">
+                        <div class="text-dark fw-semibold" style="font-size:0.72rem;">Net Position</div>
+                        <div class="fw-bold fs-6 <?= $selectedUnified['net_balance'] >= 0 ? 'text-primary' : 'text-danger' ?>">
+                            <?= format_money(abs($selectedUnified['net_balance'])) ?>
+                            <div style="font-size:0.68rem;"><?= $selectedUnified['net_balance'] >= 0 ? '(Net Receivable)' : '(Net Payable)' ?></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- QUICK ADD MANUAL RECEIVABLE / PAYABLE FOR THIS PARTY -->
+<div class="bbms-card p-3 mb-3 border border-info-subtle bbms-no-print">
+    <form method="post" class="row g-2 align-items-end">
+        <?= csrf_field() ?>
+        <input type="hidden" name="action" value="add_manual_khata">
+        <input type="hidden" name="party_name" value="<?= e($selectedUnified['name']) ?>">
+        <input type="hidden" name="party_phone" value="<?= e($selectedUnified['phone']) ?>">
+        <div class="col-md-3">
+            <label class="form-label small fw-bold mb-1">Add Khata Entry (لینے / دینے کا اندراج)</label>
+            <select name="entry_type" class="form-select form-select-sm" data-no-search="1">
+                <option value="receivable">Receivable — لینے ہیں (+)</option>
+                <option value="payable">Payable — دینے ہیں (-)</option>
+            </select>
+        </div>
+        <div class="col-md-2">
+            <label class="form-label small fw-semibold mb-1">Amount (PKR) *</label>
+            <input type="number" step="0.01" min="0.01" name="amount" class="form-control form-control-sm" placeholder="e.g. 5000" required>
+        </div>
+        <div class="col-md-5">
+            <label class="form-label small fw-semibold mb-1">Description / Note</label>
+            <input type="text" name="description" class="form-control form-control-sm" placeholder="Reason / Opening balance / Reference">
+        </div>
+        <div class="col-md-2">
+            <button type="submit" class="btn btn-sm btn-dark w-100 fw-semibold"><i class="bi bi-plus-circle me-1"></i>Add Entry</button>
+        </div>
+    </form>
+</div>
+
+<!-- SECTION A: RECEIVABLE KHATA -->
+<div class="bbms-card mb-3 border border-primary-subtle">
+    <div class="bbms-card-header bg-primary-subtle text-primary fw-bold">
+        <span><i class="bi bi-arrow-down-left-circle-fill me-2"></i>RECEIVABLE KHATA — لینے ہیں (<?= count($selectedUnified['invoices']) ?> Bills)</span>
+        <span class="badge bg-primary">Due: <?= format_money($selectedUnified['receivable_due']) ?></span>
+    </div>
+    <?php if ($selectedUnified['receivable_due'] > 0.009 && $recCollectKey !== '' && has_any_perm(['finance.create', 'issues.issue'])): ?>
+    <div class="p-3 border-bottom bg-light bbms-no-print">
+        <form method="post" class="row g-2 align-items-end">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="collect_khata_lumpsum">
+            <input type="hidden" name="mode" value="<?= e($recCollectMode) ?>">
+            <input type="hidden" name="party_key" value="<?= e($recCollectKey) ?>">
+            <input type="hidden" name="return_party" value="<?= e($selectedUnified['name']) ?>">
+            <div class="col-md-2">
+                <label class="form-label small fw-semibold mb-1">Receive (PKR)</label>
+                <input type="number" step="0.01" min="0.01" max="<?= e(number_format($selectedUnified['receivable_due'], 2, '.', '')) ?>" name="pay_amount" class="form-control form-control-sm fw-bold" value="<?= e(number_format($selectedUnified['receivable_due'], 2, '.', '')) ?>" required>
+            </div>
+            <div class="col-md-2">
+                <label class="form-label small fw-semibold mb-1">Method</label>
+                <select name="payment_method" class="form-select form-select-sm" data-no-search="1">
+                    <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
+                </select>
+            </div>
+            <div class="col-md-2">
+                <label class="form-label small fw-semibold mb-1">Date</label>
+                <input type="text" name="payment_date" data-pk-date="1" class="form-control form-control-sm" value="<?= e(date('d/m/Y')) ?>" required>
+            </div>
+            <div class="col-md-4">
+                <label class="form-label small fw-semibold mb-1">Note / Ref</label>
+                <input type="text" name="notes" class="form-control form-control-sm" placeholder="Optional note">
+            </div>
+            <div class="col-md-2">
+                <button type="submit" class="btn btn-sm btn-primary w-100 fw-semibold">Collect Payment</button>
+            </div>
+        </form>
+    </div>
+    <?php endif; ?>
+    <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0 small">
+            <thead class="table-light"><tr><th>Date</th><th>Invoice / Voucher</th><th>Bags / Particulars</th><th class="text-end">Total</th><th class="text-end">Paid</th><th class="text-end text-primary">Due</th><th>Status</th></tr></thead>
+            <tbody>
+                <?php foreach ($selectedUnified['invoices'] as $inv): ?>
+                <tr>
+                    <td><?= e(format_date($inv['invoice_date'])) ?></td>
+                    <td>
+                        <code><?= e($inv['invoice_number']) ?></code>
+                        <?php if (!empty($inv['issue_id'])): ?>
+                        <div class="d-flex gap-2 align-items-center bbms-no-print" style="font-size:0.72rem;">
+                            <a href="<?= e(url('pages/issue_bill.php?id=' . (int)$inv['issue_id'])) ?>" class="text-decoration-none"><i class="bi bi-receipt"></i> Bill</a>
+                            <a href="<?= e(url('pages/issue_report.php?id=' . (int)$inv['issue_id'])) ?>" class="text-decoration-none text-danger"><?= e($inv['voucher_number'] ?? '') ?></a>
+                            <?php if (has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
+                            <?= bbms_render_return_issue_form(
+                                (int)$inv['issue_id'],
+                                (string)$selectedUnified['name'],
+                                '<input type="hidden" name="return_party" value="' . e($selectedUnified['name']) . '">',
+                                'btn btn-link text-danger p-0 border-0 text-decoration-none small',
+                                'Return'
+                            ) ?>
+                            <?php endif; ?>
+                        </div>
+                        <?php endif; ?>
+                    </td>
+                    <td><?= e(bbms_format_bags_list($inv['bags_list'] ?? '') ?: ($inv['notes'] ?: 'Blood Issue / Khata')) ?></td>
+                    <td class="text-end"><?= format_money($inv['total_amount']) ?></td>
+                    <td class="text-end text-success"><?= format_money($inv['paid_amount']) ?></td>
+                    <td class="text-end fw-bold <?= (float)$inv['balance_amount'] > 0 ? 'text-primary' : 'text-muted' ?>"><?= format_money($inv['balance_amount']) ?></td>
+                    <td><?= status_badge($inv['status']) ?></td>
+                </tr>
+                <?php endforeach; ?>
+                <?php if (empty($selectedUnified['invoices'])): ?><tr><td colspan="7" class="text-center text-muted py-3">No receivable entries for this party.</td></tr><?php endif; ?>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<!-- SECTION B: PAYABLE KHATA -->
+<div class="bbms-card border border-danger-subtle">
+    <div class="bbms-card-header bg-danger-subtle text-danger fw-bold">
+        <span><i class="bi bi-arrow-up-right-circle-fill me-2"></i>PAYABLE KHATA — دینے ہیں (<?= count($selectedUnified['expenses']) ?> Entries)</span>
+        <div class="d-flex align-items-center gap-2">
+            <span class="badge bg-danger">Due: <?= format_money($selectedUnified['payable_due']) ?></span>
+            <?php if ($selectedUnified['payable_due'] > 0.009 && $selectedUnified['supplier_key'] !== '' && has_any_perm(['finance.approve', 'inventory.create'])): ?>
+            <form method="post" class="d-flex gap-1 bbms-no-print">
+                <?= csrf_field() ?>
+                <input type="hidden" name="action" value="settle_supplier_expense">
+                <input type="hidden" name="party_key" value="<?= e($selectedUnified['supplier_key']) ?>">
+                <input type="hidden" name="return_party" value="<?= e($selectedUnified['name']) ?>">
+                <select name="payment_method" class="form-select form-select-sm" style="width:105px;" data-no-search="1">
+                    <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
+                </select>
+                <button type="submit" class="btn btn-sm btn-danger text-nowrap">Pay All Due</button>
+            </form>
+            <?php endif; ?>
+        </div>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0 small">
+            <thead class="table-light"><tr><th>Code</th><th>Date</th><th>Description</th><th>Method</th><th class="text-end text-danger">Amount</th><th class="bbms-no-print">Action</th></tr></thead>
+            <tbody>
+                <?php foreach ($selectedUnified['expenses'] as $ex): $isDue = stripos((string)$ex['payment_method'], 'Due') !== false; ?>
+                <tr>
+                    <td><code><?= e($ex['expense_code']) ?></code></td>
+                    <td><?= e(format_date($ex['expense_date'])) ?></td>
+                    <td><?= e($ex['description']) ?></td>
+                    <td><span class="badge <?= $isDue ? 'bg-danger-subtle text-danger' : 'bg-success-subtle text-success' ?>"><?= e($ex['payment_method']) ?></span></td>
+                    <td class="text-end fw-bold"><?= format_money($ex['amount']) ?></td>
+                    <td class="bbms-no-print">
+                        <?php if ($isDue && has_any_perm(['finance.approve', 'inventory.create'])): ?>
+                        <form method="post" class="d-flex gap-1">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="action" value="settle_supplier_expense">
+                            <input type="hidden" name="expense_id" value="<?= (int)$ex['id'] ?>">
+                            <input type="hidden" name="party_key" value="<?= e($selectedUnified['supplier_key']) ?>">
+                            <input type="hidden" name="return_party" value="<?= e($selectedUnified['name']) ?>">
+                            <select name="payment_method" class="form-select form-select-sm" style="width:100px;" data-no-search="1">
+                                <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
+                            </select>
+                            <button type="submit" class="btn btn-sm btn-danger">Mark Paid</button>
+                        </form>
+                        <?php else: ?>
+                        <span class="text-muted">Settled</span>
+                        <?php endif; ?>
+                    </td>
+                </tr>
+                <?php endforeach; ?>
+                <?php if (empty($selectedUnified['expenses'])): ?><tr><td colspan="6" class="text-center text-muted py-3">No payable entries for this party.</td></tr><?php endif; ?>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<?php elseif ($selectedKhata !== null): ?>
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3 bbms-no-print">
+    <a href="<?= e(url('pages/party_ledger.php?mode=' . urlencode($mode))) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Back to List</a>
     <div class="d-flex gap-2">
         <?php if ($mode === 'hospital'): ?>
-        <a href="<?= e(url('pages/quick_issue.php?mode=existing&party=' . urlencode('H:' . (int)$selectedKhata['hospital_id']))) ?>" class="btn btn-sm btn-blood"><i class="bi bi-truck me-1"></i>Issue / Sell Blood to Hospital</a>
+        <a href="<?= e(url('pages/bulk_sale.php?mode=existing&party=' . urlencode('H:' . (int)$selectedKhata['hospital_id']))) ?>" class="btn btn-sm btn-blood"><i class="bi bi-truck me-1"></i>Issue / Sell Blood to Hospital</a>
         <?php endif; ?>
         <button type="button" onclick="window.print()" class="btn btn-sm btn-outline-dark"><i class="bi bi-printer me-1"></i>Print Khata Statement</button>
     </div>
@@ -325,7 +554,7 @@ include __DIR__ . '/../includes/layout_start.php';
         </div>
         <div class="col-md-2">
             <label class="form-label small fw-semibold mb-1">Method</label>
-            <select name="payment_method" class="form-select form-select-sm">
+            <select name="payment_method" class="form-select form-select-sm" data-no-search="1">
                 <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
             </select>
         </div>
@@ -373,9 +602,18 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td>
                         <code><?= e($row['ref']) ?></code>
                         <?php if ($row['voucher'] !== '' && $row['issue_id'] > 0): ?>
-                            <div class="d-flex gap-2 bbms-no-print" style="font-size:0.72rem;">
+                            <div class="d-flex gap-2 align-items-center bbms-no-print" style="font-size:0.72rem;">
                                 <a href="<?= e(url('pages/issue_bill.php?id=' . $row['issue_id'])) ?>" class="text-decoration-none"><i class="bi bi-receipt"></i> Bill</a>
                                 <a href="<?= e(url('pages/issue_report.php?id=' . $row['issue_id'])) ?>" class="text-decoration-none text-danger"><?= e($row['voucher']) ?></a>
+                                <?php if (has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
+                                <?= bbms_render_return_issue_form(
+                                    (int)$row['issue_id'],
+                                    (string)$selectedKhata['name'],
+                                    '<input type="hidden" name="return_to" value="' . e('pages/party_ledger.php?mode=' . $mode . '&show=all&key=' . urlencode($selectedKey)) . '">',
+                                    'btn btn-link text-danger p-0 border-0 text-decoration-none small',
+                                    'Return'
+                                ) ?>
+                                <?php endif; ?>
                             </div>
                         <?php endif; ?>
                     </td>
@@ -391,28 +629,6 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
 </div>
 
-<div class="bbms-card">
-    <div class="bbms-card-header"><span><i class="bi bi-receipt me-2"></i>All Bills / Invoices Summary (<?= count($selectedKhata['invoices']) ?>)</span></div>
-    <div class="table-responsive">
-        <table class="table table-sm align-middle mb-0 small">
-            <thead class="table-light"><tr><th>Date</th><th>Invoice / Voucher</th><th>Bags</th><th class="text-end">Total</th><th class="text-end">Paid</th><th class="text-end">Due</th><th>Status</th></tr></thead>
-            <tbody>
-                <?php foreach ($selectedKhata['invoices'] as $inv): ?>
-                <tr>
-                    <td><?= e(format_date($inv['invoice_date'])) ?></td>
-                    <td><code><?= e($inv['invoice_number']) ?></code> <?= $inv['voucher_number'] ? '<span class="text-muted">(' . e($inv['voucher_number']) . ')</span>' : '' ?></td>
-                    <td><?= e(bbms_format_bags_list($inv['bags_list'] ?? '')) ?></td>
-                    <td class="text-end"><?= format_money($inv['total_amount']) ?></td>
-                    <td class="text-end text-success"><?= format_money($inv['paid_amount']) ?></td>
-                    <td class="text-end fw-bold <?= (float)$inv['balance_amount'] > 0 ? 'text-primary' : 'text-muted' ?>"><?= format_money($inv['balance_amount']) ?></td>
-                    <td><?= status_badge($inv['status']) ?></td>
-                </tr>
-                <?php endforeach; ?>
-            </tbody>
-        </table>
-    </div>
-</div>
-
 <?php elseif ($selectedSupplier !== null): ?>
 <div class="d-flex justify-content-between align-items-center mb-3 bbms-no-print">
     <a href="<?= e(url('pages/party_ledger.php?mode=supplier')) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>All Suppliers Khata</a>
@@ -421,7 +637,7 @@ include __DIR__ . '/../includes/layout_start.php';
         <?= csrf_field() ?>
         <input type="hidden" name="action" value="settle_supplier_expense">
         <input type="hidden" name="party_key" value="<?= e($selectedSupplier['key']) ?>">
-        <select name="payment_method" class="form-select form-select-sm" style="width:140px;">
+        <select name="payment_method" class="form-select form-select-sm" style="width:140px;" data-no-search="1">
             <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
         </select>
         <button type="submit" class="btn btn-sm btn-danger text-nowrap"><i class="bi bi-check2-all me-1"></i>Pay All Due (<?= format_money($selectedSupplier['due_amount']) ?>)</button>
@@ -462,7 +678,7 @@ include __DIR__ . '/../includes/layout_start.php';
                             <input type="hidden" name="action" value="settle_supplier_expense">
                             <input type="hidden" name="expense_id" value="<?= (int)$ex['id'] ?>">
                             <input type="hidden" name="party_key" value="<?= e($selectedSupplier['key']) ?>">
-                            <select name="payment_method" class="form-select form-select-sm" style="width:105px;">
+                            <select name="payment_method" class="form-select form-select-sm" style="width:105px;" data-no-search="1">
                                 <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
                             </select>
                             <button type="submit" class="btn btn-sm btn-danger">Mark Paid</button>
@@ -481,68 +697,173 @@ include __DIR__ . '/../includes/layout_start.php';
 <?php else: ?>
 <ul class="nav nav-tabs mb-3 bbms-no-print">
     <li class="nav-item">
+        <a class="nav-link <?= $mode === 'all' ? 'active fw-bold text-dark' : '' ?>" href="<?= e(url('pages/party_ledger.php?mode=all')) ?>">
+            <i class="bi bi-people-fill me-1"></i>All Parties (تمام پارٹیز) (<?= count($unifiedParties) ?>)
+        </a>
+    </li>
+    <li class="nav-item">
         <a class="nav-link <?= $mode === 'buyer' ? 'active fw-bold text-primary' : '' ?>" href="<?= e(url('pages/party_ledger.php?mode=buyer' . ($dueOnly ? '' : '&show=all'))) ?>">
-            <i class="bi bi-person-lines-fill me-1"></i>Customer / Buyer Khata (<?= count($buyerKhatas) ?>)
+            <i class="bi bi-person-lines-fill me-1"></i>Buyer Khata (<?= count($buyerKhatas) ?>)
         </a>
     </li>
     <li class="nav-item">
         <a class="nav-link <?= $mode === 'hospital' ? 'active fw-bold text-primary' : '' ?>" href="<?= e(url('pages/party_ledger.php?mode=hospital' . ($dueOnly ? '' : '&show=all'))) ?>">
-            <i class="bi bi-hospital me-1"></i>Hospital / Party Account Khata (<?= count($hospitalKhatas) ?>)
+            <i class="bi bi-hospital me-1"></i>Hospital Khata (<?= count($hospitalKhatas) ?>)
         </a>
     </li>
     <li class="nav-item">
         <a class="nav-link <?= $mode === 'supplier' ? 'active fw-bold text-danger' : 'text-danger' ?>" href="<?= e(url('pages/party_ledger.php?mode=supplier' . ($dueOnly ? '' : '&show=all'))) ?>">
-            <i class="bi bi-box-seam me-1"></i>Supplier Payable Khata (<?= count($supplierKhatas) ?>)
+            <i class="bi bi-box-seam me-1"></i>Supplier Payable (<?= count($supplierKhatas) ?>)
         </a>
     </li>
 </ul>
 
+<?php if ($mode === 'all'):
+    $filteredUnified = array_values(array_filter($unifiedParties, function ($up) use ($dueOnly, $searchQ) {
+        if ($dueOnly && $up['receivable_due'] <= 0.009 && $up['payable_due'] <= 0.009) return false;
+        if ($searchQ !== '') {
+            $hay = $up['name'] . ' ' . $up['phone'] . ' ' . implode(' ', $up['codes']);
+            if (stripos($hay, $searchQ) === false) return false;
+        }
+        return true;
+    }));
+?>
+<!-- COMBINED PARTY SEARCH + JUMP -->
 <div class="bbms-card p-3 mb-3 bbms-no-print">
-    <form method="get" class="row g-2 align-items-center">
-        <input type="hidden" name="mode" value="<?= e($mode) ?>">
+    <div class="row g-2 align-items-end">
         <div class="col-md-5">
-            <input type="text" name="q" class="form-control form-control-sm" value="<?= e($searchQ) ?>" placeholder="Search by Party Name, Phone, Hospital, or Code (e.g. PAT-...)...">
-        </div>
-        <div class="col-md-3">
-            <select name="show" class="form-select form-select-sm" onchange="this.form.submit()">
-                <option value="due" <?= $dueOnly ? 'selected' : '' ?>>With Due Balance Only (بقایا والے)</option>
-                <option value="all" <?= !$dueOnly ? 'selected' : '' ?>>All Parties (تمام کھاتے)</option>
+            <label class="form-label small fw-bold mb-1"><i class="bi bi-search me-1"></i>Open Any Party Combined Khata (لینے و دینے والا حساب دیکھیں)</label>
+            <select id="plUnifiedJump" class="form-select form-select-sm" data-searchable="1">
+                <option value="">-- Search &amp; Select Party Name --</option>
+                <?php foreach ($unifiedParties as $up):
+                    $tag = [];
+                    if ($up['receivable_due'] > 0) $tag[] = 'Rec: ' . number_format($up['receivable_due'], 0);
+                    if ($up['payable_due'] > 0) $tag[] = 'Pay: ' . number_format($up['payable_due'], 0);
+                ?>
+                <option value="<?= e(url('pages/party_ledger.php?mode=all&party=' . urlencode($up['name']))) ?>">
+                    <?= e($up['name']) ?><?= $up['phone'] ? ' (' . e($up['phone']) . ')' : '' ?><?= !empty($tag) ? ' [' . implode(' | ', $tag) . ']' : '' ?>
+                </option>
+                <?php endforeach; ?>
             </select>
         </div>
-        <div class="col-md-4 d-flex gap-2">
-            <button type="submit" class="btn btn-sm btn-blood"><i class="bi bi-search me-1"></i>Search</button>
-            <a href="<?= e(url('pages/party_ledger.php?mode=' . urlencode($mode))) ?>" class="btn btn-sm btn-outline-secondary">Reset</a>
+        <div class="col-md-4">
+            <label class="form-label small fw-semibold mb-1">Filter Party List (Live Search)</label>
+            <input type="text" id="plLiveFilter" class="form-control form-control-sm" value="<?= e($searchQ) ?>" placeholder="Type party name or phone to filter list...">
         </div>
-    </form>
+        <div class="col-md-3 d-flex gap-2">
+            <a href="<?= e(url('pages/party_ledger.php?mode=all&show=' . ($dueOnly ? 'all' : 'due'))) ?>" class="btn btn-sm <?= $dueOnly ? 'btn-outline-dark' : 'btn-outline-primary' ?> w-100">
+                <?= $dueOnly ? 'Show All Parties' : 'Only Open Due' ?>
+            </a>
+        </div>
+    </div>
 </div>
 
-<?php if ($mode === 'hospital'): ?>
+<!-- ADD NEW PARTY / MANUAL RECEIVABLE OR PAYABLE -->
 <div class="bbms-card p-3 mb-3 border border-primary-subtle bbms-no-print">
     <form method="post" class="row g-2 align-items-end">
         <?= csrf_field() ?>
-        <input type="hidden" name="action" value="quick_add_hospital">
-        <div class="col-md-5">
-            <label class="form-label small fw-bold text-primary mb-1"><i class="bi bi-plus-circle me-1"></i>Add New Hospital / Regular Party (صرف نام اور فون)</label>
-            <input type="text" name="hospital_name" class="form-control form-control-sm" placeholder="Hospital / Party Name *" required>
+        <input type="hidden" name="action" value="add_manual_khata">
+        <div class="col-md-3">
+            <label class="form-label small fw-bold text-primary mb-1"><i class="bi bi-plus-circle me-1"></i>Add Party / Khata *</label>
+            <input type="text" name="party_name" class="form-control form-control-sm" placeholder="Party / Hospital / Person Name *" required>
         </div>
-        <div class="col-md-4">
-            <label class="form-label small fw-semibold mb-1">Phone Number</label>
-            <input type="text" name="contact_phone" class="form-control form-control-sm" placeholder="0300-1234567">
+        <div class="col-md-2">
+            <label class="form-label small fw-semibold mb-1">Phone</label>
+            <input type="text" name="party_phone" class="form-control form-control-sm" placeholder="0300-...">
         </div>
         <div class="col-md-3">
-            <button type="submit" class="btn btn-sm btn-primary w-100 fw-semibold"><i class="bi bi-hospital me-1"></i>Register Hospital Khata</button>
+            <label class="form-label small fw-semibold mb-1">Khata Type (اختیاری)</label>
+            <select name="entry_type" id="plManualType" class="form-select form-select-sm" data-no-search="1">
+                <option value="none">Register Party Only (0 Balance)</option>
+                <option value="receivable">Receivable — لینے ہیں (+)</option>
+                <option value="payable">Payable — دینے ہیں (-)</option>
+            </select>
+        </div>
+        <div class="col-md-2" id="plManualAmtWrap">
+            <label class="form-label small fw-semibold mb-1">Amount (PKR)</label>
+            <input type="number" step="0.01" min="0" name="amount" id="plManualAmt" class="form-control form-control-sm" value="0">
+        </div>
+        <div class="col-md-2">
+            <button type="submit" class="btn btn-sm btn-primary w-100 fw-semibold">Save Party / Khata</button>
+        </div>
+        <div class="col-12" id="plManualDescWrap">
+            <input type="text" name="description" class="form-control form-control-sm" placeholder="Optional note / opening balance reason...">
         </div>
     </form>
 </div>
-<?php endif; ?>
 
-<?php if ($mode === 'supplier'):
+<!-- ALL PARTIES LINE-BY-LINE DIRECTORY -->
+<div class="bbms-card">
+    <div class="bbms-card-header fw-bold">
+        <span><i class="bi bi-list-ol text-primary me-2"></i>All Registered &amp; Active Parties (تمام پارٹیز کی فہرست)</span>
+        <span class="badge bg-dark" id="plPartyCount"><?= count($filteredUnified) ?> Parties</span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-0 small" id="plUnifiedTable">
+            <thead class="table-light">
+                <tr>
+                    <th style="width:45px;">#</th>
+                    <th>Party Name</th>
+                    <th>Type</th>
+                    <th>Phone</th>
+                    <th class="text-end text-primary">Receivable (لینے ہیں)</th>
+                    <th class="text-end text-danger">Payable (دینے ہیں)</th>
+                    <th class="text-end">Net</th>
+                    <th>Combined Khata</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php foreach ($filteredUnified as $idx => $up): ?>
+                <tr class="pl-party-row" data-search="<?= e(strtolower($up['name'] . ' ' . $up['phone'] . ' ' . implode(' ', $up['codes']))) ?>">
+                    <td class="text-muted"><?= $idx + 1 ?></td>
+                    <td>
+                        <a href="<?= e(url('pages/party_ledger.php?mode=all&party=' . urlencode($up['name']))) ?>" class="fw-bold text-decoration-none text-dark"><?= e($up['name']) ?></a>
+                    </td>
+                    <td>
+                        <?php foreach ($up['categories'] as $cat): ?>
+                            <span class="badge bg-light text-dark border"><?= e($cat) ?></span>
+                        <?php endforeach; ?>
+                    </td>
+                    <td class="text-muted"><?= e($up['phone'] ?: '—') ?></td>
+                    <td class="text-end fw-semibold <?= $up['receivable_due'] > 0 ? 'text-primary' : 'text-muted' ?>"><?= $up['receivable_due'] > 0 ? format_money($up['receivable_due']) : '—' ?></td>
+                    <td class="text-end fw-semibold <?= $up['payable_due'] > 0 ? 'text-danger' : 'text-muted' ?>"><?= $up['payable_due'] > 0 ? format_money($up['payable_due']) : '—' ?></td>
+                    <td class="text-end fw-bold <?= $up['net_balance'] > 0 ? 'text-primary' : ($up['net_balance'] < 0 ? 'text-danger' : 'text-muted') ?>">
+                        <?= abs($up['net_balance']) > 0.009 ? format_money(abs($up['net_balance'])) . ($up['net_balance'] > 0 ? ' (Rec)' : ' (Pay)') : 'Clear' ?>
+                    </td>
+                    <td>
+                        <a href="<?= e(url('pages/party_ledger.php?mode=all&party=' . urlencode($up['name']))) ?>" class="btn btn-sm btn-outline-primary py-0 px-2 text-nowrap">Open Khata</a>
+                    </td>
+                </tr>
+                <?php endforeach; ?>
+                <?php if (empty($filteredUnified)): ?><tr><td colspan="8" class="text-center text-muted py-4">No parties found yet. Add a party above.</td></tr><?php endif; ?>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<?php elseif ($mode === 'supplier'):
     $filteredSuppliers = array_values(array_filter($supplierKhatas, function ($sk) use ($dueOnly, $searchQ) {
         if ($dueOnly && $sk['due_amount'] <= 0.009) return false;
         if ($searchQ !== '' && stripos($sk['name'], $searchQ) === false) return false;
         return true;
     }));
 ?>
+<div class="bbms-card p-3 mb-3 bbms-no-print">
+    <form method="get" class="row g-2 align-items-center">
+        <input type="hidden" name="mode" value="supplier">
+        <div class="col-md-5"><input type="text" name="q" class="form-control form-control-sm" value="<?= e($searchQ) ?>" placeholder="Search Supplier Name..."></div>
+        <div class="col-md-3">
+            <select name="show" class="form-select form-select-sm" onchange="this.form.submit()" data-no-search="1">
+                <option value="due" <?= $dueOnly ? 'selected' : '' ?>>With Due Balance Only</option>
+                <option value="all" <?= !$dueOnly ? 'selected' : '' ?>>All Suppliers</option>
+            </select>
+        </div>
+        <div class="col-md-4 d-flex gap-2">
+            <button type="submit" class="btn btn-sm btn-blood">Search</button>
+            <a href="<?= e(url('pages/party_ledger.php?mode=supplier')) ?>" class="btn btn-sm btn-outline-secondary">Reset</a>
+        </div>
+    </form>
+</div>
 <div class="bbms-card">
     <div class="bbms-card-header bg-danger-subtle text-danger fw-bold"><span><i class="bi bi-box-seam me-2"></i>Supplier Payable Khata (سپلائرز جن کو پیسے دینے ہیں)</span></div>
     <div class="table-responsive">
@@ -577,6 +898,22 @@ include __DIR__ . '/../includes/layout_start.php';
         return true;
     }));
 ?>
+<div class="bbms-card p-3 mb-3 bbms-no-print">
+    <form method="get" class="row g-2 align-items-center">
+        <input type="hidden" name="mode" value="<?= e($mode) ?>">
+        <div class="col-md-5"><input type="text" name="q" class="form-control form-control-sm" value="<?= e($searchQ) ?>" placeholder="Search by Party Name, Phone, Hospital, or Code..."></div>
+        <div class="col-md-3">
+            <select name="show" class="form-select form-select-sm" onchange="this.form.submit()" data-no-search="1">
+                <option value="due" <?= $dueOnly ? 'selected' : '' ?>>With Due Balance Only</option>
+                <option value="all" <?= !$dueOnly ? 'selected' : '' ?>>All Parties</option>
+            </select>
+        </div>
+        <div class="col-md-4 d-flex gap-2">
+            <button type="submit" class="btn btn-sm btn-blood">Search</button>
+            <a href="<?= e(url('pages/party_ledger.php?mode=' . urlencode($mode))) ?>" class="btn btn-sm btn-outline-secondary">Reset</a>
+        </div>
+    </form>
+</div>
 <div class="bbms-card">
     <div class="bbms-card-header bg-primary-subtle text-primary fw-bold">
         <span><i class="bi bi-journal-text me-2"></i><?= $mode === 'hospital' ? 'Hospital / Regular Party Khatas' : 'Customer / Buyer Khatas (لینے ہیں)' ?></span>
@@ -585,28 +922,17 @@ include __DIR__ . '/../includes/layout_start.php';
     <div class="table-responsive">
         <table class="table table-sm table-hover align-middle mb-0 small">
             <thead class="table-light">
-                <tr>
-                    <th>Party / Account Name</th>
-                    <th>Code / Phone</th>
-                    <th>Last Bill</th>
-                    <th class="text-center">Total Bills (Due)</th>
-                    <th class="text-end">Total Billed</th>
-                    <th class="text-end text-success">Paid</th>
-                    <th class="text-end text-primary">Receivable Due</th>
-                    <th>Action</th>
-                </tr>
+                <tr><th>Party / Account Name</th><th>Code / Phone</th><th>Last Bill</th><th class="text-center">Bills (Due)</th><th class="text-end">Total</th><th class="text-end text-success">Paid</th><th class="text-end text-primary">Receivable Due</th><th>Action</th></tr>
             </thead>
             <tbody>
                 <?php foreach ($filtered as $k): ?>
                 <tr>
                     <td>
                         <a href="<?= e(url('pages/party_ledger.php?mode=' . urlencode($mode) . '&key=' . urlencode($k['key']))) ?>" class="fw-bold text-decoration-none text-dark"><?= e($k['name']) ?></a>
-                        <?php if ($mode === 'buyer' && $k['hospital_name'] !== ''): ?>
-                        <div class="text-muted" style="font-size:0.74rem;"><?= e($k['hospital_name']) ?></div>
-                        <?php endif; ?>
+                        <?php if ($mode === 'buyer' && $k['hospital_name'] !== ''): ?><div class="text-muted" style="font-size:0.74rem;"><?= e($k['hospital_name']) ?></div><?php endif; ?>
                     </td>
                     <td>
-                        <?php if (!empty($k['codes'])): ?><code><?= e(implode(', ', array_slice($k['codes'], 0, 2))) ?><?= count($k['codes']) > 2 ? ' +' . (count($k['codes']) - 2) : '' ?></code><?php endif; ?>
+                        <?php if (!empty($k['codes'])): ?><code><?= e(implode(', ', array_slice($k['codes'], 0, 2))) ?></code><?php endif; ?>
                         <?php if ($k['phone'] !== ''): ?><div class="text-muted" style="font-size:0.74rem;"><?= e($k['phone']) ?></div><?php endif; ?>
                     </td>
                     <td><?= $k['last_date'] !== '' ? e(format_date($k['last_date'])) : '<span class="text-muted">—</span>' ?></td>
@@ -620,13 +946,13 @@ include __DIR__ . '/../includes/layout_start.php';
                                 <?= $k['balance_amount'] > 0 ? 'Khata / Collect' : 'View Khata' ?>
                             </a>
                             <?php if ($mode === 'hospital'): ?>
-                            <a href="<?= e(url('pages/quick_issue.php?mode=existing&party=' . urlencode('H:' . (int)$k['hospital_id']))) ?>" class="btn btn-sm btn-outline-danger py-0 px-2 text-nowrap" title="Issue Blood"><i class="bi bi-truck"></i></a>
+                            <a href="<?= e(url('pages/bulk_sale.php?mode=existing&party=' . urlencode('H:' . (int)$k['hospital_id']))) ?>" class="btn btn-sm btn-outline-danger py-0 px-2 text-nowrap" title="Supply Blood"><i class="bi bi-truck"></i></a>
                             <?php endif; ?>
                         </div>
                     </td>
                 </tr>
                 <?php endforeach; ?>
-                <?php if (empty($filtered)): ?><tr><td colspan="8" class="text-center text-muted py-4">No party accounts found matching filter.</td></tr><?php endif; ?>
+                <?php if (empty($filtered)): ?><tr><td colspan="8" class="text-center text-muted py-4">No party accounts found.</td></tr><?php endif; ?>
             </tbody>
         </table>
     </div>
@@ -634,4 +960,43 @@ include __DIR__ . '/../includes/layout_start.php';
 <?php endif; ?>
 <?php endif; ?>
 
-<?php include __DIR__ . '/../includes/layout_end.php'; ?>
+<?php
+$extra_scripts = '<script>
+document.addEventListener("DOMContentLoaded", function(){
+    const jumpSel = document.getElementById("plUnifiedJump");
+    if (jumpSel) {
+        jumpSel.addEventListener("change", function(){
+            if (this.value) window.location.href = this.value;
+        });
+    }
+    const liveFilter = document.getElementById("plLiveFilter");
+    const tbl = document.getElementById("plUnifiedTable");
+    const countEl = document.getElementById("plPartyCount");
+    if (liveFilter && tbl) {
+        liveFilter.addEventListener("input", function(){
+            const q = this.value.trim().toLowerCase();
+            let shown = 0;
+            tbl.querySelectorAll("tr.pl-party-row").forEach(function(tr){
+                const ok = !q || (tr.getAttribute("data-search") || "").indexOf(q) !== -1;
+                tr.style.display = ok ? "" : "none";
+                if (ok) shown++;
+            });
+            if (countEl) countEl.textContent = shown + " Parties";
+        });
+    }
+    const manType = document.getElementById("plManualType");
+    const manAmtWrap = document.getElementById("plManualAmtWrap");
+    const manDescWrap = document.getElementById("plManualDescWrap");
+    if (manType && manAmtWrap && manDescWrap) {
+        function syncMan() {
+            const hide = (manType.value === "none");
+            manAmtWrap.classList.toggle("d-none", hide);
+            manDescWrap.classList.toggle("d-none", hide);
+        }
+        manType.addEventListener("change", syncMan);
+        syncMan();
+    }
+});
+</script>';
+include __DIR__ . '/../includes/layout_end.php';
+?>

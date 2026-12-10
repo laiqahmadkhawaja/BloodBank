@@ -35,6 +35,19 @@ if (!empty($expiredRows)) {
     }
 }
 
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'cancel_return_issue') {
+    verify_csrf();
+    require_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create']);
+    $pDate = bbms_parse_date((string)($_POST['progress_date'] ?? ''), date('Y-m-d')) ?: date('Y-m-d');
+    try {
+        $res = bbms_cancel_or_return_issue((int)($_POST['issue_id'] ?? 0), 'Returned / Cancelled from Dashboard', (int)current_user()['id']);
+        set_flash('success', bbms_format_return_issue_flash($res));
+    } catch (Throwable $e) {
+        set_flash('danger', $e->getMessage());
+    }
+    redirect('pages/dashboard.php?progress_date=' . urlencode($pDate));
+}
+
 $simpleMode = is_simple_mode();
 $expUrgentDays = (int)setting('expiry_alert_days_urgent', 7);
 $expPrimaryDays = (int)setting('expiry_alert_days_primary', 30);
@@ -281,7 +294,18 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
     if (has_perm('emergency_finder.view')) {
         $html .= '<a href="' . e(url('pages/emergency_finder.php?blood_group=' . urlencode($bgCode))) . '" class="btn btn-sm btn-outline-danger flex-fill">Donors</a>';
     }
-    $html .= '</div></div></div>';
+    $html .= '</div>';
+    if (has_perm('inventory.create') || has_perm('issues.view')) {
+        $html .= '<div class="d-flex gap-1 mt-1">';
+        if (has_perm('inventory.create')) {
+            $html .= '<a href="' . e(url('pages/stock_purchase.php?blood_group=' . urlencode($bgCode))) . '" class="btn btn-sm btn-outline-primary flex-fill fw-semibold" title="Stock In ' . e(format_blood_group($bgCode)) . '"><i class="bi bi-arrow-down-circle me-1"></i>In</a>';
+        }
+        if (has_perm('issues.view')) {
+            $html .= '<a href="' . e(url('pages/bulk_sale.php?blood_group=' . urlencode($bgCode))) . '" class="btn btn-sm btn-outline-danger flex-fill fw-semibold" title="Stock Out ' . e(format_blood_group($bgCode)) . '"><i class="bi bi-arrow-up-circle me-1"></i>Out</a>';
+        }
+        $html .= '</div>';
+    }
+    $html .= '</div></div>';
     return $html;
 };
 ?>
@@ -434,7 +458,19 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                         <td><span class="badge bg-danger-subtle text-danger">Stock Out</span></td>
                         <td><div class="fw-semibold"><?= e($po['patient_name']) ?></div><small class="text-muted"><?= e($po['hospital_name']) ?></small></td>
                         <td><?= (int)$po['bag_qty'] ?> Bag(s) &bull; <small><?= e(bbms_format_bags_list($po['bags_list'] ?? '')) ?></small></td>
-                        <td class="text-end fw-semibold"><?= format_money($po['total_amount']) ?><?= (float)$po['balance_amount'] > 0 ? ' <span class="text-danger">(Due ' . format_money($po['balance_amount']) . ')</span>' : '' ?></td>
+                        <td class="text-end fw-semibold">
+                            <div><?= format_money($po['total_amount']) ?><?= (float)$po['balance_amount'] > 0 ? ' <span class="text-danger">(Due ' . format_money($po['balance_amount']) . ')</span>' : '' ?></div>
+                            <?php if (has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
+                            <div class="mt-1 bbms-no-print">
+                                <?= bbms_render_return_issue_form(
+                                    (int)$po['issue_id'],
+                                    (string)($po['patient_name'] ?: $po['hospital_name']),
+                                    '<input type="hidden" name="progress_date" value="' . e($progressDate) . '">',
+                                    'btn btn-sm btn-outline-danger py-0 px-2'
+                                ) ?>
+                            </div>
+                            <?php endif; ?>
+                        </td>
                     </tr>
                     <?php endforeach;
                     foreach ($previewIn as $pi):

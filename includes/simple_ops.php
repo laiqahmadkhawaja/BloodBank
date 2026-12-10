@@ -1558,11 +1558,21 @@ function bbms_ensure_issue_donor_overrides_table(): void
             `donor_age_sex` VARCHAR(40) DEFAULT NULL,
             `donor_blood_group` VARCHAR(15) DEFAULT NULL,
             `bag_number` VARCHAR(64) DEFAULT NULL,
+            `component_label` VARCHAR(40) DEFAULT NULL,
+            `volume_ml` INT UNSIGNED DEFAULT NULL,
             `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (`id`),
             UNIQUE KEY `uq_iudo_issue_unit` (`issue_id`, `blood_unit_id`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
     );
+    $cols = db_fetch_all("SHOW COLUMNS FROM `issue_unit_donor_overrides`");
+    $colNames = array_column($cols, 'Field');
+    if (!in_array('component_label', $colNames, true)) {
+        db()->query("ALTER TABLE `issue_unit_donor_overrides` ADD COLUMN `component_label` VARCHAR(40) DEFAULT NULL AFTER `bag_number`");
+    }
+    if (!in_array('volume_ml', $colNames, true)) {
+        db()->query("ALTER TABLE `issue_unit_donor_overrides` ADD COLUMN `volume_ml` INT UNSIGNED DEFAULT NULL AFTER `component_label`");
+    }
 }
 
 function bbms_save_issue_donor_override(int $issueId, int $unitId, array $data): void
@@ -1572,17 +1582,22 @@ function bbms_save_issue_donor_override(int $issueId, int $unitId, array $data):
     $ageSex = trim((string)($data['donor_age_sex'] ?? ''));
     $bg = trim((string)($data['donor_blood_group'] ?? ''));
     $bag = trim((string)($data['bag_number'] ?? ''));
-    if ($name === '' && $ageSex === '' && $bg === '' && $bag === '') {
+    $compLabel = trim((string)($data['component_label'] ?? ''));
+    $volMl = (int)($data['volume_ml'] ?? 0);
+    $volVal = $volMl > 0 ? $volMl : null;
+    if ($name === '' && $ageSex === '' && $bg === '' && $bag === '' && $compLabel === '' && $volVal === null) {
         return;
     }
     db_exec(
-        "INSERT INTO issue_unit_donor_overrides (issue_id, blood_unit_id, donor_name, donor_age_sex, donor_blood_group, bag_number)
-         VALUES (?, ?, ?, ?, ?, ?)
+        "INSERT INTO issue_unit_donor_overrides (issue_id, blood_unit_id, donor_name, donor_age_sex, donor_blood_group, bag_number, component_label, volume_ml)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE
            donor_name = VALUES(donor_name),
            donor_age_sex = VALUES(donor_age_sex),
            donor_blood_group = VALUES(donor_blood_group),
-           bag_number = VALUES(bag_number)",
+           bag_number = VALUES(bag_number),
+           component_label = VALUES(component_label),
+           volume_ml = VALUES(volume_ml)",
         [
             $issueId,
             $unitId,
@@ -1590,8 +1605,10 @@ function bbms_save_issue_donor_override(int $issueId, int $unitId, array $data):
             $ageSex !== '' ? $ageSex : null,
             $bg !== '' ? $bg : null,
             $bag !== '' ? $bag : null,
+            $compLabel !== '' ? $compLabel : null,
+            $volVal,
         ],
-        'iissss'
+        'iisssssi'
     );
 }
 
@@ -1630,11 +1647,16 @@ function bbms_load_issue_form_data(): array
         $au['_bag_no'] = bbms_display_bag_no($au['barcode']);
         if (($au['donor_type'] ?? '') === 'External Purchase') {
             $au['_donor_name'] = '';
+            $au['_donor_age'] = '';
+            $au['_donor_sex'] = '';
             $au['_donor_age_sex'] = '';
         } else {
             $au['_donor_name'] = (string)($au['donor_name'] ?? '');
             $dAge = calculate_age($au['donor_dob'] ?? null);
-            $dSex = !empty($au['donor_gender']) ? substr($au['donor_gender'], 0, 1) : '';
+            $dSexFull = (string)($au['donor_gender'] ?? '');
+            $dSex = $dSexFull !== '' ? substr($dSexFull, 0, 1) : '';
+            $au['_donor_age'] = $dAge !== null ? (string)$dAge : '';
+            $au['_donor_sex'] = in_array($dSexFull, ['Male', 'Female', 'Other'], true) ? $dSexFull : 'Male';
             $au['_donor_age_sex'] = ($dAge !== null ? $dAge . ' Y' : '') . ($dSex !== '' ? '/' . $dSex : '');
         }
     }
@@ -1824,8 +1846,12 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
         $xmHours = max(1, (int)setting('crossmatch_validity_hours', 72));
         $donorNameOv = $post['donor_name_override'] ?? [];
         $donorAgeSexOv = $post['donor_age_sex_override'] ?? [];
+        $donorAgeOv = $post['donor_age_override'] ?? [];
+        $donorSexOv = $post['donor_sex_override'] ?? [];
         $donorBgOv = $post['donor_bg_override'] ?? [];
         $bagNoOv = $post['bag_no_override'] ?? [];
+        $compOv = $post['component_override'] ?? [];
+        $volMlOv = $post['volume_ml_override'] ?? [];
 
         foreach ($selectedUnits as &$u) {
             $uidKey = (int)$u['id'];
@@ -1853,11 +1879,27 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
 
             $ovName = trim((string)($donorNameOv[$uidKey] ?? ''));
             $ovAgeSex = trim((string)($donorAgeSexOv[$uidKey] ?? ''));
+            $ovAge = trim((string)($donorAgeOv[$uidKey] ?? ''));
+            $ovSex = trim((string)($donorSexOv[$uidKey] ?? ''));
+            if ($ovAgeSex === '' && ($ovAge !== '' || $ovSex !== '')) {
+                if ($ovAge !== '') {
+                    $ovAgeSex = $ovAge . ' Y' . ($ovSex !== '' ? ' / ' . $ovSex : '');
+                } elseif ($ovName !== '' && $ovSex !== '') {
+                    $ovAgeSex = $ovSex;
+                }
+            }
+            $ovCompRaw = trim((string)($compOv[$uidKey] ?? ''));
+            $ovComp = in_array($ovCompRaw, ['F.W.B', 'PCV', 'FFP', 'PLT', 'Other'], true) ? $ovCompRaw : '';
+            $ovVolRaw = trim((string)($volMlOv[$uidKey] ?? ''));
+            $ovVol = ($ovVolRaw !== '' && is_numeric($ovVolRaw) && (int)$ovVolRaw > 0) ? (int)$ovVolRaw : null;
+
             bbms_save_issue_donor_override($issueId, $uidKey, [
                 'donor_name' => $ovName,
                 'donor_age_sex' => $ovAgeSex,
                 'donor_blood_group' => $uBg,
                 'bag_number' => $ovBagNo !== '' ? $ovBagNo : bbms_display_bag_no($u['barcode']),
+                'component_label' => $ovComp,
+                'volume_ml' => $ovVol,
             ]);
 
             $xmId = null;
@@ -1987,6 +2029,7 @@ function bbms_get_current_stock_snapshot(): array
     $snapshot = [
         'groups' => array_fill_keys($groups, 0),
         'ffp' => 0,
+        'separation_only' => 0,
         'reserved' => 0,
         'pending' => bbms_get_pending_stock_count(),
         'total_ready' => 0,
@@ -1996,13 +2039,17 @@ function bbms_get_current_stock_snapshot(): array
         "SELECT COALESCE(bu.confirmed_blood_group, bu.initial_blood_group) AS bg,
                 bc.code AS comp_code,
                 bu.inventory_status,
+                CASE WHEN COALESCE(don.donation_type, '') = 'Separation Only'
+                          OR bu.notes LIKE 'Separation Only (%'
+                     THEN 1 ELSE 0 END AS is_sep,
                 COUNT(*) AS cnt
          FROM blood_units bu
          INNER JOIN blood_components bc ON bc.id = bu.component_id
+         LEFT JOIN donations don ON don.id = bu.donation_id
          WHERE bu.is_deleted = 0
            AND bu.expiry_date >= CURDATE()
            AND bu.inventory_status IN ('Available', 'Reserved')
-         GROUP BY COALESCE(bu.confirmed_blood_group, bu.initial_blood_group), bc.code, bu.inventory_status"
+         GROUP BY COALESCE(bu.confirmed_blood_group, bu.initial_blood_group), bc.code, bu.inventory_status, is_sep"
     );
 
     foreach ($rows as $r) {
@@ -2012,6 +2059,9 @@ function bbms_get_current_stock_snapshot(): array
             continue;
         }
         $snapshot['total_ready'] += $cnt;
+        if ((int)$r['is_sep'] === 1) {
+            $snapshot['separation_only'] += $cnt;
+        }
         if ($r['comp_code'] === 'FFP' || $r['bg'] === 'FFP') {
             $snapshot['ffp'] += $cnt;
         } elseif (isset($snapshot['groups'][$r['bg']])) {
@@ -2160,7 +2210,11 @@ function bbms_get_daily_working_summary(
 
     // Group-wise Stock Out breakdown
     [$outItemWhere, $outItemParams] = $buildTimeWhere('bi.issue_datetime', 'bi.issue_datetime');
-    $outItemSql = "SELECT bii.blood_group AS bg, bc.code AS comp_code, SUM(bii.quantity) AS qty
+    $outItemSql = "SELECT bii.blood_group AS bg, bc.code AS comp_code,
+                          CASE WHEN EXISTS (SELECT 1 FROM separation_only_logs sol WHERE sol.issue_id = bi.id)
+                                    OR COALESCE(bi.notes, '') LIKE '%Component Separation%'
+                               THEN 1 ELSE 0 END AS is_sep,
+                          SUM(bii.quantity) AS qty
                    FROM blood_issue_items bii
                    INNER JOIN blood_issues bi ON bi.id = bii.issue_id
                    INNER JOIN blood_components bc ON bc.id = bii.component_id
@@ -2169,7 +2223,7 @@ function bbms_get_daily_working_summary(
         $outItemSql .= " AND bi.issued_by = ?";
         $outItemParams[] = $staffUserId;
     }
-    $outItemSql .= " GROUP BY bii.blood_group, bc.code";
+    $outItemSql .= " GROUP BY bii.blood_group, bc.code, is_sep";
     $outByGroupRows = db_fetch_all($outItemSql, $outItemParams);
 
     // 2. Stock In (Purchased, Donated, Separation Reserved)
@@ -2178,10 +2232,12 @@ function bbms_get_daily_working_summary(
                      bu.is_quarantined, bu.expiry_date, bu.collection_datetime, bu.created_at, bu.notes,
                      bc.code AS comp_code, bc.short_code AS comp_short,
                      d.donor_type, d.full_name AS source_name,
+                     COALESCE(don.donation_type, '') AS donation_type,
                      COALESCE(u.full_name, 'Staff') AS staff_name
               FROM blood_units bu
               INNER JOIN blood_components bc ON bc.id = bu.component_id
               INNER JOIN donors d ON d.id = bu.donor_id
+              LEFT JOIN donations don ON don.id = bu.donation_id
               LEFT JOIN users u ON u.id = bu.collection_staff_id
               WHERE bu.is_deleted = 0 AND {$inWhere}";
     if ($staffUserId !== null && $staffUserId > 0) {
@@ -2291,9 +2347,13 @@ function bbms_get_daily_working_summary(
         $groupMovement[$g] = ['in' => 0, 'out' => 0];
     }
     $groupMovement['FFP'] = ['in' => 0, 'out' => 0];
+    $groupMovement['SEPARATION_ONLY'] = ['in' => 0, 'out' => 0];
 
     foreach ($stockInRows as $si) {
         $bg = $si['confirmed_blood_group'] ?: $si['initial_blood_group'];
+        if (($si['donation_type'] ?? '') === 'Separation Only' || stripos((string)$si['notes'], 'Separation Only') !== false) {
+            $groupMovement['SEPARATION_ONLY']['in']++;
+        }
         if ($si['comp_code'] === 'FFP' || $bg === 'FFP') {
             $groupMovement['FFP']['in']++;
         } elseif (isset($groupMovement[$bg])) {
@@ -2311,6 +2371,9 @@ function bbms_get_daily_working_summary(
 
     foreach ($outByGroupRows as $ob) {
         $qty = (int)$ob['qty'];
+        if ((int)($ob['is_sep'] ?? 0) === 1) {
+            $groupMovement['SEPARATION_ONLY']['out'] += $qty;
+        }
         if ($ob['comp_code'] === 'FFP' || $ob['bg'] === 'FFP') {
             $groupMovement['FFP']['out'] += $qty;
         } elseif (isset($groupMovement[$ob['bg']])) {
@@ -2381,6 +2444,431 @@ function bbms_get_daily_working_summary(
         'separation_rows' => $separationRows,
         'consumable_movements' => $consumableMovRows,
     ];
+}
+
+function bbms_get_supplier_khatas(): array
+{
+    $allPurchaseExpenses = db_fetch_all(
+        "SELECT * FROM expenses
+         WHERE is_deleted = 0 AND status != 'Voided'
+           AND (category IN ('Blood Stock Purchase', 'Party Khata Payable') OR payment_method LIKE '%Due%')
+         ORDER BY expense_date DESC, id DESC"
+    );
+    $supplierGroups = [];
+    foreach ($allPurchaseExpenses as $ex) {
+        $vName = trim((string)($ex['vendor_name'] ?: 'General Supplier'));
+        $vKey = strtolower(preg_replace('/\s+/', ' ', $vName));
+        if (!isset($supplierGroups[$vKey])) {
+            $supplierGroups[$vKey] = [
+                'key' => $vName,
+                'name' => $vName,
+                'bill_count' => 0,
+                'due_count' => 0,
+                'total_amount' => 0.0,
+                'paid_amount' => 0.0,
+                'due_amount' => 0.0,
+                'last_date' => $ex['expense_date'],
+                'expenses' => [],
+            ];
+        }
+        $sg = &$supplierGroups[$vKey];
+        $isDue = stripos((string)$ex['payment_method'], 'Due') !== false;
+        $amt = (float)$ex['amount'];
+        $sg['bill_count']++;
+        $sg['total_amount'] += $amt;
+        if ($isDue) {
+            $sg['due_count']++;
+            $sg['due_amount'] += $amt;
+        } else {
+            $sg['paid_amount'] += $amt;
+        }
+        if ($ex['expense_date'] > $sg['last_date']) {
+            $sg['last_date'] = $ex['expense_date'];
+        }
+        $sg['expenses'][] = $ex;
+        unset($sg);
+    }
+    $list = array_values($supplierGroups);
+    usort($list, fn($a, $b) => ($b['due_amount'] <=> $a['due_amount']) ?: strcmp($b['last_date'], $a['last_date']));
+    return $list;
+}
+
+function bbms_get_unified_party_directory(): array
+{
+    $hospitalKhatas = bbms_get_receivable_khatas('hospital', false);
+    $buyerKhatas = bbms_get_receivable_khatas('buyer', false);
+    $supplierKhatas = bbms_get_supplier_khatas();
+
+    $norm = fn(string $s): string => strtolower(trim(preg_replace('/\s+/', ' ', $s)));
+    $dir = [];
+
+    $ensureEntry = function (string $name) use (&$dir, $norm): string {
+        $clean = trim(preg_replace('/\s+/', ' ', $name));
+        $nk = $norm($clean);
+        if (!isset($dir[$nk])) {
+            $dir[$nk] = [
+                'norm_key' => $nk,
+                'name' => $clean,
+                'phone' => '',
+                'categories' => [],
+                'codes' => [],
+                'hospital_id' => 0,
+                'hospital_key' => '',
+                'buyer_key' => '',
+                'supplier_key' => '',
+                'receivable_total' => 0.0,
+                'receivable_paid' => 0.0,
+                'receivable_due' => 0.0,
+                'receivable_bills' => 0,
+                'payable_total' => 0.0,
+                'payable_paid' => 0.0,
+                'payable_due' => 0.0,
+                'payable_bills' => 0,
+                'net_balance' => 0.0,
+                'invoices' => [],
+                'expenses' => [],
+            ];
+        }
+        return $nk;
+    };
+
+    // 1. All registered Hospitals / Regular Parties
+    foreach ($hospitalKhatas as $hk) {
+        $nk = $ensureEntry($hk['name']);
+        $p = &$dir[$nk];
+        if (!in_array('Hospital / Party', $p['categories'], true)) {
+            $p['categories'][] = 'Hospital / Party';
+        }
+        if ($p['phone'] === '' && $hk['phone'] !== '') {
+            $p['phone'] = $hk['phone'];
+        }
+        foreach ($hk['codes'] as $c) {
+            if ($c !== '' && !in_array($c, $p['codes'], true)) $p['codes'][] = $c;
+        }
+        $p['hospital_id'] = (int)$hk['hospital_id'];
+        $p['hospital_key'] = (string)$hk['key'];
+        $p['receivable_total'] = (float)$hk['total_amount'];
+        $p['receivable_paid'] = (float)$hk['paid_amount'];
+        $p['receivable_due'] = (float)$hk['balance_amount'];
+        $p['receivable_bills'] = (int)$hk['bill_count'];
+        $p['invoices'] = $hk['invoices'];
+        unset($p);
+    }
+
+    // 2. Customer / Buyer Khatas (merge if same name, or add as individual party)
+    foreach ($buyerKhatas as $bk) {
+        $nk = $ensureEntry($bk['name']);
+        $p = &$dir[$nk];
+        if (!in_array('Buyer / Customer', $p['categories'], true)) {
+            $p['categories'][] = 'Buyer / Customer';
+        }
+        if ($p['phone'] === '' && $bk['phone'] !== '') {
+            $p['phone'] = $bk['phone'];
+        }
+        foreach ($bk['codes'] as $c) {
+            if ($c !== '' && !in_array($c, $p['codes'], true)) $p['codes'][] = $c;
+        }
+        if ($p['buyer_key'] === '') {
+            $p['buyer_key'] = (string)$bk['key'];
+        }
+        // Only overwrite receivable if this wasn't already populated by hospital-level ledger
+        if ($p['hospital_key'] === '') {
+            $p['receivable_total'] += (float)$bk['total_amount'];
+            $p['receivable_paid'] += (float)$bk['paid_amount'];
+            $p['receivable_due'] += (float)$bk['balance_amount'];
+            $p['receivable_bills'] += (int)$bk['bill_count'];
+            $p['invoices'] = array_merge($p['invoices'], $bk['invoices']);
+        }
+        unset($p);
+    }
+
+    // 3. Supplier Payable Khatas
+    foreach ($supplierKhatas as $sk) {
+        $nk = $ensureEntry($sk['name']);
+        $p = &$dir[$nk];
+        if (!in_array('Supplier', $p['categories'], true)) {
+            $p['categories'][] = 'Supplier';
+        }
+        $p['supplier_key'] = (string)$sk['key'];
+        $p['payable_total'] += (float)$sk['total_amount'];
+        $p['payable_paid'] += (float)$sk['paid_amount'];
+        $p['payable_due'] += (float)$sk['due_amount'];
+        $p['payable_bills'] += (int)$sk['bill_count'];
+        $p['expenses'] = array_merge($p['expenses'], $sk['expenses']);
+        unset($p);
+    }
+
+    // 4. External purchase donors that have not had expenses yet
+    $extDonors = db_fetch_all("SELECT full_name FROM donors WHERE is_deleted = 0 AND donor_type = 'External Purchase'");
+    foreach ($extDonors as $ed) {
+        $nk = $ensureEntry((string)$ed['full_name']);
+        if (!in_array('Supplier', $dir[$nk]['categories'], true)) {
+            $dir[$nk]['categories'][] = 'Supplier';
+        }
+        if ($dir[$nk]['supplier_key'] === '') {
+            $dir[$nk]['supplier_key'] = trim((string)$ed['full_name']);
+        }
+    }
+
+    foreach ($dir as &$p) {
+        $p['net_balance'] = round($p['receivable_due'] - $p['payable_due'], 2);
+    }
+    unset($p);
+
+    $list = array_values($dir);
+    usort($list, function ($a, $b) {
+        $aHas = ($a['receivable_due'] > 0.009 || $a['payable_due'] > 0.009) ? 1 : 0;
+        $bHas = ($b['receivable_due'] > 0.009 || $b['payable_due'] > 0.009) ? 1 : 0;
+        if ($aHas !== $bHas) {
+            return $bHas <=> $aHas;
+        }
+        return strcasecmp($a['name'], $b['name']);
+    });
+    return $list;
+}
+
+function bbms_add_manual_party_khata_entry(string $partyName, string $phone, string $entryType, float $amount, string $description, int $uid): array
+{
+    $partyName = trim(preg_replace('/\s+/', ' ', $partyName));
+    $phone = trim($phone);
+    $description = trim($description);
+    if ($partyName === '') {
+        throw new RuntimeException('Please enter Party Name.');
+    }
+
+    db_begin();
+    try {
+        $hosp = bbms_create_or_update_quick_hospital($partyName, $phone, $uid);
+        $hospId = (int)$hosp['id'];
+
+        if ($amount > 0) {
+            if ($entryType === 'receivable') {
+                $patId = bbms_get_or_create_hospital_account_patient($hospId, 'O+', $uid);
+                $invNo = next_document_number('invoice');
+                $desc = $description !== '' ? $description : 'Manual Khata Receivable (لینے ہیں)';
+                $invId = db_insert(
+                    "INSERT INTO invoices (invoice_number, invoice_date, hospital_id, patient_id, subtotal, discount_amount, tax_amount, total_amount, paid_amount, balance_amount, status, notes, created_by)
+                     VALUES (?, CURDATE(), ?, ?, ?, 0, 0, ?, 0.00, ?, 'Unpaid', ?, ?)",
+                    [$invNo, $hospId, $patId, $amount, $amount, $amount, '[Manual Khata Receivable] ' . $desc, $uid]
+                );
+                db_insert(
+                    "INSERT INTO invoice_items (invoice_id, item_type, description, quantity, unit_price, line_total)
+                     VALUES (?, 'Khata Entry', ?, 1, ?, ?)",
+                    [$invId, $desc, $amount, $amount]
+                );
+                audit_log('MANUAL_KHATA_RECEIVABLE', 'finance', $invId, $invNo, null, ['party' => $partyName, 'amount' => $amount]);
+            } elseif ($entryType === 'payable') {
+                $expCode = next_document_number('expense');
+                $desc = $description !== '' ? $description : 'Manual Khata Payable (دینے ہیں)';
+                $expId = db_insert(
+                    "INSERT INTO expenses (expense_code, expense_date, category, amount, payment_method, vendor_name, description, created_by, approved_by, approved_at, status)
+                     VALUES (?, CURDATE(), 'Party Khata Payable', ?, 'Due', ?, ?, ?, ?, NOW(), 'Approved')",
+                    [$expCode, $amount, $partyName, $desc, $uid, $uid]
+                );
+                audit_log('MANUAL_KHATA_PAYABLE', 'finance', $expId, $expCode, null, ['party' => $partyName, 'amount' => $amount]);
+            }
+        }
+
+        db_commit();
+        return ['name' => (string)$hosp['hospital_name'], 'hospital_id' => $hospId, 'entry_type' => $entryType, 'amount' => $amount];
+    } catch (Throwable $e) {
+        db_rollback();
+        throw $e;
+    }
+}
+
+/**
+ * Cancel / Return an issued blood transaction (Patient Issue, Bulk Sale, or Separation Only):
+ * - Restores issued blood unit(s) back to Available stock (or Expired if past expiry date)
+ * - Voids linked invoices, due balances, and payments so stock, sales & Khata due stay accurate
+ */
+function bbms_cancel_or_return_issue(int $issueId, string $reason, int $uid): array
+{
+    if ($issueId <= 0) {
+        throw new RuntimeException('Invalid Blood Issue ID.');
+    }
+    $cleanReason = trim($reason) !== '' ? trim($reason) : 'Bag returned / entry cancelled by staff';
+
+    db_begin();
+    try {
+        $issue = db_fetch_one("SELECT * FROM blood_issues WHERE id = ? FOR UPDATE", [$issueId], 'i');
+        if (!$issue || $issue['status'] === 'Voided') {
+            throw new RuntimeException('This Blood Issue / Sale entry was not found or is already cancelled.');
+        }
+
+        $sepLog = db_fetch_one("SELECT * FROM separation_only_logs WHERE issue_id = ? FOR UPDATE", [$issueId], 'i');
+        $items = db_fetch_all("SELECT * FROM blood_issue_items WHERE issue_id = ? ORDER BY id ASC", [$issueId], 'i');
+        $invoices = db_fetch_all("SELECT * FROM invoices WHERE issue_id = ? AND is_deleted = 0 FOR UPDATE", [$issueId], 'i');
+
+        $restoredCount = 0;
+        $today = date('Y-m-d');
+
+        if ($sepLog) {
+            $sepCode = (string)$sepLog['sep_code'];
+            $sepPattern = 'Separation Only (' . $sepCode . ')%';
+            $issuedUnitIds = array_map(static fn($it) => (int)$it['blood_unit_id'], $items);
+            $sepUnits = db_fetch_all(
+                "SELECT id, inventory_status FROM blood_units WHERE notes LIKE ? AND is_deleted = 0 FOR UPDATE",
+                [$sepPattern],
+                's'
+            );
+            foreach ($sepUnits as $su) {
+                $suId = (int)$su['id'];
+                if (!in_array($suId, $issuedUnitIds, true) && $su['inventory_status'] === 'Issued') {
+                    throw new RuntimeException("Cannot cancel {$sepCode}: a reserved component bag from this separation has already been issued separately.");
+                }
+            }
+            if (!empty($sepUnits)) {
+                db_exec(
+                    "UPDATE blood_units
+                     SET is_deleted = 1, inventory_status = 'Transferred', deleted_at = NOW(), deleted_by = ?,
+                         notes = TRIM(CONCAT(COALESCE(notes, ''), ' [Cancelled: ', ?, ']'))
+                     WHERE notes LIKE ? AND is_deleted = 0",
+                    [$uid, $cleanReason, $sepPattern],
+                    'iss'
+                );
+            }
+            db_exec("DELETE FROM separation_only_logs WHERE id = ?", [(int)$sepLog['id']], 'i');
+        } else {
+            foreach ($items as $it) {
+                $unitId = (int)$it['blood_unit_id'];
+                $unit = db_fetch_one("SELECT * FROM blood_units WHERE id = ? AND is_deleted = 0 FOR UPDATE", [$unitId], 'i');
+                if (!$unit || $unit['inventory_status'] !== 'Issued') {
+                    continue;
+                }
+                $targetStatus = ($unit['expiry_date'] < $today) ? 'Expired' : 'Available';
+                db_exec(
+                    "UPDATE blood_units
+                     SET inventory_status = ?, is_reserved = 0, reserved_for_request_id = NULL,
+                         is_quarantined = 0, quarantine_reason = NULL
+                     WHERE id = ?",
+                    [$targetStatus, $unitId],
+                    'si'
+                );
+                record_inventory_movement([
+                    'blood_unit_id' => $unitId,
+                    'from_status' => 'Issued',
+                    'to_status' => $targetStatus,
+                    'from_location_id' => null,
+                    'to_location_id' => $unit['storage_location_id'] ? (int)$unit['storage_location_id'] : null,
+                    'transaction_type' => 'Return',
+                    'reference_type' => 'blood_issue_cancel',
+                    'reference_id' => $issueId,
+                    'reference_code' => (string)$issue['issue_code'],
+                    'reason' => $cleanReason,
+                ]);
+                if ($targetStatus === 'Available') {
+                    $restoredCount++;
+                }
+            }
+        }
+
+        $reqId = (int)($issue['request_id'] ?? 0);
+        if ($reqId > 0) {
+            db_exec("UPDATE crossmatch_records SET is_valid = 0 WHERE request_id = ?", [$reqId], 'i');
+            db_exec("UPDATE blood_requests SET status = 'Cancelled', units_fulfilled = 0 WHERE id = ?", [$reqId], 'i');
+        }
+
+        $voidedDue = 0.0;
+        $voidedPaid = 0.0;
+        foreach ($invoices as $inv) {
+            $invId = (int)$inv['id'];
+            $voidedDue += (float)$inv['balance_amount'];
+            $voidedPaid += (float)$inv['paid_amount'];
+
+            db_exec(
+                "UPDATE payments
+                 SET status = 'Voided',
+                     notes = TRIM(CONCAT(COALESCE(notes, ''), ' [Voided: Return/Cancel ', ?, ']'))
+                 WHERE invoice_id = ? AND status != 'Voided'",
+                [(string)$issue['voucher_number'], $invId],
+                'si'
+            );
+            db_exec(
+                "UPDATE invoices
+                 SET status = 'Voided', paid_amount = 0.00, balance_amount = 0.00,
+                     notes = TRIM(CONCAT(COALESCE(notes, ''), ' [Voided: ', ?, ']'))
+                 WHERE id = ?",
+                [$cleanReason, $invId],
+                'si'
+            );
+        }
+
+        db_exec(
+            "UPDATE blood_issues
+             SET status = 'Voided',
+                 notes = TRIM(CONCAT(COALESCE(notes, ''), ' [Cancelled/Returned: ', ?, ']'))
+             WHERE id = ?",
+            [$cleanReason, $issueId],
+            'si'
+        );
+
+        audit_log(
+            'ISSUE_CANCELLED_RETURNED',
+            'blood_issues',
+            $issueId,
+            (string)$issue['issue_code'],
+            null,
+            [
+                'voucher' => $issue['voucher_number'],
+                'is_separation' => (bool)$sepLog,
+                'restored_bags' => $restoredCount,
+                'voided_due' => round($voidedDue, 2),
+                'voided_paid' => round($voidedPaid, 2),
+                'reason' => $cleanReason,
+            ]
+        );
+
+        db_commit();
+        return [
+            'issue_id' => $issueId,
+            'issue_code' => (string)$issue['issue_code'],
+            'voucher_number' => (string)$issue['voucher_number'],
+            'is_separation' => (bool)$sepLog,
+            'sep_code' => $sepLog ? (string)$sepLog['sep_code'] : '',
+            'restored_bags' => $restoredCount,
+            'voided_due' => round($voidedDue, 2),
+            'voided_paid' => round($voidedPaid, 2),
+        ];
+    } catch (Throwable $e) {
+        db_rollback();
+        throw $e;
+    }
+}
+
+/**
+ * Format standard flash success message after bbms_cancel_or_return_issue().
+ */
+function bbms_format_return_issue_flash(array $res): string
+{
+    $dueTxt = $res['voided_due'] > 0 ? ' & cleared Due ' . format_money($res['voided_due']) : '';
+    $paidTxt = $res['voided_paid'] > 0 ? ' (voided Paid ' . format_money($res['voided_paid']) . ')' : '';
+    if (!empty($res['is_separation'])) {
+        return "Cancelled Separation Only entry ({$res['sep_code']}) & voided bill{$dueTxt}{$paidTxt}.";
+    }
+    return "Returned {$res['restored_bags']} bag(s) back to Available Stock & cancelled {$res['voucher_number']}{$dueTxt}{$paidTxt}.";
+}
+
+/**
+ * Render a compact, CSRF-protected Return / Cancel Issue form button.
+ */
+function bbms_render_return_issue_form(
+    int $issueId,
+    string $partyLabel,
+    string $hiddenFieldsHtml = '',
+    string $btnClass = 'btn btn-sm btn-outline-danger py-0 px-2',
+    string $btnLabel = 'Return / Cancel',
+    string $title = 'Return bag(s) back to Available Stock & cancel bill/due'
+): string {
+    $confirmMsg = 'Return bag(s) to stock and cancel bill/due for ' . $partyLabel . '?';
+    return '<form method="post" class="d-inline" onsubmit="return confirm(' . htmlspecialchars(json_encode($confirmMsg), ENT_QUOTES, 'UTF-8') . ');">'
+        . csrf_field()
+        . '<input type="hidden" name="action" value="cancel_return_issue">'
+        . '<input type="hidden" name="issue_id" value="' . $issueId . '">'
+        . $hiddenFieldsHtml
+        . '<button type="submit" class="' . e($btnClass) . '" title="' . e($title) . '">'
+        . '<i class="bi bi-arrow-counterclockwise"></i>' . ($btnLabel !== '' ? ' ' . e($btnLabel) : '')
+        . '</button></form>';
 }
 
 

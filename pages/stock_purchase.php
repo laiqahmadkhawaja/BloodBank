@@ -273,11 +273,20 @@ include __DIR__ . '/../includes/layout_start.php';
                             </tr>
                         </thead>
                         <tbody id="purchaseTbody">
-                            <?php $isFfpPreset = (($_GET['preset'] ?? '') === 'ffp'); ?>
+                            <?php
+                            $presetBg = trim((string)($_GET['blood_group'] ?? ''));
+                            if (($_GET['preset'] ?? '') === 'ffp') {
+                                $presetBg = 'FFP';
+                            }
+                            if ($presetBg !== '' && !in_array($presetBg, $bloodGroups, true) && $presetBg !== 'FFP') {
+                                $presetBg = '';
+                            }
+                            $isFfpPreset = ($presetBg === 'FFP');
+                            ?>
                             <tr class="purchase-row">
                                 <td>
                                     <select name="row_blood_group[]" class="form-select form-select-sm sp-bg-sel" data-no-search="1" style="min-width:115px;" required>
-                                        <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>"><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
+                                        <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>" <?= $presetBg === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
                                         <option value="FFP" <?= $isFfpPreset ? 'selected' : '' ?>>FFP (Plasma — Separate Stock)</option>
                                     </select>
                                 </td>

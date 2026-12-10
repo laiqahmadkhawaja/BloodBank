@@ -276,6 +276,8 @@ include __DIR__ . '/../includes/layout_start.php';
                                            data-comp="<?= e($au['comp_code']) ?>"
                                            data-bagno="<?= e($au['_bag_no']) ?>"
                                            data-donor-name="<?= e($au['_donor_name']) ?>"
+                                           data-donor-age="<?= e($au['_donor_age']) ?>"
+                                           data-donor-sex="<?= e($au['_donor_sex']) ?>"
                                            data-donor-agesex="<?= e($au['_donor_age_sex']) ?>">
                                 </td>
                                 <td><?= $dispBag !== '' ? '<code>' . e($dispBag) . '</code>' : '<span class="text-muted">—</span>' ?></td>
@@ -573,6 +575,18 @@ document.addEventListener("DOMContentLoaded", function(){
     }
 
     const bgChoices = ' . json_encode(array_map(fn($bg) => ['val' => $bg, 'label' => format_blood_group($bg)], array_merge($bloodGroups, ['FFP']))) . ';
+    const sexChoices = [
+        {val: "Male", label: "Male"},
+        {val: "Female", label: "Female"},
+        {val: "Other", label: "Other"}
+    ];
+    const compChoices = [
+        {val: "F.W.B", label: "Whole Blood (F.W.B)"},
+        {val: "PCV", label: "PCV (Packed Cell)"},
+        {val: "FFP", label: "FFP (Plasma)"},
+        {val: "PLT", label: "Platelets (PLT)"},
+        {val: "Other", label: "Other"}
+    ];
     const detailWrap = document.getElementById("selectedBagsDetailWrap");
     const detailList = document.getElementById("selectedBagsDetailList");
     const bagDrafts = {};
@@ -582,8 +596,11 @@ document.addEventListener("DOMContentLoaded", function(){
             const uid = card.getAttribute("data-unit-card");
             bagDrafts[uid] = {
                 donor_name: (card.querySelector(".ov-donor-name") || {}).value || "",
-                donor_age_sex: (card.querySelector(".ov-donor-agesex") || {}).value || "",
+                donor_age: (card.querySelector(".ov-donor-age") || {}).value || "",
+                donor_sex: (card.querySelector(".ov-donor-sex") || {}).value || "Male",
                 donor_bg: (card.querySelector(".ov-donor-bg") || {}).value || "",
+                component_label: (card.querySelector(".ov-comp-code") || {}).value || "F.W.B",
+                volume_ml: (card.querySelector(".ov-vol-ml") || {}).value || "",
                 bag_no: (card.querySelector(".ov-bag-no") || {}).value || ""
             };
         });
@@ -597,11 +614,15 @@ document.addEventListener("DOMContentLoaded", function(){
         checked.forEach(function(cb, idx){
             const uid = cb.value;
             const draft = bagDrafts[uid] || {};
-            const dName = (draft.donor_name !== undefined) ? draft.donor_name : (cb.getAttribute("data-donor-name") || "");
-            const dAgeSex = (draft.donor_age_sex !== undefined) ? draft.donor_age_sex : (cb.getAttribute("data-donor-agesex") || "");
-            const dBg = (draft.donor_bg !== undefined && draft.donor_bg !== "") ? draft.donor_bg : (cb.getAttribute("data-bg") || "");
-            const dBag = (draft.bag_no !== undefined) ? draft.bag_no : (cb.getAttribute("data-bagno") || "");
             const comp = cb.getAttribute("data-comp") || "WB";
+            const defaultComp = (comp === "RBC" || comp === "PRBC") ? "PCV" : (comp === "FFP" || comp === "PLS" ? "FFP" : (comp === "PLT" ? "PLT" : "F.W.B"));
+            const dName = (draft.donor_name !== undefined) ? draft.donor_name : (cb.getAttribute("data-donor-name") || "");
+            const dAge = (draft.donor_age !== undefined) ? draft.donor_age : (cb.getAttribute("data-donor-age") || "");
+            const dSex = (draft.donor_sex !== undefined && draft.donor_sex !== "") ? draft.donor_sex : ((cb.getAttribute("data-donor-sex") || "") || "Male");
+            const dBg = (draft.donor_bg !== undefined && draft.donor_bg !== "") ? draft.donor_bg : (cb.getAttribute("data-bg") || "");
+            const dComp = (draft.component_label !== undefined && draft.component_label !== "") ? draft.component_label : defaultComp;
+            const dVol = (draft.volume_ml !== undefined) ? draft.volume_ml : "";
+            const dBag = (draft.bag_no !== undefined) ? draft.bag_no : (cb.getAttribute("data-bagno") || "");
 
             const card = document.createElement("div");
             card.className = "border rounded bg-white p-2";
@@ -615,7 +636,7 @@ document.addEventListener("DOMContentLoaded", function(){
             const row = document.createElement("div");
             row.className = "row g-2";
 
-            function mkInput(colCls, lbl, name, cls, val, ph) {
+            function mkInput(colCls, lbl, name, cls, val, ph, inputType) {
                 const col = document.createElement("div");
                 col.className = colCls;
                 const l = document.createElement("label");
@@ -623,7 +644,8 @@ document.addEventListener("DOMContentLoaded", function(){
                 l.style.fontSize = "0.72rem";
                 l.textContent = lbl;
                 const inp = document.createElement("input");
-                inp.type = "text";
+                inp.type = inputType || "text";
+                if (inputType === "number") { inp.min = "0"; inp.max = "1000"; }
                 inp.name = name;
                 inp.className = "form-control form-control-sm " + cls;
                 inp.value = val;
@@ -632,31 +654,37 @@ document.addEventListener("DOMContentLoaded", function(){
                 col.appendChild(inp);
                 return col;
             }
+            function mkSelect(colCls, lbl, name, cls, choices, curVal, noSearch) {
+                const col = document.createElement("div");
+                col.className = colCls;
+                const l = document.createElement("label");
+                l.className = "form-label small mb-0 text-muted";
+                l.style.fontSize = "0.72rem";
+                l.textContent = lbl;
+                const sel = document.createElement("select");
+                sel.name = name;
+                sel.className = "form-select form-select-sm " + cls;
+                if (noSearch) sel.setAttribute("data-no-search", "1");
+                choices.forEach(function(optData){
+                    const opt = document.createElement("option");
+                    opt.value = optData.val;
+                    opt.textContent = optData.label;
+                    if (optData.val === curVal) opt.selected = true;
+                    sel.appendChild(opt);
+                });
+                col.appendChild(l);
+                col.appendChild(sel);
+                return col;
+            }
 
-            row.appendChild(mkInput("col-6 col-md-4", "Donor Name", "donor_name_override[" + uid + "]", "ov-donor-name", dName, "Enter donor name"));
-            row.appendChild(mkInput("col-6 col-md-2", "Age / Sex", "donor_age_sex_override[" + uid + "]", "ov-donor-agesex", dAgeSex, "e.g. 28 Y/M"));
+            row.appendChild(mkInput("col-12 col-md-5", "Donor Name", "donor_name_override[" + uid + "]", "ov-donor-name", dName, "Enter donor name", "text"));
+            row.appendChild(mkInput("col-6 col-md-3", "Age (Years)", "donor_age_override[" + uid + "]", "ov-donor-age", dAge, "e.g. 28", "number"));
+            row.appendChild(mkSelect("col-6 col-md-4", "Sex", "donor_sex_override[" + uid + "]", "ov-donor-sex", sexChoices, dSex, true));
 
-            const bgCol = document.createElement("div");
-            bgCol.className = "col-6 col-md-3";
-            const bgLbl = document.createElement("label");
-            bgLbl.className = "form-label small mb-0 text-muted";
-            bgLbl.style.fontSize = "0.72rem";
-            bgLbl.textContent = "Blood Group";
-            const bgSel = document.createElement("select");
-            bgSel.name = "donor_bg_override[" + uid + "]";
-            bgSel.className = "form-select form-select-sm ov-donor-bg";
-            bgChoices.forEach(function(optData){
-                const opt = document.createElement("option");
-                opt.value = optData.val;
-                opt.textContent = optData.label;
-                if (optData.val === dBg) opt.selected = true;
-                bgSel.appendChild(opt);
-            });
-            bgCol.appendChild(bgLbl);
-            bgCol.appendChild(bgSel);
-            row.appendChild(bgCol);
-
-            row.appendChild(mkInput("col-6 col-md-3", "Blood Bag #", "bag_no_override[" + uid + "]", "ov-bag-no", dBag, "Enter bag #"));
+            row.appendChild(mkSelect("col-6 col-md-3", "Blood Group", "donor_bg_override[" + uid + "]", "ov-donor-bg", bgChoices, dBg, false));
+            row.appendChild(mkSelect("col-6 col-md-3", "Type / Component", "component_override[" + uid + "]", "ov-comp-code", compChoices, dComp, true));
+            row.appendChild(mkInput("col-6 col-md-3", "Issue Qty (mL)", "volume_ml_override[" + uid + "]", "ov-vol-ml", dVol, "Blank = 1 Pint", "number"));
+            row.appendChild(mkInput("col-6 col-md-3", "Blood Bag #", "bag_no_override[" + uid + "]", "ov-bag-no", dBag, "Enter bag #", "text"));
 
             card.appendChild(row);
             detailList.appendChild(card);

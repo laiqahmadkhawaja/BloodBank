@@ -113,15 +113,52 @@ function bbms_restore_backup(int $backupId): void
     // Create a Pre-Restore Safety snapshot before overwriting
     bbms_create_backup('Pre-Restore Safety', 'Auto snapshot before restoring ' . $rec['filename']);
 
-    $sql = file_get_contents($rec['file_path']);
-    if ($sql === false || trim($sql) === '') {
-        throw new RuntimeException('Backup file is empty.');
+    $fh = fopen($rec['file_path'], 'rb');
+    if (!$fh) {
+        throw new RuntimeException('Unable to open backup file.');
     }
 
     $conn = db();
-    $conn->multi_query($sql);
-    while ($conn->more_results()) {
-        $conn->next_result();
+    $flushBatch = static function (string $batch) use ($conn): void {
+        if (trim($batch) === '') {
+            return;
+        }
+        $conn->multi_query($batch);
+        do {
+            if ($res = $conn->store_result()) {
+                $res->free();
+            }
+        } while ($conn->more_results() && $conn->next_result());
+    };
+
+    try {
+        $stmt = '';
+        $batch = '';
+        $hasData = false;
+        while (($line = fgets($fh)) !== false) {
+            if (trim($line) !== '') {
+                $hasData = true;
+            }
+            if ($stmt === '' && (trim($line) === '' || str_starts_with(ltrim($line), '--'))) {
+                continue;
+            }
+            $stmt .= $line;
+            if (str_ends_with(rtrim($line), ';')) {
+                $batch .= $stmt;
+                $stmt = '';
+                if (strlen($batch) >= 200000) {
+                    $flushBatch($batch);
+                    $batch = '';
+                }
+            }
+        }
+        if (!$hasData) {
+            throw new RuntimeException('Backup file is empty.');
+        }
+        $batch .= $stmt;
+        $flushBatch($batch);
+    } finally {
+        fclose($fh);
     }
     audit_log('DATABASE_RESTORED', 'backup', $backupId, $rec['filename']);
 }

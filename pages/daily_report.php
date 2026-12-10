@@ -37,6 +37,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             set_flash('danger', $e->getMessage());
             redirect('pages/daily_report.php?date=' . urlencode($redirDate));
         }
+    } elseif ($postAction === 'cancel_return_issue') {
+        require_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create']);
+        $redirScope = trim((string)($_POST['redirect_scope'] ?? ''));
+        $redirShiftId = (int)($_POST['redirect_shift_id'] ?? 0);
+        try {
+            $res = bbms_cancel_or_return_issue((int)($_POST['issue_id'] ?? 0), 'Returned / Cancelled from Daily Report', $uid);
+            set_flash('success', bbms_format_return_issue_flash($res));
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+        }
+        $qs = 'date=' . urlencode($redirDate);
+        if ($redirScope === 'shift' && $redirShiftId > 0) {
+            $qs .= '&scope=shift&shift_id=' . $redirShiftId;
+        }
+        redirect('pages/daily_report.php?' . $qs);
     }
 }
 
@@ -280,21 +295,21 @@ include __DIR__ . '/../includes/layout_start.php';
     <div class="bbms-card-header">
         <span><i class="bi bi-droplet-half text-danger me-2"></i>Stock Movement &amp; Current Handover Balance (اسٹاک کی مکمل تفصیل)</span>
         <div class="small text-muted fw-normal">
+            Ready Now: <strong class="text-success"><?= (int)$effectiveEndStock['total_ready'] ?></strong> &bull;
             In: <strong class="text-primary"><?= (int)$totals['bags_in'] ?></strong> &bull;
             Out: <strong class="text-danger"><?= (int)$totals['bags_out'] ?></strong> &bull;
-            Ready Now: <strong class="text-success"><?= (int)$effectiveEndStock['total_ready'] ?></strong> &bull;
             Pending Approval: <strong class="text-warning"><?= (int)$effectiveEndStock['pending'] ?></strong>
         </div>
     </div>
     <div class="table-responsive">
-        <table class="table table-sm table-bordered align-middle mb-0 small text-center">
+        <table class="table table-sm table-bordered align-middle mb-0 small text-center" id="drStockMatrix">
             <thead class="table-light">
                 <tr>
                     <th class="text-start">Blood Group / Type</th>
-                    <?php if ($openingStockSnap !== null): ?><th>Opening Stock</th><?php endif; ?>
+                    <th class="text-success">Ready Stock (Now)</th>
                     <th class="text-primary">Stock In (+)</th>
                     <th class="text-danger">Stock Out (-)</th>
-                    <th class="text-success">Ready Stock (Now)</th>
+                    <?php if ($openingStockSnap !== null): ?><th>Opening Stock</th><?php endif; ?>
                 </tr>
             </thead>
             <tbody>
@@ -305,31 +320,44 @@ include __DIR__ . '/../includes/layout_start.php';
                 ?>
                 <tr>
                     <td class="text-start fw-bold"><?= blood_group_badge($bg) ?></td>
-                    <?php if ($openingStockSnap !== null): ?><td><?= $openVal ?></td><?php endif; ?>
+                    <td class="fw-bold <?= $nowVal === 0 ? 'text-danger' : 'text-success' ?>"><?= $nowVal ?> Bag<?= $nowVal === 1 ? '' : 's' ?></td>
                     <td class="<?= $m['in'] > 0 ? 'text-primary fw-bold' : 'text-muted' ?>"><?= $m['in'] > 0 ? '+' . $m['in'] : '0' ?></td>
                     <td class="<?= $m['out'] > 0 ? 'text-danger fw-bold' : 'text-muted' ?>"><?= $m['out'] > 0 ? '-' . $m['out'] : '0' ?></td>
-                    <td class="fw-bold <?= $nowVal === 0 ? 'text-danger' : 'text-success' ?>"><?= $nowVal ?> Bag<?= $nowVal === 1 ? '' : 's' ?></td>
+                    <?php if ($openingStockSnap !== null): ?><td><?= $openVal ?></td><?php endif; ?>
                 </tr>
                 <?php endforeach;
                 $ffpM = $summary['group_movement']['FFP'] ?? ['in' => 0, 'out' => 0];
                 $ffpOpen = $openingStockSnap ? (int)($openingStockSnap['ffp'] ?? 0) : null;
                 $ffpNow = (int)($effectiveEndStock['ffp'] ?? 0);
+                $sepM = $summary['group_movement']['SEPARATION_ONLY'] ?? ['in' => 0, 'out' => 0];
+                $sepOpen = $openingStockSnap ? (int)($openingStockSnap['separation_only'] ?? 0) : null;
+                $sepNow = (int)($effectiveEndStock['separation_only'] ?? 0);
                 ?>
                 <tr class="table-info">
                     <td class="text-start fw-bold"><span class="badge bg-info text-dark">FFP</span> Fresh Frozen Plasma</td>
-                    <?php if ($openingStockSnap !== null): ?><td><?= $ffpOpen ?></td><?php endif; ?>
+                    <td class="fw-bold <?= $ffpNow === 0 ? 'text-danger' : 'text-success' ?>"><?= $ffpNow ?> Bag<?= $ffpNow === 1 ? '' : 's' ?></td>
                     <td class="<?= $ffpM['in'] > 0 ? 'text-primary fw-bold' : 'text-muted' ?>"><?= $ffpM['in'] > 0 ? '+' . $ffpM['in'] : '0' ?></td>
                     <td class="<?= $ffpM['out'] > 0 ? 'text-danger fw-bold' : 'text-muted' ?>"><?= $ffpM['out'] > 0 ? '-' . $ffpM['out'] : '0' ?></td>
-                    <td class="fw-bold text-dark"><?= $ffpNow ?> Bag<?= $ffpNow === 1 ? '' : 's' ?></td>
+                    <?php if ($openingStockSnap !== null): ?><td><?= $ffpOpen ?></td><?php endif; ?>
+                </tr>
+                <tr class="table-warning">
+                    <td class="text-start fw-bold">
+                        <span class="badge bg-danger">SEP</span>
+                        <a href="<?= e(url('pages/separation_only.php')) ?>" class="text-dark text-decoration-none">Separation Only</a>
+                    </td>
+                    <td class="fw-bold <?= $sepNow === 0 ? 'text-muted' : 'text-success' ?>"><?= $sepNow ?> Bag<?= $sepNow === 1 ? '' : 's' ?></td>
+                    <td class="<?= $sepM['in'] > 0 ? 'text-primary fw-bold' : 'text-muted' ?>"><?= $sepM['in'] > 0 ? '+' . $sepM['in'] : '0' ?></td>
+                    <td class="<?= $sepM['out'] > 0 ? 'text-danger fw-bold' : 'text-muted' ?>"><?= $sepM['out'] > 0 ? '-' . $sepM['out'] : '0' ?></td>
+                    <?php if ($openingStockSnap !== null): ?><td><?= $sepOpen ?></td><?php endif; ?>
                 </tr>
             </tbody>
             <tfoot class="table-light fw-bold">
                 <tr>
                     <td class="text-start">Total Active Stock</td>
-                    <?php if ($openingStockSnap !== null): ?><td><?= (int)($openingStockSnap['total_ready'] ?? 0) ?></td><?php endif; ?>
+                    <td class="text-success"><?= (int)$effectiveEndStock['total_ready'] ?> Bags Ready (Pending: <?= (int)$effectiveEndStock['pending'] ?>)</td>
                     <td class="text-primary">+<?= (int)$totals['bags_in'] ?></td>
                     <td class="text-danger">-<?= (int)$totals['bags_out'] ?></td>
-                    <td class="text-success"><?= (int)$effectiveEndStock['total_ready'] ?> Bags Ready (Pending: <?= (int)$effectiveEndStock['pending'] ?>)</td>
+                    <?php if ($openingStockSnap !== null): ?><td><?= (int)($openingStockSnap['total_ready'] ?? 0) ?></td><?php endif; ?>
                 </tr>
             </tfoot>
         </table>
@@ -371,6 +399,16 @@ include __DIR__ . '/../includes/layout_start.php';
                                 <div class="d-flex gap-1">
                                     <a href="<?= e(url('pages/issue_bill.php?id=' . (int)$so['issue_id'])) ?>" class="btn btn-sm btn-outline-dark py-0 px-1" title="Bill"><i class="bi bi-receipt"></i></a>
                                     <a href="<?= e(url('pages/issue_report.php?id=' . (int)$so['issue_id'])) ?>" class="btn btn-sm btn-outline-danger py-0 px-1" title="Report"><i class="bi bi-printer"></i></a>
+                                    <?php if (has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
+                                    <?= bbms_render_return_issue_form(
+                                        (int)$so['issue_id'],
+                                        (string)($so['patient_name'] ?: $so['hospital_name']),
+                                        '<input type="hidden" name="redirect_date" value="' . e($reportDate) . '">'
+                                        . ($useShiftMode && $selectedShift ? '<input type="hidden" name="redirect_scope" value="shift"><input type="hidden" name="redirect_shift_id" value="' . (int)$selectedShift['id'] . '">' : ''),
+                                        'btn btn-sm btn-outline-danger py-0 px-1',
+                                        ''
+                                    ) ?>
+                                    <?php endif; ?>
                                 </div>
                             </td>
                         </tr>
