@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../includes/init.php';
+require_once __DIR__ . '/../includes/simple_ops.php';
 require_perm('requests.view');
 
 $bloodGroups = get_blood_groups();
@@ -13,14 +14,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if ($action === 'create_request') {
         require_perm('requests.create');
-        $hospId = (int)($_POST['hospital_id'] ?? 0);
+        $hospSel = trim((string)($_POST['hospital_id'] ?? '0'));
+        $customHospName = trim((string)($_POST['custom_hospital_name'] ?? ''));
+        if ($customHospName !== '') {
+            $hospId = bbms_get_or_create_custom_hospital($customHospName);
+        } elseif ((int)$hospSel > 0) {
+            $hospId = (int)$hospSel;
+        } else {
+            $hospId = bbms_get_or_create_walkin_hospital();
+        }
+
         $patId = (int)($_POST['patient_id'] ?? 0);
         $bg = trim((string)($_POST['blood_group'] ?? ''));
         $compId = (int)($_POST['component_id'] ?? 0);
+        if ($compId <= 0 && !empty($components)) {
+            $compId = (int)$components[0]['id'];
+        }
         $unitsReq = max(1, (int)($_POST['units_requested'] ?? 1));
-        $reqDt = trim((string)($_POST['required_datetime'] ?? date('Y-m-d H:i:s')));
+        $reqDtRaw = trim((string)($_POST['required_datetime'] ?? ''));
+        $reqDt = $reqDtRaw !== '' ? str_replace('T', ' ', $reqDtRaw) : date('Y-m-d H:i:s', strtotime('+1 day'));
         $priority = in_array($_POST['priority'] ?? '', ['Routine', 'Urgent', 'Emergency'], true) ? $_POST['priority'] : 'Routine';
-        $doctor = trim((string)($_POST['doctor_name'] ?? ''));
+        $doctor = trim((string)($_POST['doctor_name'] ?? '')) ?: 'Attending Physician';
         $dept = trim((string)($_POST['requesting_dept'] ?? ''));
         $indication = trim((string)($_POST['clinical_indication'] ?? ''));
         $special = trim((string)($_POST['special_requirements'] ?? ''));
@@ -30,23 +44,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         if (!consume_submission_token('create_req', $subToken)) {
             set_flash('warning', 'Duplicate request submission prevented.');
-            redirect('pages/requests.php');
+            redirect('pages/requests.php?open=1');
         }
         if ($patId <= 0 && !empty($_POST['new_patient_name']) && $hospId > 0 && in_array($bg, $bloodGroups, true)) {
             $newPatName = trim((string)$_POST['new_patient_name']);
             $newPatPhone = trim((string)($_POST['new_patient_phone'] ?? ''));
             $newPatMr = trim((string)($_POST['new_patient_mr'] ?? ''));
+            $newPatAge = max(0, min(120, (int)($_POST['new_patient_age'] ?? 32)));
+            $newPatGender = in_array($_POST['new_patient_gender'] ?? '', ['Male', 'Female', 'Other'], true) ? $_POST['new_patient_gender'] : 'Male';
             $pCode = next_document_number('patient');
             $patId = db_insert(
-                "INSERT INTO patients (patient_code, full_name, mr_number, gender, hospital_id, ward, consultant_name, blood_group, contact_phone, status, created_by)
-                 VALUES (?, ?, ?, 'Male', ?, ?, ?, ?, ?, 'Active', ?)",
-                [$pCode, $newPatName, $newPatMr, $hospId, $dept, $doctor, $bg, $newPatPhone, (int)current_user()['id']]
+                "INSERT INTO patients (patient_code, full_name, mr_number, gender, age_years, hospital_id, ward, consultant_name, blood_group, contact_phone, status, created_by)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?)",
+                [$pCode, $newPatName, $newPatMr, $newPatGender, $newPatAge, $hospId, $dept, $doctor, $bg, $newPatPhone, (int)current_user()['id']]
             );
             audit_log('PATIENT_CREATED', 'patients', $patId, $pCode);
         }
         $pat = db_fetch_one("SELECT * FROM patients WHERE id = ? AND is_deleted = 0", [$patId], 'i');
-        if (!$pat || $hospId <= 0 || !in_array($bg, $bloodGroups, true) || $compId <= 0 || $doctor === '') {
-            set_flash('danger', 'Please select/enter Patient, Hospital, Blood Group, Component, and Doctor Name.');
+        if (!$pat || $hospId <= 0 || !in_array($bg, $bloodGroups, true) || $compId <= 0) {
+            set_flash('danger', 'Please enter Patient Name, Age, Gender, Blood Group, and Hospital Name.');
             redirect('pages/requests.php?action=new');
         }
 
@@ -73,8 +89,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             );
             audit_log('BLOOD_REQUEST_CREATED', 'requests', $reqId, $reqCode, null, ['patient' => $pat['patient_code'], 'bg' => $bg, 'units' => $unitsReq, 'priority' => $priority]);
             db_commit();
-            set_flash('success', "Blood request {$reqCode} created ({$status}).");
-            redirect('pages/requests.php?view=' . $reqId);
+            set_flash('success', "Added {$pat['full_name']} ({$reqCode}) to People Waiting for Blood. Stock is unchanged until you click Issue & Report.");
+            redirect('pages/requests.php?open=1');
         } catch (Throwable $e) {
             db_rollback();
             set_flash('danger', 'Error creating request: ' . $e->getMessage());
@@ -145,7 +161,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $viewId = (int)($_GET['view'] ?? 0);
 if ($viewId > 0) {
     $req = db_fetch_one(
-        "SELECT br.*, h.hospital_name, h.contact_phone, p.patient_code, p.full_name AS patient_name, p.mr_number, p.blood_group AS patient_bg, bc.name AS component_name, bc.short_code
+        "SELECT br.*, h.hospital_name, h.contact_phone, p.patient_code, p.full_name AS patient_name, p.age_years AS patient_age, p.gender AS patient_gender, p.mr_number, p.blood_group AS patient_bg, bc.name AS component_name, bc.short_code
          FROM blood_requests br
          INNER JOIN hospitals h ON h.id = br.hospital_id
          INNER JOIN patients p ON p.id = br.patient_id
@@ -199,15 +215,17 @@ if ($viewId > 0) {
     $page_title = 'Blood Request: ' . $req['request_code'];
     $breadcrumbs = [['label' => 'Requests', 'url' => url('pages/requests.php')], ['label' => $req['request_code']]];
     $page_actions = '';
-    if (in_array($req['status'], ['Approved', 'Partially Fulfilled'], true) && $remaining > 0) {
-        if (has_perm('crossmatch.create')) {
-            $page_actions .= '<a href="' . e(url('pages/crossmatch.php?request_id=' . $viewId)) . '" class="btn btn-sm btn-outline-primary"><i class="bi bi-bezier2 me-1"></i>Cross-Match</a>';
-        }
-        if (has_perm('reservations.create')) {
-            $page_actions .= '<a href="' . e(url('pages/reservations.php?request_id=' . $viewId)) . '" class="btn btn-sm btn-outline-info"><i class="bi bi-bookmark-check me-1"></i>Reserve Stock</a>';
-        }
+    if (in_array($req['status'], ['Submitted', 'Pending Approval', 'Approved', 'Partially Fulfilled'], true) && $remaining > 0) {
         if (has_perm('issues.issue')) {
-            $page_actions .= '<a href="' . e(url('pages/issues.php?request_id=' . $viewId)) . '" class="btn btn-sm btn-blood"><i class="bi bi-truck me-1"></i>Issue Blood</a>';
+            $page_actions .= '<a href="' . e(url('pages/quick_issue.php?request_id=' . $viewId)) . '" class="btn btn-sm btn-blood"><i class="bi bi-file-earmark-medical me-1"></i>Issue &amp; Print Report</a>';
+        }
+        if (!is_simple_mode()) {
+            if (has_perm('crossmatch.create')) {
+                $page_actions .= '<a href="' . e(url('pages/crossmatch.php?request_id=' . $viewId)) . '" class="btn btn-sm btn-outline-primary"><i class="bi bi-bezier2 me-1"></i>Cross-Match</a>';
+            }
+            if (has_perm('reservations.create')) {
+                $page_actions .= '<a href="' . e(url('pages/reservations.php?request_id=' . $viewId)) . '" class="btn btn-sm btn-outline-info"><i class="bi bi-bookmark-check me-1"></i>Reserve Stock</a>';
+            }
         }
     }
     include __DIR__ . '/../includes/layout_start.php';
@@ -222,6 +240,7 @@ if ($viewId > 0) {
                 <dl class="row small mb-0">
                     <dt class="col-5 text-muted">Hospital</dt><dd class="col-7 fw-semibold"><?= e($req['hospital_name']) ?></dd>
                     <dt class="col-5 text-muted">Patient</dt><dd class="col-7"><a href="<?= e(url('pages/patients.php?view=' . $req['patient_id'])) ?>"><?= e($req['patient_code']) ?> — <?= e($req['patient_name']) ?></a></dd>
+                    <dt class="col-5 text-muted">Age / Gender</dt><dd class="col-7"><?= $req['patient_age'] ? (int)$req['patient_age'] . ' Y' : '—' ?> / <?= e($req['patient_gender'] ?: 'Male') ?></dd>
                     <dt class="col-5 text-muted">Requested Group/Comp</dt><dd class="col-7"><?= blood_group_badge($req['blood_group']) ?> <strong><?= e($req['component_name']) ?></strong></dd>
                     <dt class="col-5 text-muted">Units (Fulfilled / Req)</dt><dd class="col-7 fw-bold"><?= (int)$req['units_fulfilled'] ?> / <?= (int)$req['units_requested'] ?> (Remaining: <?= $remaining ?>)</dd>
                     <dt class="col-5 text-muted">Required By</dt><dd class="col-7"><?= format_datetime($req['required_datetime']) ?></dd>
@@ -229,6 +248,14 @@ if ($viewId > 0) {
                     <dt class="col-5 text-muted">Indication</dt><dd class="col-7"><?= e($req['clinical_indication'] ?: '—') ?></dd>
                     <dt class="col-5 text-muted">Special Req.</dt><dd class="col-7"><?= e($req['special_requirements'] ?: 'None') ?></dd>
                 </dl>
+
+                <?php if (in_array($req['status'], ['Submitted', 'Pending Approval', 'Approved', 'Partially Fulfilled'], true) && $remaining > 0 && has_perm('issues.issue')): ?>
+                <div class="mt-3">
+                    <a href="<?= e(url('pages/quick_issue.php?request_id=' . $viewId)) ?>" class="btn btn-blood w-100 fw-semibold">
+                        <i class="bi bi-file-earmark-medical me-1"></i>Follow Up &amp; Issue Blood (Patient Issue + Report) &rarr;
+                    </a>
+                </div>
+                <?php endif; ?>
 
                 <?php if (in_array($req['status'], ['Submitted', 'Pending Approval'], true) && has_any_perm(['requests.approve', 'requests.reject'])): ?>
                 <hr>
@@ -327,100 +354,118 @@ if ($viewId > 0) {
 if (($_GET['action'] ?? '') === 'new') {
     require_perm('requests.create');
     $prePatId = (int)($_GET['patient_id'] ?? 0);
-    $page_title = 'New Blood Request';
-    $breadcrumbs = [['label' => 'Requests', 'url' => url('pages/requests.php')], ['label' => 'New']];
+    $page_title = 'New Waiting Blood Request';
+    $page_subtitle = 'مریض ویٹنگ لسٹ — Add a patient who needs blood later (Stock stays unchanged until issued)';
+    $breadcrumbs = [['label' => 'People Waiting for Blood', 'url' => url('pages/requests.php?open=1')], ['label' => 'New Request']];
     include __DIR__ . '/../includes/layout_start.php';
     ?>
-    <div class="bbms-card p-4" style="max-width: 820px;">
+    <div class="bbms-card p-3 p-md-4" style="max-width: 780px;">
+        <div class="alert alert-info py-2 px-3 small mb-3">
+            <i class="bi bi-info-circle me-1"></i>Enter Patient <strong>Name</strong>, <strong>Age</strong>, <strong>Gender</strong>, <strong>Blood Group</strong> &amp; <strong>Hospital</strong>. Stock and Khata are NOT affected until you click <strong>Issue &amp; Report</strong> when the patient arrives.
+        </div>
         <form method="post">
             <?= csrf_field() ?>
             <input type="hidden" name="action" value="create_request">
             <input type="hidden" name="sub_token" value="<?= e(issue_submission_token('create_req')) ?>">
             <div class="row g-3">
-                <div class="col-md-6">
-                    <label class="form-label small fw-semibold">Hospital / Institution *</label>
-                    <select name="hospital_id" class="form-select" required>
-                        <option value="">-- Select Hospital --</option>
-                        <?php foreach ($hospitals as $h): ?>
-                        <option value="<?= (int)$h['id'] ?>"><?= e($h['hospital_name']) ?> (<?= e($h['hospital_code']) ?>)</option>
-                        <?php endforeach; ?>
+                <div class="col-12 col-md-6">
+                    <label class="form-label small fw-semibold">Patient Full Name (مریض کا نام) *</label>
+                    <input type="text" name="new_patient_name" class="form-control" placeholder="Enter patient name" required>
+                </div>
+                <div class="col-6 col-md-3">
+                    <label class="form-label small fw-semibold">Age (عمر)</label>
+                    <input type="number" name="new_patient_age" class="form-control" value="32" min="0" max="120">
+                </div>
+                <div class="col-6 col-md-3">
+                    <label class="form-label small fw-semibold">Gender (جنس)</label>
+                    <select name="new_patient_gender" class="form-select" data-no-search="1">
+                        <option value="Male">Male</option>
+                        <option value="Female">Female</option>
+                        <option value="Other">Other</option>
                     </select>
                 </div>
-                <div class="col-md-6">
-                    <label class="form-label small fw-semibold">Patient (Pick Existing OR Type New Below) *</label>
-                    <select name="patient_id" id="reqPatientSelect" class="form-select mb-1">
-                        <option value="0">-- New Patient (Enter Name Below) --</option>
-                        <?php foreach ($patients as $p): ?>
-                        <option value="<?= (int)$p['id'] ?>" <?= (int)$p['id'] === $prePatId ? 'selected' : '' ?>>
-                            <?= e($p['patient_code']) ?> — <?= e($p['full_name']) ?> (<?= e($p['blood_group']) ?>)
-                        </option>
-                        <?php endforeach; ?>
-                    </select>
-                    <input type="text" name="new_patient_name" class="form-control form-control-sm" placeholder="Or type new patient name (مریض کا نام)">
-                </div>
-                <div class="col-md-3">
+
+                <div class="col-6 col-md-4">
                     <label class="form-label small fw-semibold">Blood Group Needed *</label>
-                    <select name="blood_group" class="form-select" required>
-                        <option value="">Select</option>
+                    <select name="blood_group" class="form-select" required data-no-search="1">
+                        <option value="">Select Group</option>
                         <?php foreach ($bloodGroups as $bg): ?>
                         <option value="<?= e($bg) ?>"><?= e(format_blood_group($bg)) ?></option>
                         <?php endforeach; ?>
                     </select>
                 </div>
-                <div class="col-md-4">
-                    <label class="form-label small fw-semibold">Blood Type / Component *</label>
-                    <select name="component_id" class="form-select" required>
+                <div class="col-6 col-md-4">
+                    <label class="form-label small fw-semibold">Blood Type / Comp</label>
+                    <select name="component_id" class="form-select" data-no-search="1">
                         <?php foreach ($components as $cp): ?>
                         <option value="<?= (int)$cp['id'] ?>"><?= e($cp['name']) ?> (<?= e($cp['short_code']) ?>)</option>
                         <?php endforeach; ?>
                     </select>
                 </div>
-                <div class="col-md-2">
-                    <label class="form-label small fw-semibold">Bags Needed *</label>
+                <div class="col-6 col-md-2">
+                    <label class="form-label small fw-semibold">Bags Qty</label>
                     <input type="number" name="units_requested" class="form-control" value="1" min="1" max="50" required>
                 </div>
-                <div class="col-md-3">
-                    <label class="form-label small fw-semibold">Urgency *</label>
-                    <select name="priority" class="form-select" required>
-                        <option value="Routine">Normal (Routine)</option>
+                <div class="col-6 col-md-2">
+                    <label class="form-label small fw-semibold">Urgency</label>
+                    <select name="priority" class="form-select" data-no-search="1">
+                        <option value="Routine">Routine</option>
                         <option value="Urgent">Urgent</option>
-                        <option value="Emergency">Emergency (فوری)</option>
+                        <option value="Emergency">Emergency</option>
                     </select>
                 </div>
-                <div class="col-md-6">
-                    <label class="form-label small fw-semibold">Doctor / Attendant Name *</label>
-                    <input type="text" name="doctor_name" class="form-control" required placeholder="Dr. ..." value="Duty Medical Officer">
+
+                <div class="col-12 col-md-7">
+                    <label class="form-label small fw-semibold">Hospital Name (ہسپتال کا نام)</label>
+                    <select name="hospital_id" id="reqHospSelect" class="form-select mb-1">
+                        <option value="0">Walk-In / Direct Counter</option>
+                        <?php foreach ($hospitals as $h):
+                            if ($h['hospital_name'] === 'Walk-In / Direct Patient Sale' || $h['hospital_name'] === 'Walk-In / Direct Counter') continue;
+                        ?>
+                        <option value="<?= (int)$h['id'] ?>"><?= e($h['hospital_name']) ?> (<?= e($h['hospital_code']) ?>)</option>
+                        <?php endforeach; ?>
+                    </select>
+                    <input type="text" name="custom_hospital_name" class="form-control form-control-sm" placeholder="Or type hospital name directly (ہسپتال کا نام لکھیں)">
                 </div>
-                <div class="col-md-6">
-                    <label class="form-label small fw-semibold">Needed By *</label>
-                    <input type="datetime-local" name="required_datetime" class="form-control" value="<?= date('Y-m-d\TH:i', strtotime('+2 hours')) ?>" required>
+                <div class="col-6 col-md-5">
+                    <label class="form-label small fw-semibold">Phone (Optional)</label>
+                    <input type="text" name="new_patient_phone" class="form-control" placeholder="0300-...">
+                </div>
+
+                <div class="col-12">
+                    <label class="form-label small fw-semibold">Remarks / Needed Note (Optional)</label>
+                    <input type="text" name="remarks" class="form-control form-control-sm" placeholder="e.g. Patient coming tomorrow morning">
                 </div>
             </div>
 
             <details class="mt-3 border rounded p-3 bg-light">
-                <summary class="small fw-semibold text-primary" style="cursor:pointer;">More Clinical Details (Ward, MR#, Indication — Optional)</summary>
+                <summary class="small fw-semibold text-primary" style="cursor:pointer;">Optional: Pick Existing Patient / Doctor / Required Date</summary>
                 <div class="row g-2 mt-1">
+                    <div class="col-md-6">
+                        <label class="form-label small">Existing Patient (Overrides Name Above if Picked)</label>
+                        <select name="patient_id" id="reqPatientSelect" class="form-select form-select-sm">
+                            <option value="0">-- New Patient (Use Name Above) --</option>
+                            <?php foreach ($patients as $p): ?>
+                            <option value="<?= (int)$p['id'] ?>" <?= (int)$p['id'] === $prePatId ? 'selected' : '' ?>>
+                                <?= e($p['patient_code']) ?> — <?= e($p['full_name']) ?> (<?= e($p['blood_group']) ?>)
+                            </option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="col-md-3"><label class="form-label small">Doctor / Attendant</label><input type="text" name="doctor_name" class="form-control form-control-sm" value="Attending Physician"></div>
+                    <div class="col-md-3"><label class="form-label small">Needed Date/Time</label><input type="datetime-local" name="required_datetime" class="form-control form-control-sm" value="<?= date('Y-m-d\TH:i', strtotime('+1 day')) ?>"></div>
                     <div class="col-md-4"><label class="form-label small">New Patient MR#</label><input type="text" name="new_patient_mr" class="form-control form-control-sm"></div>
-                    <div class="col-md-4"><label class="form-label small">Contact Phone</label><input type="text" name="new_patient_phone" class="form-control form-control-sm"></div>
                     <div class="col-md-4"><label class="form-label small">Department / Ward</label><input type="text" name="requesting_dept" class="form-control form-control-sm" placeholder="Surgery / ICU / ER"></div>
-                    <div class="col-md-6"><label class="form-label small">Clinical Indication</label><input type="text" name="clinical_indication" class="form-control form-control-sm" placeholder="e.g. Pre-op, Anemia, Trauma"></div>
-                    <div class="col-md-6"><label class="form-label small">Special Requirements</label><input type="text" name="special_requirements" class="form-control form-control-sm"></div>
+                    <div class="col-md-4"><label class="form-label small">Clinical Indication</label><input type="text" name="clinical_indication" class="form-control form-control-sm" placeholder="Pre-op / Anemia"></div>
                 </div>
             </details>
 
-            <div class="row g-3 mt-1">
-                <?php if (has_perm('requests.approve')): ?>
-                <div class="col-12">
-                    <div class="form-check">
-                        <input class="form-check-input" type="checkbox" name="approve_now" id="approveNow" value="1" checked>
-                        <label class="form-check-label small fw-semibold" for="approveNow">Approve request immediately</label>
-                    </div>
-                </div>
-                <?php endif; ?>
-            </div>
-            <div class="mt-4 d-flex gap-2">
-                <button type="submit" class="btn btn-blood">Submit Blood Request</button>
-                <a href="<?= e(url('pages/requests.php')) ?>" class="btn btn-outline-secondary">Cancel</a>
+            <?php if (has_perm('requests.approve')): ?>
+            <input type="hidden" name="approve_now" value="1">
+            <?php endif; ?>
+            <div class="mt-4 d-flex gap-2 flex-wrap">
+                <button type="submit" class="btn btn-blood fw-semibold"><i class="bi bi-bookmark-plus me-1"></i>Save to Waiting List (No Stock Deducted)</button>
+                <a href="<?= e(url('pages/requests.php?open=1')) ?>" class="btn btn-outline-secondary">Cancel</a>
             </div>
         </form>
     </div>
@@ -446,7 +491,7 @@ if ($prioFilter !== '') {
 }
 $whereSql = implode(' AND ', $where);
 $requests = db_fetch_all(
-    "SELECT br.*, h.hospital_name, p.full_name AS patient_name, p.patient_code, bc.short_code
+    "SELECT br.*, h.hospital_name, p.full_name AS patient_name, p.patient_code, p.age_years, p.gender, p.contact_phone, bc.short_code
      FROM blood_requests br
      INNER JOIN hospitals h ON h.id = br.hospital_id
      INNER JOIN patients p ON p.id = br.patient_id
@@ -457,7 +502,9 @@ $requests = db_fetch_all(
 );
 
 $page_title = $openOnly ? 'People Waiting for Blood (Open Requests)' : 'Blood Requests';
-$page_subtitle = 'Hospital and patient blood component requests, stock verification, and approvals';
+$page_subtitle = $openOnly
+    ? 'مریضوں کی ویٹنگ لسٹ — Stock is unaffected until you click Issue & Report when the patient arrives'
+    : 'Hospital and patient blood component requests, stock verification, and approvals';
 $breadcrumbs = [['label' => 'Hospital Operations'], ['label' => $openOnly ? 'People Waiting for Blood' : 'Blood Requests']];
 $page_actions = has_perm('requests.create') ? '<a href="' . e(url('pages/requests.php?action=new')) . '" class="btn btn-sm btn-blood"><i class="bi bi-plus-circle me-1"></i>New Request</a>' : '';
 include __DIR__ . '/../includes/layout_start.php';
@@ -465,18 +512,18 @@ include __DIR__ . '/../includes/layout_start.php';
 
 <div class="bbms-card p-3 mb-3">
     <form method="get" class="row g-2 align-items-end">
-        <div class="col-md-3">
+        <div class="col-6 col-md-3">
             <label class="form-label small fw-semibold">Priority</label>
-            <select name="priority" class="form-select form-select-sm">
+            <select name="priority" class="form-select form-select-sm" data-no-search="1">
                 <option value="">All</option>
                 <?php foreach (['Emergency','Urgent','Routine'] as $pr): ?>
                 <option value="<?= $pr ?>" <?= $prioFilter === $pr ? 'selected' : '' ?>><?= $pr ?></option>
                 <?php endforeach; ?>
             </select>
         </div>
-        <div class="col-md-3">
+        <div class="col-6 col-md-3">
             <label class="form-label small fw-semibold">Status</label>
-            <select name="status" class="form-select form-select-sm">
+            <select name="status" class="form-select form-select-sm" data-no-search="1">
                 <option value="">All</option>
                 <option value="__open__" <?= $statusFilter === '__open__' ? 'selected' : '' ?>>Open / Waiting Only</option>
                 <?php foreach (['Submitted','Pending Approval','Approved','Partially Fulfilled','Fulfilled','Rejected','Cancelled'] as $st): ?>
@@ -484,26 +531,62 @@ include __DIR__ . '/../includes/layout_start.php';
                 <?php endforeach; ?>
             </select>
         </div>
-        <div class="col-md-2"><button type="submit" class="btn btn-sm btn-blood">Filter</button></div>
+        <div class="col-12 col-md-2"><button type="submit" class="btn btn-sm btn-blood w-100">Filter</button></div>
     </form>
 </div>
 
 <div class="bbms-card">
     <div class="table-responsive">
         <table class="table table-hover align-middle mb-0 small">
-            <thead><tr><th>Request #</th><th>Priority</th><th>Hospital / Patient</th><th>Group &amp; Component</th><th>Fulfilled</th><th>Status</th><th>Action</th></tr></thead>
+            <thead>
+                <tr>
+                    <th>Patient &amp; Hospital</th>
+                    <th>Blood Needed</th>
+                    <th>Follow Up / Action</th>
+                </tr>
+            </thead>
             <tbody>
             <?php if (empty($requests)): ?>
-                <tr><td colspan="7" class="text-center text-muted py-4">No blood requests found.</td></tr>
-            <?php else: foreach ($requests as $rq): ?>
+                <tr><td colspan="3" class="text-center text-muted py-4">No patients waiting for blood right now.</td></tr>
+            <?php else: foreach ($requests as $rq):
+                $isOpenReq = in_array($rq['status'], ['Submitted', 'Pending Approval', 'Approved', 'Partially Fulfilled'], true);
+                $remBags = max(0, (int)$rq['units_requested'] - (int)$rq['units_fulfilled']);
+            ?>
                 <tr>
-                    <td><a href="<?= e(url('pages/requests.php?view=' . $rq['id'])) ?>" class="fw-bold text-decoration-none"><?= e($rq['request_code']) ?></a><div class="text-muted"><?= format_datetime($rq['request_datetime']) ?></div></td>
-                    <td><?= priority_badge($rq['priority']) ?></td>
-                    <td><strong><?= e($rq['hospital_name']) ?></strong><div class="text-muted"><?= e($rq['patient_code']) ?> — <?= e($rq['patient_name']) ?></div></td>
-                    <td><?= blood_group_badge($rq['blood_group']) ?> <span class="badge bg-light text-dark border"><?= e($rq['short_code']) ?></span></td>
-                    <td><strong><?= (int)$rq['units_fulfilled'] ?></strong> / <?= (int)$rq['units_requested'] ?></td>
-                    <td><?= status_badge($rq['status']) ?></td>
-                    <td><a href="<?= e(url('pages/requests.php?view=' . $rq['id'])) ?>" class="btn btn-sm btn-outline-primary">Manage</a></td>
+                    <td>
+                        <div class="fw-bold text-dark"><?= e($rq['patient_name']) ?>
+                            <span class="fw-normal text-muted">
+                                <?= $rq['age_years'] ? '(' . (int)$rq['age_years'] . 'Y/' . substr((string)$rq['gender'], 0, 1) . ')' : '(' . e($rq['gender']) . ')' ?>
+                            </span>
+                        </div>
+                        <div class="text-muted"><?= e($rq['hospital_name']) ?></div>
+                        <div style="font-size:0.72rem;" class="text-muted">
+                            <a href="<?= e(url('pages/requests.php?view=' . $rq['id'])) ?>" class="fw-semibold text-decoration-none"><?= e($rq['request_code']) ?></a>
+                            &bull; <?= format_datetime($rq['request_datetime']) ?>
+                            <?= $rq['remarks'] ? ' &bull; ' . e($rq['remarks']) : '' ?>
+                        </div>
+                    </td>
+                    <td>
+                        <div class="mb-1">
+                            <?= blood_group_badge($rq['blood_group']) ?>
+                            <span class="badge bg-light text-dark border"><?= e($rq['short_code']) ?></span>
+                            <span class="fw-bold ms-1"><?= (int)$rq['units_fulfilled'] ?>/<?= (int)$rq['units_requested'] ?></span>
+                        </div>
+                        <div class="d-flex gap-1 flex-wrap align-items-center">
+                            <?= priority_badge($rq['priority']) ?>
+                            <?= $isOpenReq ? '<span class="badge bg-warning-subtle text-dark border border-warning-subtle">Waiting</span>' : status_badge($rq['status']) ?>
+                        </div>
+                    </td>
+                    <td class="text-end text-md-start" style="width:1%;white-space:nowrap;">
+                        <div class="d-flex flex-column flex-md-row gap-1 align-items-stretch align-items-md-center">
+                            <?php if ($isOpenReq && $remBags > 0 && has_perm('issues.issue')): ?>
+                            <a href="<?= e(url('pages/quick_issue.php?request_id=' . (int)$rq['id'])) ?>" class="btn btn-sm btn-blood py-1 px-2 fw-semibold">
+                                <i class="bi bi-file-earmark-medical me-1"></i>Issue &amp; Report
+                            </a>
+                            <?php endif; ?>
+                            <a href="<?= e(url('pages/requests.php?view=' . (int)$rq['id'])) ?>" class="btn btn-sm btn-outline-secondary py-1 px-2">Details</a>
+                        </div>
+                    </td>
                 </tr>
             <?php endforeach; endif; ?>
             </tbody>

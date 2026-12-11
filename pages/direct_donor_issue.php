@@ -1,0 +1,497 @@
+<?php
+require_once __DIR__ . '/../includes/init.php';
+require_once __DIR__ . '/../includes/simple_ops.php';
+require_perm('issues.view');
+
+bbms_simple_defaults_ensure();
+bbms_consumables_ensure();
+$bloodGroups = get_blood_groups();
+$paymentMethods = get_lookups('payment_method');
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    verify_csrf();
+    require_perm('issues.issue');
+    $uid = (int)current_user()['id'];
+
+    $subToken = $_POST['sub_token'] ?? '';
+    if (!consume_submission_token('direct_donor_issue', $subToken)) {
+        set_flash('warning', 'Duplicate submission blocked.');
+        redirect('pages/direct_donor_issue.php');
+    }
+
+    try {
+        $res = bbms_execute_direct_donor_issue($_POST, $uid, $bloodGroups);
+        $keptTxt = $res['kept_count'] > 0
+            ? ' | Added Remaining to Stock: ' . implode(', ', $res['kept_labels']) . ' (+' . $res['kept_count'] . ')'
+            : '';
+        $consTxt = !empty($res['consumables'])
+            ? ' | Consumables Deducted: ' . implode(', ', $res['consumables'])
+            : '';
+        $dueTxt = $res['balance'] > 0 ? ' | Due: ' . format_money($res['balance']) : '';
+        set_flash(
+            'success',
+            "Direct Bleed & Issue Completed ({$res['issue_code']}, {$res['xm_label']}) — Issued {$res['issued_count']} unit(s){$keptTxt}{$consTxt}{$dueTxt}."
+        );
+
+        $submitAction = $_POST['submit_action'] ?? 'issue_report';
+        if ($submitAction === 'issue_bill') {
+            redirect('pages/issue_bill.php?id=' . $res['issue_id']);
+        } elseif ($submitAction === 'issue_report') {
+            redirect('pages/issue_report.php?id=' . $res['issue_id']);
+        }
+        redirect('pages/direct_donor_issue.php?issued_id=' . $res['issue_id']);
+    } catch (Throwable $e) {
+        set_flash('danger', $e->getMessage());
+        redirect('pages/direct_donor_issue.php');
+    }
+}
+
+$formData = bbms_load_issue_form_data();
+$patients = $formData['patients'];
+$hospitals = $formData['hospitals'];
+$recentIssues = $formData['recentIssues'];
+$consumables = bbms_get_consumables();
+
+// Load base sale rates for live pricing estimation
+$compRates = [];
+foreach (db_fetch_all("SELECT code, default_price FROM blood_components WHERE is_deleted = 0 AND code IN ('WB','PRBC','FFP','PLT')") as $cr) {
+    $compRates[$cr['code']] = (float)$cr['default_price'];
+}
+$scrMethods = bbms_get_screening_methods();
+$simpleRate = (float)($scrMethods['simple']['rate'] ?? 1500);
+$elisaRate = (float)($scrMethods['elisa']['rate'] ?? 3000);
+
+$page_title = 'Replacement Donor Bleed, Separation & Issue';
+$page_subtitle = 'ڈونر بلیڈ + سیپریشن + کراس میچ رپورٹ — Bleed family donor, separate PCV/FFP/PLT (issue needed part, keep rest in stock), deduct consumables, and print Report';
+$page_actions = '<a href="' . e(url('pages/quick_issue.php')) . '" class="btn btn-sm btn-outline-primary"><i class="bi bi-arrow-left me-1"></i>Back to Stock Issue &amp; Report</a>';
+$breadcrumbs = [['label' => 'Patient Issue & Report', 'url' => url('pages/quick_issue.php')], ['label' => 'Replacement Donor Bleed & Issue']];
+include __DIR__ . '/../includes/layout_start.php';
+?>
+
+<?php $justIssuedId = (int)($_GET['issued_id'] ?? 0); ?>
+<?php if ($justIssuedId > 0): ?>
+<div class="alert alert-success d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <div><i class="bi bi-check-circle-fill me-2"></i><strong>Direct Bleed &amp; Issue Saved!</strong> Remaining separated components (if selected), consumables, and billing are updated.</div>
+    <div class="d-flex gap-2">
+        <a href="<?= e(url('pages/issue_bill.php?id=' . $justIssuedId)) ?>" class="btn btn-sm btn-dark"><i class="bi bi-receipt me-1"></i>Print Bill</a>
+        <a href="<?= e(url('pages/issue_report.php?id=' . $justIssuedId)) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-file-earmark-medical me-1"></i>Print Cross Match Report</a>
+    </div>
+</div>
+<?php endif; ?>
+
+<form method="post" id="directBleedForm">
+    <?= csrf_field() ?>
+    <input type="hidden" name="sub_token" value="<?= e(issue_submission_token('direct_donor_issue')) ?>">
+
+    <div class="row g-3">
+        <!-- LEFT COLUMN: 1. Patient -> 2. Donor Bleed -> 3. Separation -> 4. Consumables -->
+        <div class="col-lg-7">
+            <!-- 1. PATIENT DETAILS -->
+            <div class="bbms-card p-3 mb-3">
+                <label class="form-label fw-bold small">1. Patient Details (مریض کی تفصیل)</label>
+                <div class="btn-group w-100 mb-3" role="group">
+                    <input type="radio" class="btn-check" name="patient_mode" id="dbPmNew" value="new" checked>
+                    <label class="btn btn-sm btn-outline-danger" for="dbPmNew">New Patient</label>
+                    <input type="radio" class="btn-check" name="patient_mode" id="dbPmExisting" value="existing">
+                    <label class="btn btn-sm btn-outline-primary" for="dbPmExisting">Existing Patient / Party (کھاتہ)</label>
+                </div>
+
+                <div id="dbNewPatFields" class="row g-2">
+                    <div class="col-12">
+                        <label class="form-label small fw-semibold">Patient Full Name *</label>
+                        <input type="text" name="new_patient_name" class="form-control form-control-sm" placeholder="Patient full name">
+                    </div>
+                    <div class="col-6 col-md-4">
+                        <label class="form-label small fw-semibold">Age</label>
+                        <input type="number" name="new_patient_age" class="form-control form-control-sm" value="32" min="0" max="120">
+                    </div>
+                    <div class="col-6 col-md-4">
+                        <label class="form-label small fw-semibold">Gender</label>
+                        <select name="new_patient_gender" class="form-select form-select-sm" data-no-search="1">
+                            <option value="Male">Male</option>
+                            <option value="Female">Female</option>
+                            <option value="Other">Other</option>
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-4">
+                        <label class="form-label small fw-semibold">Blood Group</label>
+                        <select name="new_patient_blood_group" id="dbPatBg" class="form-select form-select-sm" data-no-search="1">
+                            <option value="">Same as Donor</option>
+                            <?php foreach ($bloodGroups as $bg): ?>
+                            <option value="<?= e($bg) ?>"><?= e(format_blood_group($bg)) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="mt-2">
+                    <label class="form-label small fw-semibold mb-1">Hospital Name (ہسپتال کا نام)</label>
+                    <select name="hospital_id" id="dbHospSelect" class="form-select form-select-sm mb-1">
+                        <option value="0">Walk-In / Direct Counter</option>
+                        <option value="__custom__">+ Type Custom Hospital Name (خود نام لکھیں)</option>
+                        <?php foreach ($hospitals as $hp):
+                            $hpDue = (float)($hp['due_balance'] ?? 0);
+                        ?>
+                        <option value="<?= (int)$hp['id'] ?>"><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= $hpDue > 0 ? ' (Due: PKR ' . number_format($hpDue, 0) . ')' : '' ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                    <input type="text" name="custom_hospital_name" id="dbCustomHosp" class="form-control form-control-sm" placeholder="Or type hospital name directly (ہسپتال کا نام)">
+                </div>
+
+                <div id="dbNewKhataWrap" class="mt-2">
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" name="link_existing_khata" id="dbLinkKhata" value="1" checked>
+                        <label class="form-check-label small text-primary fw-semibold" for="dbLinkKhata">
+                            Link to existing Khata if same Party/Phone already exists (پرانے کھاتے میں جوڑیں)
+                        </label>
+                    </div>
+                </div>
+
+                <div id="dbExistingPatFields" class="d-none">
+                    <input type="text" class="form-control form-control-sm mb-2" placeholder="Search Hospital, Party, Phone..." data-filter-select="dbExistingPat">
+                    <select name="existing_patient_id" id="dbExistingPat" class="form-select form-select-sm">
+                        <option value="">-- Select Hospital / Regular Party / Existing Patient --</option>
+                        <optgroup label="Hospitals / Regular Parties">
+                        <?php foreach ($hospitals as $hp):
+                            if ($hp['hospital_name'] === 'Walk-In / Direct Counter') continue;
+                        ?>
+                        <option value="<?= e('H:' . (int)$hp['id']) ?>" data-hosp="<?= (int)$hp['id'] ?>"><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]</option>
+                        <?php endforeach; ?>
+                        </optgroup>
+                        <optgroup label="Existing Patients / Individual Buyers">
+                        <?php foreach ($patients as $pt): ?>
+                        <option value="<?= e('P:' . (int)$pt['id']) ?>" data-hosp="<?= (int)($pt['hospital_id'] ?? 0) ?>" data-bg="<?= e($pt['blood_group']) ?>"><?= e($pt['full_name']) ?> [<?= e($pt['patient_code']) ?>] (<?= e(format_blood_group($pt['blood_group'])) ?>)</option>
+                        <?php endforeach; ?>
+                        </optgroup>
+                    </select>
+                </div>
+
+                <div class="row g-2 mt-2">
+                    <div class="col-md-4">
+                        <label class="form-label small fw-semibold mb-1">Doctor / Attendant</label>
+                        <input type="text" name="doctor_name" class="form-control form-control-sm" value="Attending Physician">
+                    </div>
+                    <div class="col-md-4" id="dbDiagWrap">
+                        <label class="form-label small fw-semibold mb-1">Diagnosis / Note</label>
+                        <input type="text" name="new_diagnosis" class="form-control form-control-sm" placeholder="e.g. Dengue / Platelets">
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small fw-semibold mb-1">Remarks</label>
+                        <input type="text" name="notes" class="form-control form-control-sm" placeholder="Optional note">
+                    </div>
+                </div>
+            </div>
+
+            <!-- 2. REPLACEMENT DONOR & BLEED DETAILS -->
+            <div class="bbms-card p-3 mb-3 border-primary-subtle">
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <label class="fw-bold small text-primary mb-0"><i class="bi bi-heart-pulse me-1"></i>2. Donor &amp; Bleed Bag Details (ڈونر اور بیگ کی تفصیل)</label>
+                    <span class="badge bg-primary-subtle text-primary">Outside Existing Stock</span>
+                </div>
+                <div class="row g-2">
+                    <div class="col-12 col-md-6">
+                        <label class="form-label small fw-semibold mb-1">Donor Name (ڈونر کا نام) *</label>
+                        <input type="text" name="donor_name" class="form-control form-control-sm" placeholder="Enter donor full name" required>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label small fw-semibold mb-1">Donor Age *</label>
+                        <input type="number" name="donor_age" class="form-control form-control-sm" value="28" min="16" max="80" required>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label small fw-semibold mb-1">Sex *</label>
+                        <select name="donor_sex" class="form-select form-select-sm" data-no-search="1">
+                            <option value="Male">Male</option>
+                            <option value="Female">Female</option>
+                            <option value="Other">Other</option>
+                        </select>
+                    </div>
+
+                    <div class="col-6 col-md-3">
+                        <label class="form-label small fw-semibold mb-1">Donor Blood Group *</label>
+                        <select name="donor_bg" id="dbDonorBg" class="form-select form-select-sm" data-no-search="1" required>
+                            <option value="">Select</option>
+                            <?php foreach ($bloodGroups as $bg): ?>
+                            <option value="<?= e($bg) ?>"><?= e(format_blood_group($bg)) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label small fw-semibold mb-1">Blood Bag #</label>
+                        <input type="text" name="bag_number" class="form-control form-control-sm" placeholder="Optional bag #">
+                    </div>
+                    <div class="col-4 col-md-2">
+                        <label class="form-label small fw-semibold mb-1">Bags Qty</label>
+                        <input type="number" name="bags_qty" id="dbBagsQty" class="form-control form-control-sm" value="1" min="1" max="10">
+                    </div>
+                    <div class="col-4 col-md-2">
+                        <label class="form-label small fw-semibold mb-1">Vol (mL)</label>
+                        <input type="number" name="volume_ml" class="form-control form-control-sm" placeholder="1 Pint" min="0" max="1000">
+                    </div>
+                    <div class="col-4 col-md-2">
+                        <label class="form-label small fw-semibold mb-1">Time Out</label>
+                        <input type="time" name="issue_time" class="form-control form-control-sm" value="<?= e(date('H:i')) ?>">
+                    </div>
+                    <div class="col-12">
+                        <label class="form-label small fw-semibold mb-1">Screening Test Applied (for Report)</label>
+                        <div class="d-flex gap-3">
+                            <div class="form-check">
+                                <input class="form-check-input scr-radio" type="radio" name="screening_method" id="dbScrSimple" value="simple" checked data-rate="<?= $simpleRate ?>">
+                                <label class="form-check-label small" for="dbScrSimple">Simple Screening (Rapid/ICT)</label>
+                            </div>
+                            <div class="form-check">
+                                <input class="form-check-input scr-radio" type="radio" name="screening_method" id="dbScrElisa" value="elisa" data-rate="<?= $elisaRate ?>">
+                                <label class="form-check-label small" for="dbScrElisa">ELISA Screening</label>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 3. SEPARATION & REMAINING STOCK ALLOCATION -->
+            <div class="bbms-card p-3 mb-3 border-danger-subtle">
+                <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+                    <label class="fw-bold small text-danger mb-0"><i class="bi bi-layers-half me-1"></i>3. Separation &amp; Component Allocation (سیپریشن)</label>
+                    <div class="form-check form-switch mb-0">
+                        <input class="form-check-input" type="checkbox" name="do_separation" id="chkDoSep" value="1" checked>
+                        <label class="form-check-label small fw-bold text-dark" for="chkDoSep">Separate Components (PCV / FFP / PLT)</label>
+                    </div>
+                </div>
+
+                <div id="sepWholeBloodNote" class="alert alert-light border small py-2 mb-0 d-none">
+                    Separation is OFF — Whole Blood (<strong>F.W.B</strong>) will be issued directly to the patient (nothing kept in stock).
+                </div>
+
+                <div id="sepAllocBoxes" class="row g-2">
+                    <div class="col-md-6">
+                        <div class="border border-danger-subtle rounded p-2 bg-danger-subtle bg-opacity-10 h-100">
+                            <div class="small fw-bold text-danger mb-1"><i class="bi bi-arrow-up-right-circle me-1"></i>Issue to Patient (مریض کو دینا ہے)</div>
+                            <div class="d-flex flex-wrap gap-3 mt-1">
+                                <?php foreach (['PCV' => 'PRBC', 'FFP' => 'FFP', 'PLT' => 'PLT'] as $al => $cCode):
+                                    $cPrice = (float)($compRates[$cCode] ?? 0);
+                                ?>
+                                <div class="form-check">
+                                    <input class="form-check-input sep-issue-chk" type="checkbox" name="issue_components[]" id="iss<?= $al ?>" value="<?= $al ?>" data-price="<?= $cPrice ?>" <?= $al === 'PLT' ? 'checked' : '' ?>>
+                                    <label class="form-check-label small fw-semibold" for="iss<?= $al ?>"><?= $al ?></label>
+                                </div>
+                                <?php endforeach; ?>
+                            </div>
+                            <div class="text-muted mt-1" style="font-size:0.72rem;">Selected part(s) are issued &amp; printed on Patient Cross Match Report.</div>
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="border border-success-subtle rounded p-2 bg-success-subtle bg-opacity-10 h-100">
+                            <div class="small fw-bold text-success mb-1"><i class="bi bi-box-arrow-in-down me-1"></i>Keep Remaining in Stock (اسٹاک میں رکھیں)</div>
+                            <div class="d-flex flex-wrap gap-3 mt-1">
+                                <?php foreach (['PCV', 'FFP', 'PLT'] as $al): ?>
+                                <div class="form-check">
+                                    <input class="form-check-input sep-keep-chk" type="checkbox" name="keep_components[]" id="keep<?= $al ?>" value="<?= $al ?>">
+                                    <label class="form-check-label small fw-semibold" for="keep<?= $al ?>"><?= $al ?></label>
+                                </div>
+                                <?php endforeach; ?>
+                            </div>
+                            <div class="text-muted mt-1" style="font-size:0.72rem;">Remaining parts enter Available Stock automatically (+1 In).</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 4. CONSUMABLES USED -->
+            <div class="bbms-card p-3 mb-3">
+                <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+                    <label class="fw-bold small mb-0"><i class="bi bi-box2-heart text-primary me-1"></i>4. Consumables Used (استعمال ہونے والے بیگ اور کٹس)</label>
+                    <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2" id="btnAutoStdConsumables">Fill 1x Available Bag/Kits</button>
+                </div>
+                <div class="row g-2">
+                    <?php foreach ($consumables as $ci):
+                        $cId = (int)$ci['id'];
+                        $cQty = (int)$ci['quantity'];
+                    ?>
+                    <div class="col-6 col-sm-4 col-md-2">
+                        <div class="border rounded p-2 bg-light-subtle h-100 text-center">
+                            <div class="small fw-semibold text-truncate" title="<?= e($ci['item_name']) ?>"><?= e($ci['item_name']) ?></div>
+                            <div class="text-muted mb-1" style="font-size:0.68rem;">Stock: <strong class="<?= $cQty > 0 ? 'text-success' : 'text-danger' ?>"><?= $cQty ?></strong></div>
+                            <input type="number" name="consumable_qty[<?= $cId ?>]" class="form-control form-control-sm text-center cons-qty-in" data-avail="<?= $cQty ?>" value="0" min="0" max="<?= max(0, $cQty) ?>">
+                        </div>
+                    </div>
+                    <?php endforeach; ?>
+                </div>
+            </div>
+        </div>
+
+        <!-- RIGHT COLUMN: 5. Cross Match, Receiver & Billing -->
+        <div class="col-lg-5">
+            <div class="bbms-card p-3 mb-3">
+                <div class="fw-bold small mb-2">5. Cross Match &amp; Receiver Details</div>
+                <div class="btn-group w-100 mb-3" role="group">
+                    <input type="radio" class="btn-check" name="crossmatch_mode" id="dbXmCompat" value="compatible" checked>
+                    <label class="btn btn-sm btn-outline-success fw-semibold" for="dbXmCompat"><i class="bi bi-check2-circle me-1"></i>Cross Match Compatible</label>
+                    <input type="radio" class="btn-check" name="crossmatch_mode" id="dbXmWithout" value="without">
+                    <label class="btn btn-sm btn-outline-warning fw-semibold text-dark" for="dbXmWithout"><i class="bi bi-exclamation-circle me-1"></i>Without Cross Match</label>
+                </div>
+                <div class="row g-2 mb-3">
+                    <div class="col-6">
+                        <label class="form-label small fw-semibold mb-1">Received By</label>
+                        <input type="text" name="received_by" class="form-control form-control-sm" placeholder="Blank = Patient">
+                    </div>
+                    <div class="col-6">
+                        <label class="form-label small fw-semibold mb-1">Receiver Phone</label>
+                        <input type="text" name="receiver_phone" class="form-control form-control-sm" placeholder="0300-...">
+                    </div>
+                </div>
+
+                <hr class="my-2">
+                <div class="fw-bold small mb-2">6. Billing &amp; Payment (چارجز اور وصولی)</div>
+                <div class="d-flex justify-content-between small mb-2"><span>Estimated Rate:</span><strong id="dbSubLbl">0.00</strong></div>
+                <div class="row g-2 mb-2">
+                    <div class="col-6">
+                        <label class="form-label small mb-0">Discount</label>
+                        <input type="number" step="0.01" min="0" name="discount_amount" id="dbDiscount" class="form-control form-control-sm" value="0">
+                    </div>
+                    <div class="col-6">
+                        <label class="form-label small mb-0">Payment Method</label>
+                        <select name="payment_method" id="dbPayMethod" class="form-select form-select-sm" data-no-search="1">
+                            <?php foreach ($paymentMethods as $pm):
+                                $pmLabel = $pm['item_label'];
+                                $pmText = (strcasecmp($pmLabel, 'Due') === 0) ? 'Due — Receivable (رقم لینی ہے)' : $pmLabel;
+                            ?><option value="<?= e($pmLabel) ?>"><?= e($pmText) ?></option><?php endforeach; ?>
+                        </select>
+                    </div>
+                </div>
+                <div class="d-flex justify-content-between align-items-center border-top pt-2 mb-2">
+                    <span class="fw-bold">Net / Bill Total (<?= e(setting('currency_symbol', 'PKR')) ?>):</span>
+                    <input type="number" step="0.01" min="0" name="custom_total_amount" id="dbNet" class="form-control form-control-sm fw-bold text-end" style="width:130px;font-size:1.05rem;" value="0.00">
+                </div>
+                <div class="row g-2 mb-3">
+                    <div class="col-6">
+                        <label class="form-label small fw-semibold mb-1">Paid Amount</label>
+                        <input type="number" step="0.01" min="0" name="paid_amount" id="dbPaid" class="form-control form-control-sm fw-bold" value="0">
+                    </div>
+                    <div class="col-6">
+                        <label class="form-label small fw-semibold mb-1 text-danger">Due / Balance</label>
+                        <input type="text" id="dbDue" class="form-control form-control-sm fw-bold text-danger bg-light" value="0.00" readonly>
+                    </div>
+                </div>
+                <div class="d-grid gap-2">
+                    <button type="submit" name="submit_action" value="issue_report" class="btn btn-blood btn-lg w-100 fw-semibold">
+                        <i class="bi bi-file-earmark-medical me-1"></i>Issue &amp; Print Cross Match Report + Consent
+                    </button>
+                    <div class="row g-2">
+                        <div class="col-6">
+                            <button type="submit" name="submit_action" value="issue_bill" class="btn btn-dark btn-sm w-100 fw-semibold py-2">
+                                <i class="bi bi-receipt me-1"></i>Issue &amp; Print Bill
+                            </button>
+                        </div>
+                        <div class="col-6">
+                            <button type="submit" name="submit_action" value="issue_only" class="btn btn-outline-secondary btn-sm w-100 fw-semibold py-2">
+                                <i class="bi bi-check2-circle me-1"></i>Save / Issue Only
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</form>
+
+<?php
+$wbPriceJs = (float)($compRates['WB'] ?? 0);
+$extra_scripts = '<script>
+document.addEventListener("DOMContentLoaded", function(){
+    const pmNew = document.getElementById("dbPmNew");
+    const pmEx = document.getElementById("dbPmExisting");
+    const newBox = document.getElementById("dbNewPatFields");
+    const exBox = document.getElementById("dbExistingPatFields");
+    const newKhata = document.getElementById("dbNewKhataWrap");
+    const diagWrap = document.getElementById("dbDiagWrap");
+    function syncMode() {
+        const isEx = pmEx.checked;
+        newBox.classList.toggle("d-none", isEx);
+        exBox.classList.toggle("d-none", !isEx);
+        if (newKhata) newKhata.classList.toggle("d-none", isEx);
+        if (diagWrap) diagWrap.classList.toggle("d-none", isEx);
+    }
+    [pmNew, pmEx].forEach(el => el && el.addEventListener("change", syncMode));
+    syncMode();
+
+    const hospSel = document.getElementById("dbHospSelect");
+    const hospCustom = document.getElementById("dbCustomHosp");
+    hospSel.addEventListener("change", function(){
+        if (this.value === "__custom__") { hospCustom.focus(); hospCustom.classList.add("border-primary"); }
+        else { hospCustom.classList.remove("border-primary"); if (this.value !== "0") hospCustom.value = ""; }
+    });
+    hospCustom.addEventListener("input", function(){
+        if (this.value.trim() !== "") { hospSel.value = "__custom__"; hospSel.dispatchEvent(new Event("bbms:sync")); }
+    });
+
+    const patBg = document.getElementById("dbPatBg");
+    const donBg = document.getElementById("dbDonorBg");
+    patBg.addEventListener("change", function(){
+        if (this.value && !donBg.value) { donBg.value = this.value; }
+    });
+
+    const chkSep = document.getElementById("chkDoSep");
+    const sepBoxes = document.getElementById("sepAllocBoxes");
+    const wbNote = document.getElementById("sepWholeBloodNote");
+    const qtyEl = document.getElementById("dbBagsQty");
+    const discEl = document.getElementById("dbDiscount");
+    const netEl = document.getElementById("dbNet");
+    const paidEl = document.getElementById("dbPaid");
+    const dueEl = document.getElementById("dbDue");
+    const paySel = document.getElementById("dbPayMethod");
+    const subLbl = document.getElementById("dbSubLbl");
+    let netEdited = false, paidEdited = false;
+
+    function updateDue() {
+        const net = Math.max(0, parseFloat(netEl.value || "0"));
+        const paid = Math.max(0, Math.min(net, parseFloat(paidEl.value || "0")));
+        dueEl.value = Math.max(0, net - paid).toFixed(2);
+    }
+    function recalc() {
+        const isSep = chkSep.checked;
+        sepBoxes.classList.toggle("d-none", !isSep);
+        wbNote.classList.toggle("d-none", isSep);
+        const q = Math.max(1, parseInt(qtyEl.value || "1", 10));
+        const scrEl = document.querySelector(".scr-radio:checked");
+        const scrRate = scrEl ? parseFloat(scrEl.getAttribute("data-rate") || "0") : 0;
+        let perBag = 0;
+        if (isSep) {
+            document.querySelectorAll(".sep-issue-chk:checked").forEach(cb => {
+                perBag += parseFloat(cb.getAttribute("data-price") || "0") + scrRate;
+            });
+        } else {
+            perBag = ' . json_encode($wbPriceJs) . ' + scrRate;
+        }
+        const sub = perBag * q;
+        subLbl.textContent = sub.toFixed(2);
+        const disc = Math.max(0, parseFloat(discEl.value || "0"));
+        const calcNet = Math.max(0, sub - disc);
+        if (!netEdited) netEl.value = calcNet.toFixed(2);
+        const net = Math.max(0, parseFloat(netEl.value || "0"));
+        const isDue = paySel.value.toLowerCase().indexOf("due") !== -1;
+        if (isDue) { paidEl.value = "0.00"; paidEl.readOnly = true; }
+        else { paidEl.readOnly = false; if (!paidEdited) paidEl.value = net.toFixed(2); }
+        updateDue();
+    }
+
+    chkSep.addEventListener("change", () => { netEdited = false; recalc(); });
+    qtyEl.addEventListener("input", () => { netEdited = false; recalc(); });
+    discEl.addEventListener("input", () => { netEdited = false; recalc(); });
+    paySel.addEventListener("change", () => { paidEdited = false; recalc(); });
+    document.querySelectorAll(".scr-radio, .sep-issue-chk").forEach(el => el.addEventListener("change", () => { netEdited = false; recalc(); }));
+    netEl.addEventListener("input", () => { netEdited = true; if (!paidEdited && paySel.value.toLowerCase().indexOf("due") === -1) paidEl.value = Math.max(0, parseFloat(netEl.value || "0")).toFixed(2); updateDue(); });
+    paidEl.addEventListener("input", () => { paidEdited = true; updateDue(); });
+
+    const btnStdCons = document.getElementById("btnAutoStdConsumables");
+    if (btnStdCons) {
+        btnStdCons.addEventListener("click", function(){
+            document.querySelectorAll(".cons-qty-in").forEach(inp => {
+                const av = parseInt(inp.getAttribute("data-avail") || "0", 10);
+                inp.value = av >= 1 ? "1" : "0";
+            });
+        });
+    }
+    recalc();
+});
+</script>';
+include __DIR__ . '/../includes/layout_end.php';
+?>

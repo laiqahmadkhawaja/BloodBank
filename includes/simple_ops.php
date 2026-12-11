@@ -1704,6 +1704,7 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
     bbms_ensure_issue_donor_overrides_table();
 
     $patientMode = $post['patient_mode'] ?? 'new'; // new | existing | bulk_sale
+    $linkedReqId = max(0, (int)($post['linked_request_id'] ?? 0));
     $existingPartyRaw = trim((string)($post['existing_patient_id'] ?? ''));
     $unitIds = array_unique(array_filter(array_map('intval', $post['unit_ids'] ?? [])));
     $discount = max(0, (float)($post['discount_amount'] ?? 0));
@@ -1758,6 +1759,18 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
         $firstBg = $selectedUnits[0]['confirmed_blood_group'] ?: $selectedUnits[0]['initial_blood_group'];
         $firstCompId = (int)$selectedUnits[0]['component_id'];
 
+        $linkedReqRow = null;
+        if ($linkedReqId > 0) {
+            $linkedReqRow = db_fetch_one(
+                "SELECT * FROM blood_requests WHERE id = ? AND is_deleted = 0 FOR UPDATE",
+                [$linkedReqId],
+                'i'
+            );
+            if ($linkedReqRow && in_array($linkedReqRow['status'], ['Fulfilled', 'Cancelled', 'Rejected'], true)) {
+                $linkedReqRow = null;
+            }
+        }
+
         if ($patientMode === 'existing') {
             if (str_starts_with($existingPartyRaw, 'H:')) {
                 $selHospId = (int)substr($existingPartyRaw, 2);
@@ -1805,34 +1818,63 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
             if (!in_array($patientBg, $bloodGroups, true) && $patientBg !== 'FFP') {
                 $patientBg = $firstBg;
             }
-            $linkKhata = !empty($post['link_existing_khata']);
-            $matchedPat = $linkKhata
-                ? bbms_find_matching_party_patient($patientName, $patientPhone, $hospitalId, $isBulkSale || $linkKhata)
-                : null;
-            if ($matchedPat) {
-                $patientId = (int)$matchedPat['id'];
-                if ($patientPhone !== '' && empty($matchedPat['contact_phone'])) {
-                    db_exec("UPDATE patients SET contact_phone = ? WHERE id = ?", [$patientPhone, $patientId], 'si');
-                }
-            } else {
-                $patCode = next_document_number('patient');
-                $patientId = db_insert(
-                    "INSERT INTO patients (patient_code, full_name, gender, age_years, hospital_id, consultant_name, blood_group, diagnosis, contact_phone, status, created_by)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?)",
-                    [$patCode, $patientName, $patientGender, $patientAge, $hospitalId, $doctorName, $patientBg, $diagnosis, $patientPhone, $uid]
+
+            if ($linkedReqRow && !$isBulkSale && (int)$linkedReqRow['patient_id'] > 0) {
+                $patientId = (int)$linkedReqRow['patient_id'];
+                db_exec(
+                    "UPDATE patients SET full_name = ?, gender = ?, age_years = ?, hospital_id = ?, consultant_name = ?, blood_group = ?, diagnosis = ?, contact_phone = IF(? != '', ?, contact_phone) WHERE id = ?",
+                    [$patientName, $patientGender, $patientAge, $hospitalId, $doctorName, $patientBg, $diagnosis, $patientPhone, $patientPhone, $patientId],
+                    'ssiisssssi'
                 );
-                audit_log('PATIENT_CREATED', 'patients', $patientId, $patCode);
+            } else {
+                $linkKhata = !empty($post['link_existing_khata']);
+                $matchedPat = $linkKhata
+                    ? bbms_find_matching_party_patient($patientName, $patientPhone, $hospitalId, $isBulkSale || $linkKhata)
+                    : null;
+                if ($matchedPat) {
+                    $patientId = (int)$matchedPat['id'];
+                    if ($patientPhone !== '' && empty($matchedPat['contact_phone'])) {
+                        db_exec("UPDATE patients SET contact_phone = ? WHERE id = ?", [$patientPhone, $patientId], 'si');
+                    }
+                } else {
+                    $patCode = next_document_number('patient');
+                    $patientId = db_insert(
+                        "INSERT INTO patients (patient_code, full_name, gender, age_years, hospital_id, consultant_name, blood_group, diagnosis, contact_phone, status, created_by)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?)",
+                        [$patCode, $patientName, $patientGender, $patientAge, $hospitalId, $doctorName, $patientBg, $diagnosis, $patientPhone, $uid]
+                    );
+                    audit_log('PATIENT_CREATED', 'patients', $patientId, $patCode);
+                }
             }
         }
 
-        $reqCode = next_document_number('request');
         $qty = count($selectedUnits);
         $xmLabel = $crossmatchMode === 'without' ? 'Without Cross Match' : 'Cross Match Compatible';
-        $reqId = db_insert(
-            "INSERT INTO blood_requests (request_code, request_datetime, hospital_id, patient_id, blood_group, component_id, units_requested, units_fulfilled, required_datetime, priority, doctor_name, clinical_indication, special_requirements, requested_by_name, approval_status, status, approved_by, approved_at, remarks, created_by)
-             VALUES (?, NOW(), ?, ?, ?, ?, ?, ?, NOW(), 'Routine', ?, ?, ?, ?, 'Approved', 'Fulfilled', ?, NOW(), ?, ?)",
-            [$reqCode, $hospitalId, $patientId, $patientBg, $firstCompId, $qty, $qty, $doctorName, ($patientMode === 'bulk_sale' ? 'Direct Bulk Sale' : 'Direct Patient Issue'), $xmLabel, $receiverName, $uid, $notes, $uid]
-        );
+        if ($linkedReqRow) {
+            $reqId = (int)$linkedReqRow['id'];
+            $reqCode = (string)$linkedReqRow['request_code'];
+            $newFulfilled = (int)$linkedReqRow['units_fulfilled'] + $qty;
+            $newReqStatus = ($newFulfilled >= (int)$linkedReqRow['units_requested']) ? 'Fulfilled' : 'Partially Fulfilled';
+            db_exec(
+                "UPDATE blood_requests
+                 SET hospital_id = ?, blood_group = ?, units_fulfilled = ?, doctor_name = ?, special_requirements = ?, approval_status = 'Approved', status = ?, approved_by = COALESCE(approved_by, ?), approved_at = COALESCE(approved_at, NOW()), remarks = IF(? != '', ?, remarks)
+                 WHERE id = ?",
+                [$hospitalId, $patientBg, $newFulfilled, $doctorName, $xmLabel, $newReqStatus, $uid, $notes, $notes, $reqId],
+                'isisssissi'
+            );
+            db_exec(
+                "UPDATE blood_request_items SET status = ? WHERE request_id = ?",
+                [$newReqStatus, $reqId],
+                'si'
+            );
+        } else {
+            $reqCode = next_document_number('request');
+            $reqId = db_insert(
+                "INSERT INTO blood_requests (request_code, request_datetime, hospital_id, patient_id, blood_group, component_id, units_requested, units_fulfilled, required_datetime, priority, doctor_name, clinical_indication, special_requirements, requested_by_name, approval_status, status, approved_by, approved_at, remarks, created_by)
+                 VALUES (?, NOW(), ?, ?, ?, ?, ?, ?, NOW(), 'Routine', ?, ?, ?, ?, 'Approved', 'Fulfilled', ?, NOW(), ?, ?)",
+                [$reqCode, $hospitalId, $patientId, $patientBg, $firstCompId, $qty, $qty, $doctorName, ($patientMode === 'bulk_sale' ? 'Direct Bulk Sale' : 'Direct Patient Issue'), $xmLabel, $receiverName, $uid, $notes, $uid]
+            );
+        }
 
         $issueCode = next_document_number('issue');
         $voucherNo = next_document_number('voucher');
@@ -2001,6 +2043,8 @@ function bbms_daily_report_ensure(): void
           `started_by` INT UNSIGNED NOT NULL,
           `ended_by` INT UNSIGNED DEFAULT NULL,
           `staff_name` VARCHAR(120) NOT NULL,
+          `shift_slot` VARCHAR(60) DEFAULT NULL,
+          `attendance_status` VARCHAR(40) NOT NULL DEFAULT 'Present',
           `opening_cash` DECIMAL(14,2) NOT NULL DEFAULT 0.00,
           `opening_stock_json` TEXT DEFAULT NULL,
           `cash_in_total` DECIMAL(14,2) NOT NULL DEFAULT 0.00,
@@ -2018,6 +2062,100 @@ function bbms_daily_report_ensure(): void
           KEY `idx_shift_date` (`shift_date`, `status`, `id`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
     );
+
+    $cols = array_column(db_fetch_all("SHOW COLUMNS FROM `daily_shift_handovers`"), 'Field');
+    if (!in_array('shift_slot', $cols, true)) {
+        db()->query("ALTER TABLE `daily_shift_handovers` ADD COLUMN `shift_slot` VARCHAR(60) DEFAULT NULL AFTER `staff_name`");
+    }
+    if (!in_array('attendance_status', $cols, true)) {
+        db()->query("ALTER TABLE `daily_shift_handovers` ADD COLUMN `attendance_status` VARCHAR(40) NOT NULL DEFAULT 'Present' AFTER `shift_slot`");
+    }
+}
+
+/**
+ * Admin-configurable shift timings (stored in system_settings.shift_schedules_json).
+ */
+function bbms_get_shift_schedules(): array
+{
+    $defaults = [
+        'morning' => ['key' => 'morning', 'label' => 'Morning Shift', 'start' => '08:00', 'end' => '16:00'],
+        'evening' => ['key' => 'evening', 'label' => 'Evening Shift', 'start' => '16:00', 'end' => '00:00'],
+        'night'   => ['key' => 'night',   'label' => 'Night Shift',   'start' => '00:00', 'end' => '08:00'],
+    ];
+    $raw = db_fetch_val("SELECT setting_value FROM system_settings WHERE setting_key = 'shift_schedules_json' LIMIT 1");
+    if ($raw) {
+        $parsed = json_decode((string)$raw, true);
+        if (is_array($parsed)) {
+            foreach ($defaults as $k => $def) {
+                if (!empty($parsed[$k]) && is_array($parsed[$k])) {
+                    $defaults[$k]['label'] = trim((string)($parsed[$k]['label'] ?? $def['label'])) ?: $def['label'];
+                    $defaults[$k]['start'] = preg_match('/^\d{2}:\d{2}$/', (string)($parsed[$k]['start'] ?? '')) ? $parsed[$k]['start'] : $def['start'];
+                    $defaults[$k]['end'] = preg_match('/^\d{2}:\d{2}$/', (string)($parsed[$k]['end'] ?? '')) ? $parsed[$k]['end'] : $def['end'];
+                }
+            }
+        }
+    }
+    return $defaults;
+}
+
+function bbms_save_shift_schedules(array $schedules): void
+{
+    $clean = [];
+    $defaults = bbms_get_shift_schedules();
+    foreach ($defaults as $k => $def) {
+        $row = $schedules[$k] ?? [];
+        $clean[$k] = [
+            'key' => $k,
+            'label' => trim((string)($row['label'] ?? $def['label'])) ?: $def['label'],
+            'start' => preg_match('/^\d{2}:\d{2}$/', (string)($row['start'] ?? '')) ? $row['start'] : $def['start'],
+            'end' => preg_match('/^\d{2}:\d{2}$/', (string)($row['end'] ?? '')) ? $row['end'] : $def['end'],
+        ];
+    }
+    $json = json_encode($clean);
+    $exists = db_fetch_val("SELECT id FROM system_settings WHERE setting_key = 'shift_schedules_json' LIMIT 1");
+    if ($exists) {
+        db_exec("UPDATE system_settings SET setting_value = ? WHERE setting_key = 'shift_schedules_json'", [$json], 's');
+    } else {
+        db_exec(
+            "INSERT INTO system_settings (setting_group, setting_key, setting_value, value_type, label, description)
+             VALUES ('general', 'shift_schedules_json', ?, 'json', 'Shift Timings', 'Admin-configured duty shift start/end timings')",
+            [$json]
+        );
+    }
+    load_settings(true);
+}
+
+function bbms_detect_shift_slot(?string $nowHi = null): string
+{
+    $nowHi = $nowHi ?: date('H:i');
+    $parts = explode(':', $nowHi);
+    $nowMin = ((int)$parts[0] * 60) + (int)($parts[1] ?? 0);
+    foreach (bbms_get_shift_schedules() as $k => $sh) {
+        [$shH, $shM] = array_map('intval', explode(':', $sh['start']));
+        [$ehH, $ehM] = array_map('intval', explode(':', $sh['end']));
+        $sMin = $shH * 60 + $shM;
+        $eMin = $ehH * 60 + $ehM;
+        if ($sMin < $eMin) {
+            if ($nowMin >= $sMin && $nowMin < $eMin) return $k;
+        } else {
+            if ($nowMin >= $sMin || $nowMin < $eMin) return $k;
+        }
+    }
+    return 'morning';
+}
+
+function bbms_compute_attendance_status(string $slotKey): array
+{
+    $schedules = bbms_get_shift_schedules();
+    $sh = $schedules[$slotKey] ?? reset($schedules);
+    $slotLabel = $sh['label'] . ' (' . $sh['start'] . ' - ' . $sh['end'] . ')';
+    $nowMin = ((int)date('H') * 60) + (int)date('i');
+    [$shH, $shM] = array_map('intval', explode(':', $sh['start']));
+    $startMin = $shH * 60 + $shM;
+    $diff = $nowMin - $startMin;
+    // Allow overnight tolerance: only treat positive lag within 4 hours as Late
+    $att = ($diff > 15 && $diff < 240) ? ('Present (Late ' . $diff . 'm)') : 'Present (On Time)';
+    return ['slot_label' => $slotLabel, 'attendance' => $att];
 }
 
 /**
@@ -2085,7 +2223,7 @@ function bbms_get_open_shift(): ?array
 /**
  * Start a new duty shift starting at Zero Cash (or specified float) and snapshotting current stock.
  */
-function bbms_start_daily_shift(int $uid, string $staffName, float $openingCash = 0.0, string $notes = ''): int
+function bbms_start_daily_shift(int $uid, string $staffName, float $openingCash = 0.0, string $notes = '', string $shiftSlotKey = ''): int
 {
     bbms_daily_report_ensure();
     $existingOpen = bbms_get_open_shift();
@@ -2093,17 +2231,20 @@ function bbms_start_daily_shift(int $uid, string $staffName, float $openingCash 
         throw new RuntimeException('An active shift (' . $existingOpen['shift_code'] . ') is already open. Please close & handover it before starting a new shift.');
     }
 
+    $slotKey = $shiftSlotKey !== '' ? $shiftSlotKey : bbms_detect_shift_slot();
+    $attInfo = bbms_compute_attendance_status($slotKey);
+
     $today = date('Y-m-d');
     $seq = (int)db_fetch_val("SELECT COUNT(*) FROM daily_shift_handovers WHERE shift_date = ?", [$today]) + 1;
     $shiftCode = 'SHF-' . date('Ymd') . '-' . str_pad((string)$seq, 2, '0', STR_PAD_LEFT);
     $stockSnap = json_encode(bbms_get_current_stock_snapshot());
 
     $id = db_insert(
-        "INSERT INTO daily_shift_handovers (shift_code, shift_date, started_at, started_by, staff_name, opening_cash, opening_stock_json, notes, status)
-         VALUES (?, ?, NOW(), ?, ?, ?, ?, ?, 'Open')",
-        [$shiftCode, $today, $uid, trim($staffName) !== '' ? trim($staffName) : 'Counter Staff', max(0.0, round($openingCash, 2)), $stockSnap, trim($notes)]
+        "INSERT INTO daily_shift_handovers (shift_code, shift_date, started_at, started_by, staff_name, shift_slot, attendance_status, opening_cash, opening_stock_json, notes, status)
+         VALUES (?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, 'Open')",
+        [$shiftCode, $today, $uid, trim($staffName) !== '' ? trim($staffName) : 'Counter Staff', $attInfo['slot_label'], $attInfo['attendance'], max(0.0, round($openingCash, 2)), $stockSnap, trim($notes)]
     );
-    audit_log('SHIFT_STARTED', 'reports', $id, $shiftCode, null, ['opening_cash' => $openingCash]);
+    audit_log('SHIFT_STARTED', 'reports', $id, $shiftCode, null, ['opening_cash' => $openingCash, 'slot' => $attInfo['slot_label'], 'attendance' => $attInfo['attendance']]);
     return $id;
 }
 
@@ -2226,8 +2367,16 @@ function bbms_get_daily_working_summary(
     $outItemSql .= " GROUP BY bii.blood_group, bc.code, is_sep";
     $outByGroupRows = db_fetch_all($outItemSql, $outItemParams);
 
-    // 2. Stock In (Purchased, Donated, Separation Reserved)
-    [$inWhere, $inParams] = $buildTimeWhere('bu.collection_datetime', 'bu.created_at');
+    // 2. Stock In (Purchased, Donated, Separation Reserved, or Approved from Pending Stock during shift)
+    if ($useShiftWindow) {
+        $mvWindowSql = ($untilDt !== null && $untilDt !== '') ? "im.transaction_at BETWEEN ? AND ?" : "im.transaction_at >= ?";
+        $mvWindowParams = ($untilDt !== null && $untilDt !== '') ? [$sinceDt, $endDt] : [$sinceDt];
+        [$inWhereBase, $inParamsBase] = $buildTimeWhere('bu.collection_datetime', 'bu.created_at');
+        $inWhere = "bu.inventory_status != 'Testing Pending' AND (({$inWhereBase}) OR EXISTS (SELECT 1 FROM inventory_movements im WHERE im.blood_unit_id = bu.id AND im.to_status = 'Available' AND im.reference_type = 'pending_approval' AND {$mvWindowSql}))";
+        $inParams = array_merge($inParamsBase, $mvWindowParams);
+    } else {
+        [$inWhere, $inParams] = $buildTimeWhere('bu.collection_datetime', 'bu.created_at');
+    }
     $inSql = "SELECT bu.id, bu.barcode, bu.confirmed_blood_group, bu.initial_blood_group, bu.inventory_status,
                      bu.is_quarantined, bu.expiry_date, bu.collection_datetime, bu.created_at, bu.notes,
                      bc.code AS comp_code, bc.short_code AS comp_short,
@@ -2872,6 +3021,412 @@ function bbms_render_return_issue_form(
         . '<button type="submit" class="' . e($btnClass) . '" title="' . e($title) . '">'
         . '<i class="bi bi-arrow-counterclockwise"></i>' . ($btnLabel !== '' ? ' ' . e($btnLabel) : '')
         . '</button></form>';
+}
+
+/**
+ * Direct / Replacement Donor Bleed -> Optional Separation -> Immediate Patient Issue (+ Keep Remaining Stock + Deduct Consumables).
+ * Works completely outside shelf inventory unless remaining separated parts are ticked to add into Available Stock.
+ */
+function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGroups): array
+{
+    bbms_simple_defaults_ensure();
+    bbms_consumables_ensure();
+    bbms_ensure_issue_donor_overrides_table();
+
+    $patientMode = (($post['patient_mode'] ?? 'new') === 'existing') ? 'existing' : 'new';
+    $existingPartyRaw = trim((string)($post['existing_patient_id'] ?? ''));
+    $hospitalSel = trim((string)($post['hospital_id'] ?? '0'));
+    $customHospitalName = trim((string)($post['custom_hospital_name'] ?? ''));
+    $doctorName = trim((string)($post['doctor_name'] ?? '')) ?: 'Attending Physician';
+    $notes = trim((string)($post['notes'] ?? ''));
+
+    // Donor & bleed fields
+    $donorName = trim((string)($post['donor_name'] ?? ''));
+    $donorAge = max(16, min(80, (int)($post['donor_age'] ?? 28)));
+    $donorSex = in_array($post['donor_sex'] ?? '', ['Male', 'Female', 'Other'], true) ? $post['donor_sex'] : 'Male';
+    $donorBg = trim((string)($post['donor_bg'] ?? ''));
+    $donorPhone = trim((string)($post['donor_phone'] ?? '0000-0000000')) ?: '0000-0000000';
+    $bagInput = trim((string)($post['bag_number'] ?? ''));
+    $bagsQty = max(1, min(10, (int)($post['bags_qty'] ?? 1)));
+    $volumeMlRaw = trim((string)($post['volume_ml'] ?? ''));
+    $volumeMl = ($volumeMlRaw !== '' && is_numeric($volumeMlRaw) && (int)$volumeMlRaw > 0) ? (int)$volumeMlRaw : null;
+    $screeningMethod = (($post['screening_method'] ?? 'simple') === 'elisa') ? 'elisa' : 'simple';
+    $issueTimeRaw = trim((string)($post['issue_time'] ?? date('H:i')));
+    $issueTime = preg_match('/^\d{2}:\d{2}$/', $issueTimeRaw) ? ($issueTimeRaw . ':00') : date('H:i:s');
+    $issueDt = date('Y-m-d') . ' ' . $issueTime;
+
+    if ($donorName === '') {
+        throw new RuntimeException('Please enter Donor Name.');
+    }
+    if (!in_array($donorBg, $bloodGroups, true)) {
+        throw new RuntimeException('Please select Donor Blood Group.');
+    }
+
+    $doSep = !empty($post['do_separation']);
+    $issuedAliases = $doSep
+        ? array_values(array_intersect(['PCV', 'FFP', 'PLT'], array_map('strtoupper', (array)($post['issue_components'] ?? []))))
+        : ['WB'];
+    $keptAliases = $doSep
+        ? array_values(array_intersect(['PCV', 'FFP', 'PLT'], array_map('strtoupper', (array)($post['keep_components'] ?? []))))
+        : [];
+
+    if (empty($issuedAliases)) {
+        throw new RuntimeException('Please select at least one component to Issue to Patient (or uncheck Separation for Whole Blood).');
+    }
+
+    $crossmatchMode = (($post['crossmatch_mode'] ?? 'compatible') === 'without') ? 'without' : 'compatible';
+    $discount = max(0.0, (float)($post['discount_amount'] ?? 0));
+    $paidAmount = max(0.0, (float)($post['paid_amount'] ?? 0));
+    $paymentMethod = trim((string)($post['payment_method'] ?? 'Cash'));
+    $receiverPhone = trim((string)($post['receiver_phone'] ?? ''));
+
+    // Component DB rows lookup
+    $compDbCodes = ['WB' => 'WB', 'PCV' => 'PRBC', 'FFP' => 'FFP', 'PLT' => 'PLT'];
+    $compRows = [];
+    foreach (db_fetch_all("SELECT * FROM blood_components WHERE is_deleted = 0 AND code IN ('WB','PRBC','FFP','PLT')") as $cr) {
+        $compRows[$cr['code']] = $cr;
+    }
+    foreach ($issuedAliases as $al) {
+        if (empty($compRows[$compDbCodes[$al]])) {
+            throw new RuntimeException("Component '{$compDbCodes[$al]}' is not configured.");
+        }
+    }
+    foreach ($keptAliases as $al) {
+        if (empty($compRows[$compDbCodes[$al]])) {
+            throw new RuntimeException("Component '{$compDbCodes[$al]}' is not configured.");
+        }
+    }
+
+    $locMap = [];
+    foreach (db_fetch_all("SELECT id, location_code FROM storage_locations WHERE is_deleted = 0") as $sl) {
+        $locMap[$sl['location_code']] = (int)$sl['id'];
+    }
+    $mainLocId = bbms_get_main_available_location_id();
+
+    db_begin();
+    try {
+        if ($customHospitalName !== '') {
+            $hospitalId = bbms_get_or_create_custom_hospital($customHospitalName);
+        } elseif ((int)$hospitalSel > 0) {
+            $hospitalId = (int)$hospitalSel;
+        } else {
+            $hospitalId = bbms_get_or_create_walkin_hospital();
+        }
+
+        if ($patientMode === 'existing') {
+            if (str_starts_with($existingPartyRaw, 'H:')) {
+                $selHospId = (int)substr($existingPartyRaw, 2);
+                $selHosp = db_fetch_one("SELECT * FROM hospitals WHERE id = ? AND is_deleted = 0", [$selHospId], 'i');
+                if (!$selHosp) {
+                    throw new RuntimeException('Please select a valid Hospital / Regular Party.');
+                }
+                if ($customHospitalName === '') {
+                    $hospitalId = $selHospId;
+                }
+                $patientId = bbms_get_or_create_hospital_account_patient($selHospId, $donorBg, $uid);
+                $patientName = (string)$selHosp['hospital_name'];
+                $patientBg = $donorBg;
+                $doctorName = 'Hospital Order';
+            } else {
+                $existingPatientId = str_starts_with($existingPartyRaw, 'P:')
+                    ? (int)substr($existingPartyRaw, 2)
+                    : (int)$existingPartyRaw;
+                $pat = db_fetch_one("SELECT * FROM patients WHERE id = ? AND is_deleted = 0", [$existingPatientId], 'i');
+                if (!$pat) {
+                    throw new RuntimeException('Please select a valid Existing Patient / Party.');
+                }
+                $patientId = (int)$pat['id'];
+                $patientName = (string)$pat['full_name'];
+                $patientBg = (string)$pat['blood_group'];
+            }
+        } else {
+            $patientName = trim((string)($post['new_patient_name'] ?? ''));
+            if ($patientName === '') {
+                throw new RuntimeException('Please enter Patient Full Name.');
+            }
+            $patientPhone = trim((string)($post['new_patient_phone'] ?? $receiverPhone));
+            $patientGender = in_array($post['new_patient_gender'] ?? '', ['Male', 'Female', 'Other'], true) ? $post['new_patient_gender'] : 'Male';
+            $patientAge = max(0, min(120, (int)($post['new_patient_age'] ?? 32)));
+            $patientBg = trim((string)($post['new_patient_blood_group'] ?? '')) ?: $donorBg;
+            $diagnosis = trim((string)($post['new_diagnosis'] ?? 'Direct Donor Transfusion'));
+            $linkKhata = !empty($post['link_existing_khata']);
+            $matchedPat = $linkKhata
+                ? bbms_find_matching_party_patient($patientName, $patientPhone, $hospitalId, true)
+                : null;
+            if ($matchedPat) {
+                $patientId = (int)$matchedPat['id'];
+                if ($patientPhone !== '' && empty($matchedPat['contact_phone'])) {
+                    db_exec("UPDATE patients SET contact_phone = ? WHERE id = ?", [$patientPhone, $patientId], 'si');
+                }
+            } else {
+                $patCode = next_document_number('patient');
+                $patientId = db_insert(
+                    "INSERT INTO patients (patient_code, full_name, gender, age_years, hospital_id, consultant_name, blood_group, diagnosis, contact_phone, status, created_by)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?)",
+                    [$patCode, $patientName, $patientGender, $patientAge, $hospitalId, $doctorName, $patientBg, $diagnosis, $patientPhone, $uid]
+                );
+                audit_log('PATIENT_CREATED', 'patients', $patientId, $patCode);
+            }
+        }
+        $receiverName = trim((string)($post['received_by'] ?? '')) ?: $patientName;
+
+        // Create Replacement Donor & Donation record
+        $donorCode = next_document_number('donor');
+        $donorDob = date('Y-m-d', strtotime("-{$donorAge} years"));
+        $donorId = db_insert(
+            "INSERT INTO donors (donor_code, full_name, gender, dob, mobile, address, city, blood_group, blood_group_confirmed, donor_type, registration_date, last_donation_date, next_eligible_date, total_donations, status, consent_signed, consent_date, notes, created_by)
+             VALUES (?, ?, ?, ?, ?, 'Counter Replacement', 'Local', ?, 1, 'Replacement', CURDATE(), CURDATE(), DATE_ADD(CURDATE(), INTERVAL 90 DAY), 1, 'Active', 1, NOW(), ?, ?)",
+            [$donorCode, $donorName, $donorSex, $donorDob, $donorPhone, $donorBg, "Direct bleed for {$patientName}", $uid]
+        );
+        $donCode = next_document_number('donation');
+        $donId = db_insert(
+            "INSERT INTO donations (donation_code, donor_id, donation_date, donation_time, donation_type, collection_location, collection_staff_id, medical_officer_id, status, reaction_recorded, notes, created_by)
+             VALUES (?, ?, CURDATE(), ?, 'Replacement', 'Blood Bank Bleed Room', ?, ?, 'Collected', 1, ?, ?)",
+            [$donCode, $donorId, $issueTime, $uid, $uid, $notes ?: "Direct replacement bleed for {$patientName}", $uid]
+        );
+
+        $usedFirstExactBarcode = false;
+        $allocateBarcode = function (string $alias, int $bagIdx) use ($bagInput, &$usedFirstExactBarcode): string {
+            if ($bagInput !== '') {
+                $candidate = (!$usedFirstExactBarcode) ? $bagInput : ($bagInput . '-' . $alias . ($bagIdx > 1 ? $bagIdx : ''));
+                $dup = db_fetch_val("SELECT id FROM blood_units WHERE (barcode = ? OR unit_code = ?) AND is_deleted = 0 LIMIT 1", [$candidate, $candidate]);
+                if (!$dup) {
+                    $usedFirstExactBarcode = true;
+                    return $candidate;
+                }
+                if (!$usedFirstExactBarcode) {
+                    throw new RuntimeException("Blood Bag Number '{$bagInput}' already exists in stock.");
+                }
+            }
+            do {
+                $gen = 'NOBAG-' . date('y') . '-' . strtoupper(bin2hex(random_bytes(4)));
+                $dup = db_fetch_val("SELECT id FROM blood_units WHERE barcode = ? OR unit_code = ? LIMIT 1", [$gen, $gen]);
+            } while ($dup);
+            return $gen;
+        };
+
+        $createUnit = function (string $alias, string $status, int $bagIdx) use (
+            $compDbCodes, $compRows, $locMap, $mainLocId, $donorBg, $donId, $donorId, $issueDt,
+            $uid, $screeningMethod, $volumeMl, $allocateBarcode, $notes
+        ): array {
+            $dbCode = $compDbCodes[$alias];
+            $comp = $compRows[$dbCode];
+            $shelfDays = max(1, (int)($comp['default_shelf_life_days'] ?? 35));
+            $expDate = date('Y-m-d', strtotime("+{$shelfDays} days"));
+
+            $unitBg = ($alias === 'FFP') ? 'FFP' : $donorBg;
+            $abo = ($unitBg === 'FFP') ? 'FFP' : preg_replace('/[+-]/', '', $unitBg);
+            $rh = ($unitBg === 'FFP') ? 'Plasma' : (str_ends_with($unitBg, '-') ? 'Negative' : 'Positive');
+            $locId = ($alias === 'FFP')
+                ? ($locMap['FRZ-01'] ?? $mainLocId)
+                : (($alias === 'PLT') ? ($locMap['PLT-01'] ?? $mainLocId) : $mainLocId);
+
+            $barcode = $allocateBarcode($alias, $bagIdx);
+            $volSave = $volumeMl ?: ($alias === 'WB' ? 450 : 200);
+            $qr = json_encode(['unit' => $barcode, 'src' => 'direct_bleed', 'bg' => $unitBg, 'comp' => $alias, 'exp' => $expDate]);
+
+            $unitId = db_insert(
+                "INSERT INTO blood_units
+                 (unit_code, barcode, qr_data, donation_id, donor_id, component_id, is_component, collection_datetime, collection_staff_id, bag_type, anticoagulant_type, volume_ml, initial_blood_group, confirmed_blood_group, abo_group, rh_factor, group_status, testing_status, processing_status, inventory_status, storage_location_id, expiry_date, is_quarantined, quarantine_reason, approved_by, approved_at, notes)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Replacement Bag', 'CPDA-1', ?, ?, ?, ?, ?, 'Confirmed', 'Approved', 'Not Applicable', 'Available', ?, ?, 0, NULL, ?, NOW(), ?)",
+                [
+                    $barcode, $barcode, $qr, $donId, $donorId, (int)$comp['id'], ($alias === 'WB' ? 0 : 1),
+                    $issueDt, $uid, $volSave, $unitBg, $unitBg, $abo, $rh, $locId, $expDate, $uid,
+                    trim("Direct Bleed [{$alias}: {$status}] " . $notes)
+                ]
+            );
+            bbms_apply_unit_screening_steps($unitId, $barcode, $unitBg, $screeningMethod, 'Non-Reactive', $uid);
+            if ($status !== 'Available') {
+                db_exec("UPDATE blood_units SET inventory_status = ? WHERE id = ?", [$status, $unitId], 'si');
+            }
+
+            $uRow = db_fetch_one("SELECT bu.*, bc.code AS comp_code, bc.name AS comp_name, bc.default_price FROM blood_units bu INNER JOIN blood_components bc ON bc.id = bu.component_id WHERE bu.id = ?", [$unitId], 'i');
+            $uRow['_alias'] = $alias;
+            return $uRow;
+        };
+
+        $issuedUnits = [];
+        $keptUnits = [];
+        $subtotal = 0.0;
+
+        for ($q = 1; $q <= $bagsQty; $q++) {
+            foreach ($issuedAliases as $iAlias) {
+                $u = $createUnit($iAlias, 'Issued', $q);
+                $price = bbms_calculate_unit_sale_price($u);
+                $u['_sale_price'] = $price;
+                $subtotal += $price;
+                $issuedUnits[] = $u;
+            }
+            foreach ($keptAliases as $kAlias) {
+                $ku = $createUnit($kAlias, 'Available', $q);
+                record_inventory_movement([
+                    'blood_unit_id' => (int)$ku['id'],
+                    'from_status' => null,
+                    'to_status' => 'Available',
+                    'from_location_id' => null,
+                    'to_location_id' => (int)$ku['storage_location_id'],
+                    'transaction_type' => 'Processing',
+                    'reference_type' => 'direct_donor_issue',
+                    'reference_id' => $donId,
+                    'reference_code' => $donCode,
+                    'reason' => "Remaining {$kAlias} from replacement donor {$donorName} added to Available Stock",
+                ]);
+                $keptUnits[] = $ku;
+            }
+        }
+
+        // Request + Issue + Crossmatch + Overrides
+        $firstCompId = (int)$issuedUnits[0]['component_id'];
+        $issueQty = count($issuedUnits);
+        $xmLabel = $crossmatchMode === 'without' ? 'Without Cross Match' : 'Cross Match Compatible';
+        $reqCode = next_document_number('request');
+        $reqId = db_insert(
+            "INSERT INTO blood_requests (request_code, request_datetime, hospital_id, patient_id, blood_group, component_id, units_requested, units_fulfilled, required_datetime, priority, doctor_name, clinical_indication, special_requirements, requested_by_name, approval_status, status, approved_by, approved_at, remarks, created_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Routine', ?, 'Direct Replacement Donor Bleed', ?, ?, 'Approved', 'Fulfilled', ?, NOW(), ?, ?)",
+            [$reqCode, $issueDt, $hospitalId, $patientId, $patientBg, $firstCompId, $issueQty, $issueQty, $issueDt, $doctorName, $xmLabel, $receiverName, $uid, $notes, $uid]
+        );
+
+        $issueCode = next_document_number('issue');
+        $voucherNo = next_document_number('voucher');
+        $issueId = db_insert(
+            "INSERT INTO blood_issues (issue_code, voucher_number, request_id, patient_id, hospital_id, issue_datetime, issued_by, received_by, receiver_id_no, transport_details, status, notes)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Direct Replacement Bleed', 'Issued', ?)",
+            [$issueCode, $voucherNo, $reqId, $patientId, $hospitalId, $issueDt, $uid, $receiverName, ($receiverPhone !== '' ? $receiverPhone : null), $notes]
+        );
+
+        $xmHours = max(1, (int)setting('crossmatch_validity_hours', 72));
+        $donorAgeSexStr = $donorAge . ' Y / ' . $donorSex;
+        $ovCompMap = ['WB' => 'F.W.B', 'PCV' => 'PCV', 'FFP' => 'FFP', 'PLT' => 'PLT'];
+
+        foreach ($issuedUnits as $iu) {
+            $iuId = (int)$iu['id'];
+            $iuBg = (string)($iu['confirmed_blood_group'] ?: $donorBg);
+            $xmId = null;
+            if ($crossmatchMode === 'compatible') {
+                $xmCode = next_document_number('crossmatch');
+                $validUntil = date('Y-m-d H:i:s', strtotime("+{$xmHours} hours"));
+                $xmId = db_insert(
+                    "INSERT INTO crossmatch_records (crossmatch_code, request_id, patient_id, blood_unit_id, donor_blood_group, patient_blood_group, test_method, test_datetime, valid_until, technician_id, result, reviewer_id, approved_by, approved_at, is_valid, remarks)
+                     VALUES (?, ?, ?, ?, ?, ?, 'Cross Match Compatible', NOW(), ?, ?, 'Compatible', ?, ?, NOW(), 1, 'Recorded during Direct Bleed & Issue')",
+                    [$xmCode, $reqId, $patientId, $iuId, $iuBg, $patientBg, $validUntil, $uid, $uid, $uid]
+                );
+            }
+            db_insert(
+                "INSERT INTO blood_issue_items (issue_id, blood_unit_id, crossmatch_id, component_id, blood_group, unit_barcode, quantity, expiry_date)
+                 VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+                [$issueId, $iuId, $xmId, (int)$iu['component_id'], $iuBg, (string)$iu['barcode'], (string)$iu['expiry_date']]
+            );
+            bbms_save_issue_donor_override($issueId, $iuId, [
+                'donor_name' => $donorName,
+                'donor_age_sex' => $donorAgeSexStr,
+                'donor_blood_group' => $iuBg,
+                'bag_number' => $bagInput !== '' ? $bagInput : bbms_display_bag_no((string)$iu['barcode']),
+                'component_label' => $ovCompMap[$iu['_alias']] ?? 'F.W.B',
+                'volume_ml' => $volumeMl,
+            ]);
+            record_inventory_movement([
+                'blood_unit_id' => $iuId,
+                'from_status' => 'Available',
+                'to_status' => 'Issued',
+                'from_location_id' => (int)$iu['storage_location_id'],
+                'to_location_id' => null,
+                'transaction_type' => 'Issue',
+                'reference_type' => 'direct_donor_issue',
+                'reference_id' => $issueId,
+                'reference_code' => $issueCode,
+                'reason' => "Direct replacement donor ({$donorName}) {$iu['_alias']} issued to {$patientName} ({$xmLabel})",
+            ]);
+        }
+
+        // Deduct Consumables inside the same atomic transaction
+        $consUsedList = [];
+        $consPost = $post['consumable_qty'] ?? [];
+        if (is_array($consPost)) {
+            foreach ($consPost as $cItemId => $cQtyRaw) {
+                $cItemId = (int)$cItemId;
+                $cQty = (int)$cQtyRaw;
+                if ($cItemId <= 0 || $cQty <= 0) {
+                    continue;
+                }
+                $cRow = db_fetch_one("SELECT * FROM consumable_items WHERE id = ? AND is_deleted = 0 FOR UPDATE", [$cItemId], 'i');
+                if (!$cRow) {
+                    continue;
+                }
+                $oldQ = (int)$cRow['quantity'];
+                if ($cQty > $oldQ) {
+                    throw new RuntimeException("Not enough '{$cRow['item_name']}' in Consumables stock (Requested: {$cQty}, In Stock: {$oldQ}).");
+                }
+                $newQ = $oldQ - $cQty;
+                db_exec("UPDATE consumable_items SET quantity = ? WHERE id = ?", [$newQ, $cItemId], 'ii');
+                db_insert(
+                    "INSERT INTO consumable_movements (consumable_id, movement_type, qty_change, qty_after, notes, user_id)
+                     VALUES (?, 'Used', ?, ?, ?, ?)",
+                    [$cItemId, -$cQty, $newQ, "Direct Bleed & Issue ({$issueCode}) for {$patientName}", $uid]
+                );
+                $consUsedList[] = $cRow['item_name'] . ' x' . $cQty;
+            }
+        }
+
+        // Billing & Payment
+        $calcNet = max(0.0, $subtotal - $discount);
+        $customTotalRaw = trim((string)($post['custom_total_amount'] ?? ''));
+        $netTotal = ($customTotalRaw !== '' && is_numeric($customTotalRaw)) ? max(0.0, (float)$customTotalRaw) : $calcNet;
+        $invSubtotal = ($netTotal > $subtotal) ? $netTotal : $subtotal;
+        $invDiscount = ($netTotal < $invSubtotal) ? round($invSubtotal - $netTotal, 2) : 0.0;
+        $isDueMode = (stripos($paymentMethod, 'Due') !== false);
+        $actualPaid = $isDueMode ? 0.0 : min($netTotal, $paidAmount);
+        $balance = max(0.0, round($netTotal - $actualPaid, 2));
+        $invStatus = $balance <= 0.009 ? 'Paid' : ($actualPaid > 0 ? 'Partially Paid' : 'Unpaid');
+        $invNotes = trim(($isDueMode ? '[Payment: Due] ' : "[Payment: {$paymentMethod}] ") . "Direct Bleed ({$donorName}) " . $notes);
+
+        $invNo = next_document_number('invoice');
+        $invId = db_insert(
+            "INSERT INTO invoices (invoice_number, invoice_date, hospital_id, patient_id, request_id, issue_id, subtotal, discount_amount, tax_amount, total_amount, paid_amount, balance_amount, status, notes, created_by)
+             VALUES (?, CURDATE(), ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)",
+            [$invNo, $hospitalId, $patientId, $reqId, $issueId, $invSubtotal, $invDiscount, $netTotal, $actualPaid, $balance, $invStatus, $invNotes, $uid]
+        );
+        foreach ($issuedUnits as $iu) {
+            $dispBag = $bagInput !== '' ? $bagInput : bbms_display_bag_no((string)$iu['barcode']);
+            $bagDescPart = $dispBag !== '' ? " - Bag {$dispBag}" : '';
+            db_insert(
+                "INSERT INTO invoice_items (invoice_id, item_type, description, blood_unit_id, quantity, unit_price, line_total)
+                 VALUES (?, 'Blood Unit', ?, ?, 1, ?, ?)",
+                [$invId, "Direct Bleed {$iu['comp_name']} ({$donorBg}){$bagDescPart}", (int)$iu['id'], $iu['_sale_price'], $iu['_sale_price']]
+            );
+        }
+        if ($actualPaid > 0) {
+            $rcptNo = next_document_number('receipt');
+            db_insert(
+                "INSERT INTO payments (receipt_number, invoice_id, hospital_id, payment_date, payment_method, amount, payment_type, notes, received_by, status)
+                 VALUES (?, ?, ?, CURDATE(), ?, ?, 'Invoice Payment', ?, ?, 'Completed')",
+                [$rcptNo, $invId, $hospitalId, $paymentMethod, $actualPaid, "Direct Bleed & Issue ({$issueCode})", $uid]
+            );
+        }
+
+        audit_log('DIRECT_DONOR_ISSUE_COMPLETED', 'blood_issues', $issueId, $issueCode, null, [
+            'donor' => $donorName,
+            'issued' => $issuedAliases,
+            'kept_in_stock' => $keptAliases,
+            'consumables' => $consUsedList,
+            'total' => $netTotal,
+            'paid' => $actualPaid,
+            'due' => $balance,
+        ]);
+        db_commit();
+        return [
+            'issue_id' => $issueId,
+            'issue_code' => $issueCode,
+            'issued_count' => count($issuedUnits),
+            'kept_count' => count($keptUnits),
+            'kept_labels' => $keptAliases,
+            'consumables' => $consUsedList,
+            'xm_label' => $xmLabel,
+            'balance' => $balance,
+        ];
+    } catch (Throwable $e) {
+        db_rollback();
+        throw $e;
+    }
 }
 
 

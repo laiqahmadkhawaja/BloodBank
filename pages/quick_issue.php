@@ -61,9 +61,39 @@ $initMode = in_array($_GET['mode'] ?? '', ['new', 'existing'], true) ? $_GET['mo
 $preselectParty = trim((string)($_GET['party'] ?? ''));
 $openAddParty = !empty($_GET['add_party']);
 
+$linkedRequestId = max(0, (int)($_GET['request_id'] ?? 0));
+$linkedRequest = null;
+if ($linkedRequestId > 0) {
+    $linkedRequest = db_fetch_one(
+        "SELECT br.*, p.full_name AS pat_name, p.age_years AS pat_age, p.gender AS pat_gender,
+                p.contact_phone AS pat_phone, p.diagnosis AS pat_diagnosis,
+                h.hospital_name, bc.name AS comp_name, bc.short_code AS comp_short
+         FROM blood_requests br
+         INNER JOIN patients p ON p.id = br.patient_id
+         INNER JOIN hospitals h ON h.id = br.hospital_id
+         INNER JOIN blood_components bc ON bc.id = br.component_id
+         WHERE br.id = ? AND br.is_deleted = 0
+           AND br.status IN ('Submitted','Pending Approval','Approved','Partially Fulfilled')",
+        [$linkedRequestId],
+        'i'
+    ) ?: null;
+    if ($linkedRequest) {
+        $initMode = 'new';
+    }
+}
+$prePatName = $linkedRequest ? (string)$linkedRequest['pat_name'] : '';
+$prePatAge = $linkedRequest ? (int)($linkedRequest['pat_age'] ?: 32) : 32;
+$prePatGender = $linkedRequest ? (string)($linkedRequest['pat_gender'] ?: 'Male') : 'Male';
+$prePatBg = $linkedRequest ? (string)$linkedRequest['blood_group'] : '';
+$preHospId = $linkedRequest ? (int)$linkedRequest['hospital_id'] : 0;
+$preDoctor = $linkedRequest ? ((string)$linkedRequest['doctor_name'] ?: 'Attending Physician') : 'Attending Physician';
+$preDiag = $linkedRequest ? (string)($linkedRequest['clinical_indication'] ?: '') : '';
+$preRemarks = $linkedRequest ? (string)($linkedRequest['remarks'] ?: '') : '';
+$preRecvPhone = $linkedRequest ? (string)($linkedRequest['pat_phone'] ?: '') : '';
+
 $page_title = 'Patient Issue & Cross Match Report';
 $page_subtitle = 'مریض انٹری اور کراس میچ رپورٹ — Issue blood for a patient, enter/edit donor & bag details, and print Report + Consent';
-$page_actions = '<a href="' . e(url('pages/bulk_sale.php')) . '" class="btn btn-sm btn-outline-dark"><i class="bi bi-truck me-1"></i>Bulk Stock Out / Party Sale &rarr;</a>';
+$page_actions = '<div class="d-flex flex-wrap gap-2"><a href="' . e(url('pages/direct_donor_issue.php')) . '" class="btn btn-sm btn-outline-danger"><i class="bi bi-droplet-half me-1"></i>Replacement Bleed &amp; Issue</a><a href="' . e(url('pages/bulk_sale.php')) . '" class="btn btn-sm btn-outline-dark"><i class="bi bi-truck me-1"></i>Bulk Stock Out / Party Sale &rarr;</a></div>';
 $breadcrumbs = [['label' => 'Patient Issue & Report']];
 include __DIR__ . '/../includes/layout_start.php';
 ?>
@@ -87,6 +117,21 @@ include __DIR__ . '/../includes/layout_start.php';
 <form method="post" id="quickIssueForm">
     <?= csrf_field() ?>
     <input type="hidden" name="sub_token" value="<?= e(issue_submission_token('quick_issue')) ?>">
+    <?php if ($linkedRequest):
+        $reqRemBags = max(1, (int)$linkedRequest['units_requested'] - (int)$linkedRequest['units_fulfilled']);
+    ?>
+    <input type="hidden" name="linked_request_id" value="<?= (int)$linkedRequest['id'] ?>">
+    <div class="alert alert-warning d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+        <div>
+            <i class="bi bi-journal-medical me-1"></i>
+            <strong>Following Up Waiting Request <?= e($linkedRequest['request_code']) ?>:</strong>
+            <?= e($prePatName) ?> (<?= $prePatAge ?>Y / <?= e($prePatGender) ?>) &bull;
+            Needs <?= blood_group_badge($prePatBg) ?> <strong><?= $reqRemBags ?> Bag<?= $reqRemBags === 1 ? '' : 's' ?></strong> (<?= e($linkedRequest['comp_short']) ?>) &bull;
+            <?= e($linkedRequest['hospital_name']) ?>
+        </div>
+        <a href="<?= e(url('pages/quick_issue.php')) ?>" class="btn btn-sm btn-outline-dark py-0 px-2">Clear Link</a>
+    </div>
+    <?php endif; ?>
 
     <div class="row g-3">
         <!-- LEFT COLUMN: 1. Patient / Buyer Details + 2. Select Available Blood Bags (underneath Option 1) -->
@@ -104,23 +149,25 @@ include __DIR__ . '/../includes/layout_start.php';
                 <div id="newPatFields" class="row g-2">
                     <div class="col-12">
                         <label class="form-label small fw-semibold" id="lblPatName">Patient Full Name *</label>
-                        <input type="text" name="new_patient_name" class="form-control form-control-sm" placeholder="Name">
+                        <input type="text" name="new_patient_name" class="form-control form-control-sm" value="<?= e($prePatName) ?>" placeholder="Name">
                     </div>
                     <div class="col-md-4" id="newPatAgeWrap">
                         <label class="form-label small fw-semibold">Age</label>
-                        <input type="number" name="new_patient_age" class="form-control form-control-sm" value="32" min="0" max="120">
+                        <input type="number" name="new_patient_age" class="form-control form-control-sm" value="<?= (int)$prePatAge ?>" min="0" max="120">
                     </div>
                     <div class="col-md-4" id="newPatGenderWrap">
                         <label class="form-label small fw-semibold">Gender</label>
                         <select name="new_patient_gender" class="form-select form-select-sm">
-                            <option value="Male">Male</option><option value="Female">Female</option><option value="Other">Other</option>
+                            <?php foreach (['Male', 'Female', 'Other'] as $gd): ?>
+                            <option value="<?= $gd ?>" <?= $prePatGender === $gd ? 'selected' : '' ?>><?= $gd ?></option>
+                            <?php endforeach; ?>
                         </select>
                     </div>
                     <div class="col-md-4" id="newPatBgWrap">
                         <label class="form-label small fw-semibold">Blood Group</label>
                         <select name="new_patient_blood_group" id="newPatBg" class="form-select form-select-sm">
                             <option value="">Auto / Any</option>
-                            <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>"><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
+                            <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>" <?= $prePatBg === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
                         </select>
                     </div>
                 </div>
@@ -133,7 +180,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         <option value="__custom__">+ Type Custom Hospital Name (خود نام لکھیں)</option>
                         <?php foreach ($hospitals as $hp):
                             $hpDue = (float)($hp['due_balance'] ?? 0);
-                        ?><option value="<?= (int)$hp['id'] ?>"><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= $hpDue > 0 ? ' (Due: PKR ' . number_format($hpDue, 0) . ')' : '' ?></option><?php endforeach; ?>
+                        ?><option value="<?= (int)$hp['id'] ?>" <?= $preHospId === (int)$hp['id'] ? 'selected' : '' ?>><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= $hpDue > 0 ? ' (Due: PKR ' . number_format($hpDue, 0) . ')' : '' ?></option><?php endforeach; ?>
                     </select>
                     <input type="text" name="custom_hospital_name" id="qiCustomHospital" class="form-control form-control-sm" placeholder="Or type hospital name directly (ہسپتال کا نام)">
                 </div>
@@ -227,15 +274,15 @@ include __DIR__ . '/../includes/layout_start.php';
                 <div class="row g-2">
                     <div class="col-md-4" id="qiDoctorWrap">
                         <label class="form-label small fw-semibold">Doctor / Attendant</label>
-                        <input type="text" name="doctor_name" class="form-control form-control-sm" value="Attending Physician">
+                        <input type="text" name="doctor_name" class="form-control form-control-sm" value="<?= e($preDoctor) ?>">
                     </div>
                     <div class="col-md-4" id="newPatDiagWrap">
                         <label class="form-label small fw-semibold">Diagnosis / Sale Note</label>
-                        <input type="text" name="new_diagnosis" class="form-control form-control-sm" placeholder="e.g. Surgery / Anemia / Direct Sale">
+                        <input type="text" name="new_diagnosis" class="form-control form-control-sm" value="<?= e($preDiag) ?>" placeholder="e.g. Surgery / Anemia / Direct Sale">
                     </div>
                     <div class="col-md-4" id="qiRemarksWrap">
                         <label class="form-label small fw-semibold">Remarks</label>
-                        <input type="text" name="notes" class="form-control form-control-sm" placeholder="Optional note">
+                        <input type="text" name="notes" class="form-control form-control-sm" value="<?= e($preRemarks) ?>" placeholder="Optional note">
                     </div>
                 </div>
             </div>
@@ -247,7 +294,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <div class="d-flex gap-1">
                         <select id="filterBagBg" class="form-select form-select-sm" style="width:120px;">
                             <option value="">All Groups</option>
-                            <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>"><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
+                            <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>" <?= $prePatBg === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
                             <option value="FFP">FFP</option>
                         </select>
                         <input type="text" id="filterBagTxt" class="form-control form-control-sm" style="width:150px;" placeholder="Bag # / Comp...">
@@ -323,7 +370,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         </div>
                         <div class="col-md-6">
                             <label class="form-label small fw-semibold mb-1">Receiver Phone</label>
-                            <input type="text" name="receiver_phone" class="form-control form-control-sm" placeholder="0300-...">
+                            <input type="text" name="receiver_phone" class="form-control form-control-sm" value="<?= e($preRecvPhone) ?>" placeholder="0300-...">
                         </div>
                     </div>
                 </div>
@@ -484,6 +531,14 @@ document.addEventListener("DOMContentLoaded", function(){
     }
     bgFilter.addEventListener("change", filterBags);
     txtFilter.addEventListener("input", filterBags);
+    if (bgFilter.value) {
+        const hasMatch = Array.from(document.querySelectorAll("#availBagsTable tr.bag-row")).some(tr => tr.getAttribute("data-bg") === bgFilter.value);
+        if (hasMatch) {
+            filterBags();
+        } else {
+            bgFilter.value = "";
+        }
+    }
 
     document.getElementById("newPatBg").addEventListener("change", function(){
         if (this.value) { bgFilter.value = this.value; filterBags(); }

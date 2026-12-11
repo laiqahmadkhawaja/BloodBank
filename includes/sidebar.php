@@ -38,6 +38,7 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?= $navItem('stock_purchase.php', 'bi-bag-plus', 'Stock In (Bulk Buy)', 'inventory.create') ?>
             <?= $navItem('pending_stock.php', 'bi-hourglass-split', 'Pending Stock', 'inventory.view', $sidebarPendingCount) ?>
             <?= $navItem('quick_issue.php', 'bi-file-earmark-medical', 'Patient Issue & Report', 'issues.view') ?>
+            <?= $navItem('direct_donor_issue.php', 'bi-droplet-half', 'Replacement Bleed & Issue', 'issues.view') ?>
             <?= $navItem('bulk_sale.php', 'bi-truck', 'Bulk Stock Out (Party Sale)', 'issues.view') ?>
             <?= $navItem('quick_donate.php', 'bi-heart-pulse', 'Donor Entry (New Donor)', 'donations.create') ?>
             <?= $navItem('separation_only.php', 'bi-layers-half', 'Separation Only', 'inventory.create') ?>
@@ -106,6 +107,7 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?= $navItem('crossmatch.php', 'bi-bezier2', 'Cross-Matching', 'crossmatch.view') ?>
             <?= $navItem('issues.php', 'bi-truck', 'Blood Issue / Dispatch', 'issues.view') ?>
             <?= $navItem('quick_issue.php', 'bi-file-earmark-medical', 'Patient Issue & Report', 'issues.view') ?>
+            <?= $navItem('direct_donor_issue.php', 'bi-droplet-half', 'Replacement Bleed & Issue', 'issues.view') ?>
             <?= $navItem('bulk_sale.php', 'bi-receipt', 'Bulk Stock Out (Party Sale)', 'issues.view') ?>
             <?php endif; ?>
 

@@ -110,7 +110,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 $fromDate = bbms_parse_date((string)($_GET['from'] ?? ''), date('Y-m-01')) ?: date('Y-m-01');
 $toDate = bbms_parse_date((string)($_GET['to'] ?? ''), date('Y-m-d')) ?: date('Y-m-d');
-$tab = trim((string)($_GET['tab'] ?? 'sales')); // sales | due | stock | purchases
+$tab = trim((string)($_GET['tab'] ?? 'sales')); // sales | due | cash | stock | purchases
+$sinceFilter = trim((string)($_GET['since'] ?? ''));
+$untilFilter = trim((string)($_GET['until'] ?? ''));
+$openingCashParam = max(0.0, (float)($_GET['opening'] ?? 0));
 
 // Sales / Issues Summary (ONLY_FULL_GROUP_BY safe)
 $salesRows = db_fetch_all(
@@ -196,6 +199,59 @@ $stockInRows = db_fetch_all(
     [$fromDate, $toDate]
 );
 
+// Cash & Bank Receipts / Payouts Breakdown (linked from Daily Handover Total Cash card)
+$cashWherePay = ($sinceFilter !== '' && $untilFilter !== '')
+    ? "py.created_at BETWEEN ? AND ?"
+    : ($sinceFilter !== '' ? "py.created_at >= ?" : "py.payment_date BETWEEN ? AND ?");
+$cashPayParams = ($sinceFilter !== '' && $untilFilter !== '')
+    ? [$sinceFilter, $untilFilter]
+    : ($sinceFilter !== '' ? [$sinceFilter] : [$fromDate, $toDate]);
+$cashPaymentRows = db_fetch_all(
+    "SELECT py.*, inv.invoice_number, h.hospital_name, p.full_name AS patient_name,
+            COALESCE(u.full_name, 'Staff') AS staff_name
+     FROM payments py
+     LEFT JOIN invoices inv ON inv.id = py.invoice_id
+     LEFT JOIN hospitals h ON h.id = py.hospital_id
+     LEFT JOIN patients p ON p.id = inv.patient_id
+     LEFT JOIN users u ON u.id = py.received_by
+     WHERE py.status = 'Completed' AND {$cashWherePay}
+     ORDER BY py.id DESC",
+    $cashPayParams
+);
+
+$cashWhereExp = ($sinceFilter !== '' && $untilFilter !== '')
+    ? "ex.created_at BETWEEN ? AND ?"
+    : ($sinceFilter !== '' ? "ex.created_at >= ?" : "ex.expense_date BETWEEN ? AND ?");
+$cashExpParams = ($sinceFilter !== '' && $untilFilter !== '')
+    ? [$sinceFilter, $untilFilter]
+    : ($sinceFilter !== '' ? [$sinceFilter] : [$fromDate, $toDate]);
+$cashExpenseRows = db_fetch_all(
+    "SELECT ex.*, COALESCE(u.full_name, 'Staff') AS staff_name
+     FROM expenses ex
+     LEFT JOIN users u ON u.id = ex.created_by
+     WHERE ex.is_deleted = 0 AND ex.status != 'Voided' AND ex.payment_method NOT LIKE '%Due%' AND {$cashWhereExp}
+     ORDER BY ex.id DESC",
+    $cashExpParams
+);
+
+$cashSummaryTotals = ['cash_in' => 0.0, 'bank_in' => 0.0, 'cash_refund' => 0.0, 'cash_out' => 0.0, 'bank_out' => 0.0];
+foreach ($cashPaymentRows as $cp) {
+    $amt = (float)$cp['amount'];
+    $isCash = (strtolower(trim((string)$cp['payment_method'])) === 'cash');
+    if ((int)$cp['is_refund'] === 1) {
+        if ($isCash) $cashSummaryTotals['cash_refund'] += $amt;
+    } else {
+        if ($isCash) $cashSummaryTotals['cash_in'] += $amt;
+        else $cashSummaryTotals['bank_in'] += $amt;
+    }
+}
+foreach ($cashExpenseRows as $ce) {
+    $amt = (float)$ce['amount'];
+    if (strtolower(trim((string)$ce['payment_method'])) === 'cash') $cashSummaryTotals['cash_out'] += $amt;
+    else $cashSummaryTotals['bank_out'] += $amt;
+}
+$netCashHandBreakdown = round($openingCashParam + $cashSummaryTotals['cash_in'] - $cashSummaryTotals['cash_refund'] - $cashSummaryTotals['cash_out'], 2);
+
 if (isset($_GET['export']) && $_GET['export'] === 'csv') {
     if ($tab === 'stock') {
         $csv = array_map(fn($r) => [bbms_display_bag_no($r['barcode']), $r['confirmed_blood_group'] ?: $r['initial_blood_group'], $r['comp_code'], bbms_unit_screening_method((int)$r['id']), $r['source_name'], format_date($r['expiry_date']), $r['days_left'], $r['inventory_status']], $stockRows);
@@ -206,6 +262,15 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
     } elseif ($tab === 'due') {
         $csv = array_map(fn($r) => [format_date($r['invoice_date']), $r['invoice_number'], $r['voucher_number'] ?? '', $r['patient_name'] ?? '', $r['contact_phone'] ?? '', $r['hospital_name'], bbms_format_bags_list($r['bags_list'] ?? ''), $r['total_amount'], $r['paid_amount'], $r['balance_amount']], $dueInvoices);
         stream_csv('due_payments_report.csv', ['Date', 'Invoice #', 'Voucher #', 'Patient/Buyer', 'Phone', 'Hospital', 'Bags', 'Total', 'Paid', 'Receivable Due Balance'], $csv);
+    } elseif ($tab === 'cash') {
+        $csv = [];
+        foreach ($cashPaymentRows as $cp) {
+            $csv[] = [format_datetime($cp['created_at']), $cp['receipt_number'], ((int)$cp['is_refund'] === 1 ? 'Refund' : 'Receipt'), $cp['patient_name'] ?: ($cp['hospital_name'] ?: 'Counter'), $cp['payment_method'], $cp['amount'], $cp['notes'] ?: $cp['payment_type']];
+        }
+        foreach ($cashExpenseRows as $ce) {
+            $csv[] = [format_datetime($ce['created_at']), $ce['expense_code'], 'Paid Out', $ce['vendor_name'] ?: $ce['category'], $ce['payment_method'], '-' . $ce['amount'], $ce['description']];
+        }
+        stream_csv('cash_details_report.csv', ['Date/Time', 'Ref #', 'Type', 'Party / Vendor', 'Method', 'Amount', 'Notes'], $csv);
     } else {
         $csv = array_map(fn($r) => [format_date($r['issue_datetime']), $r['voucher_number'], $r['patient_name'], $r['hospital_name'], bbms_format_bags_list($r['bags_list'] ?? ''), $r['bag_qty'], $r['total_amount'], $r['paid_amount'], $r['balance_amount']], $salesRows);
         stream_csv('sales_issues_report.csv', ['Date', 'Voucher #', 'Patient/Buyer', 'Hospital', 'Bags', 'Qty', 'Total', 'Paid', 'Due Balance'], $csv);
@@ -247,6 +312,11 @@ include __DIR__ . '/../includes/layout_start.php';
     <li class="nav-item">
         <a class="nav-link <?= $tab === 'due' ? 'active fw-bold text-danger' : 'text-danger' ?>" href="<?= e(url('pages/simple_reports.php?tab=due&from=' . urlencode($fromDate) . '&to=' . urlencode($toDate))) ?>">
             <i class="bi bi-exclamation-circle me-1"></i>Due Payments Record (<?= count($dueInvoices) + count($duePurchases) ?>)
+        </a>
+    </li>
+    <li class="nav-item">
+        <a class="nav-link <?= $tab === 'cash' ? 'active fw-bold text-success' : 'text-success' ?>" href="<?= e(url('pages/simple_reports.php?tab=cash&from=' . urlencode($fromDate) . '&to=' . urlencode($toDate))) ?>">
+            <i class="bi bi-wallet2 me-1"></i>Cash &amp; Receipts (<?= count($cashPaymentRows) ?>)
         </a>
     </li>
     <li class="nav-item">
@@ -601,6 +671,64 @@ include __DIR__ . '/../includes/layout_start.php';
                 <?php if (empty($stockRows)): ?><tr><td colspan="8" class="text-center text-muted py-4">No active stock bags found.</td></tr><?php endif; ?>
             </tbody>
         </table>
+    </div>
+</div>
+
+<?php elseif ($tab === 'cash'): ?>
+<?php if ($sinceFilter !== ''): ?>
+<div class="alert alert-info py-2 px-3 small mb-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
+    <div><i class="bi bi-clock-history me-1"></i><strong>Shift Cash Window:</strong> Showing receipts &amp; payouts since <strong><?= e(format_datetime($sinceFilter)) ?></strong><?= $untilFilter !== '' ? ' until ' . e(format_datetime($untilFilter)) : '' ?></div>
+    <a href="<?= e(url('pages/simple_reports.php?tab=cash&from=' . urlencode($fromDate) . '&to=' . urlencode($toDate))) ?>" class="btn btn-sm btn-outline-dark py-0 px-2">Show Full Date Range</a>
+</div>
+<?php endif; ?>
+<div class="row g-2 mb-3">
+    <div class="col-6 col-md-3"><div class="bbms-stat-card py-2 px-3"><div class="small text-muted">Opening + Cash In</div><div class="fs-5 fw-bold text-success"><?= format_money($openingCashParam + $cashSummaryTotals['cash_in']) ?></div><div style="font-size:0.72rem;" class="text-muted">Open: <?= format_money($openingCashParam) ?> | In: <?= format_money($cashSummaryTotals['cash_in']) ?></div></div></div>
+    <div class="col-6 col-md-3"><div class="bbms-stat-card py-2 px-3"><div class="small text-muted">Bank / Online In</div><div class="fs-5 fw-bold text-primary"><?= format_money($cashSummaryTotals['bank_in']) ?></div></div></div>
+    <div class="col-6 col-md-3"><div class="bbms-stat-card py-2 px-3"><div class="small text-muted">Cash Paid Out</div><div class="fs-5 fw-bold text-danger"><?= format_money($cashSummaryTotals['cash_out'] + $cashSummaryTotals['cash_refund']) ?></div></div></div>
+    <div class="col-6 col-md-3"><div class="bbms-stat-card py-2 px-3 border-success border-2"><div class="small text-muted fw-semibold">Net Cash in Hand</div><div class="fs-5 fw-bold text-success"><?= format_money($netCashHandBreakdown) ?></div></div></div>
+</div>
+<div class="row g-3">
+    <div class="col-lg-6">
+        <div class="bbms-card h-100">
+            <div class="bbms-card-header"><span><i class="bi bi-cash-coin text-success me-2"></i>Receipts Collected (<?= count($cashPaymentRows) ?>)</span></div>
+            <div class="table-responsive">
+                <table class="table table-sm table-hover align-middle mb-0 small">
+                    <thead class="table-light"><tr><th>Time / Receipt</th><th>Party / Details</th><th>Method</th><th class="text-end">Amount</th></tr></thead>
+                    <tbody>
+                        <?php foreach ($cashPaymentRows as $cp): ?>
+                        <tr>
+                            <td><code><?= e($cp['receipt_number']) ?></code><div class="text-muted" style="font-size:0.7rem;"><?= e(format_datetime($cp['created_at'])) ?></div></td>
+                            <td><div class="fw-semibold"><?= e($cp['patient_name'] ?: ($cp['hospital_name'] ?: 'Counter')) ?></div><small class="text-muted"><?= e($cp['notes'] ?: $cp['payment_type']) ?></small></td>
+                            <td><span class="badge <?= strtolower(trim((string)$cp['payment_method'])) === 'cash' ? 'bg-success-subtle text-success' : 'bg-primary-subtle text-primary' ?>"><?= e($cp['payment_method']) ?></span></td>
+                            <td class="text-end fw-bold <?= (int)$cp['is_refund'] === 1 ? 'text-danger' : 'text-success' ?>"><?= (int)$cp['is_refund'] === 1 ? '-' : '' ?><?= format_money($cp['amount']) ?></td>
+                        </tr>
+                        <?php endforeach; ?>
+                        <?php if (empty($cashPaymentRows)): ?><tr><td colspan="4" class="text-center text-muted py-4">No receipts recorded in this window.</td></tr><?php endif; ?>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+    <div class="col-lg-6">
+        <div class="bbms-card h-100">
+            <div class="bbms-card-header"><span><i class="bi bi-receipt-cutoff text-danger me-2"></i>Cash / Bank Paid Out (<?= count($cashExpenseRows) ?>)</span></div>
+            <div class="table-responsive">
+                <table class="table table-sm table-hover align-middle mb-0 small">
+                    <thead class="table-light"><tr><th>Date / Code</th><th>Vendor / Details</th><th>Method</th><th class="text-end">Amount</th></tr></thead>
+                    <tbody>
+                        <?php foreach ($cashExpenseRows as $ce): ?>
+                        <tr>
+                            <td><code><?= e($ce['expense_code']) ?></code><div class="text-muted" style="font-size:0.7rem;"><?= e(format_datetime($ce['created_at'])) ?></div></td>
+                            <td><div class="fw-semibold"><?= e($ce['vendor_name'] ?: $ce['category']) ?></div><small class="text-muted"><?= e($ce['description']) ?></small></td>
+                            <td><span class="badge bg-secondary-subtle text-dark"><?= e($ce['payment_method']) ?></span></td>
+                            <td class="text-end fw-bold text-danger"><?= format_money($ce['amount']) ?></td>
+                        </tr>
+                        <?php endforeach; ?>
+                        <?php if (empty($cashExpenseRows)): ?><tr><td colspan="4" class="text-center text-muted py-4">No cash/bank payouts in this window.</td></tr><?php endif; ?>
+                    </tbody>
+                </table>
+            </div>
+        </div>
     </div>
 </div>
 

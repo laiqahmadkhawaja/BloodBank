@@ -239,17 +239,13 @@ include __DIR__ . '/../includes/layout_start.php';
                 <input type="hidden" name="sub_token" value="<?= e(issue_submission_token('stock_purchase')) ?>">
 
                 <div class="row g-2 mb-3">
-                    <div class="col-md-5">
+                    <div class="col-md-7">
                         <label class="form-label small fw-semibold">Supplier / External Blood Bank *</label>
-                        <input type="text" name="supplier_name" class="form-control" value="External Blood Bank" required>
+                        <input type="text" name="supplier_name" class="form-control" value="" placeholder="Enter supplier / blood bank name..." required>
                     </div>
-                    <div class="col-md-3">
+                    <div class="col-md-5">
                         <label class="form-label small fw-semibold">Purchase Date</label>
                         <input type="text" name="purchase_date" data-pk-date="1" class="form-control form-control-sm" value="<?= e(date('d/m/Y')) ?>" required>
-                    </div>
-                    <div class="col-md-4">
-                        <label class="form-label small fw-semibold">Bill / Reference #</label>
-                        <input type="text" name="supplier_ref" class="form-control" placeholder="Optional bill #">
                     </div>
                 </div>
 
@@ -299,7 +295,7 @@ include __DIR__ . '/../includes/layout_start.php';
                                         <?php endforeach; ?>
                                     </select>
                                 </td>
-                                <td><input type="number" name="row_qty[]" class="form-control form-control-sm qty-in" value="2" min="1" max="50" required></td>
+                                <td><input type="number" name="row_qty[]" class="form-control form-control-sm qty-in" value="1" min="1" max="50" required></td>
                                 <td><input type="text" name="row_bag_numbers[]" class="form-control form-control-sm" placeholder="Blank = No Bag #"></td>
                                 <td>
                                     <select name="row_screening[]" class="form-select form-select-sm">
@@ -340,6 +336,7 @@ include __DIR__ . '/../includes/layout_start.php';
                 </div>
 
                 <div class="mb-3">
+                    <label class="form-label small fw-semibold mb-1">Remarks</label>
                     <input type="text" name="notes" class="form-control form-control-sm" placeholder="Optional remarks about this stock purchase...">
                 </div>
 
