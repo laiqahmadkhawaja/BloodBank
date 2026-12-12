@@ -3055,52 +3055,106 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
     $doctorName = trim((string)($post['doctor_name'] ?? '')) ?: 'Attending Physician';
     $notes = trim((string)($post['notes'] ?? ''));
 
-    // Donor & bleed fields
-    $donorName = trim((string)($post['donor_name'] ?? ''));
-    $donorAge = max(16, min(80, (int)($post['donor_age'] ?? 28)));
-    $donorSex = in_array($post['donor_sex'] ?? '', ['Male', 'Female', 'Other'], true) ? $post['donor_sex'] : 'Male';
-    $donorBg = trim((string)($post['donor_bg'] ?? ''));
-    $donorPhone = trim((string)($post['donor_phone'] ?? '0000-0000000')) ?: '0000-0000000';
-    $bagInput = trim((string)($post['bag_number'] ?? ''));
-    $bagsQty = max(1, min(10, (int)($post['bags_qty'] ?? 1)));
-    $volumeMlRaw = trim((string)($post['volume_ml'] ?? ''));
-    $volumeMl = ($volumeMlRaw !== '' && is_numeric($volumeMlRaw) && (int)$volumeMlRaw > 0) ? (int)$volumeMlRaw : null;
-    $screeningMethod = (($post['screening_method'] ?? 'simple') === 'elisa') ? 'elisa' : 'simple';
-    $issueTimeRaw = trim((string)($post['issue_time'] ?? date('H:i')));
-    $issueTime = preg_match('/^\d{2}:\d{2}$/', $issueTimeRaw) ? ($issueTimeRaw . ':00') : date('H:i:s');
-    $issueDt = date('Y-m-d') . ' ' . $issueTime;
-
-    if ($donorName === '') {
-        throw new RuntimeException('Please enter Donor Name.');
+    // Parse 1 or more Donor & Bleed entries (`donors[]` array or legacy flat POST fields)
+    $rawDonors = [];
+    if (!empty($post['donors']) && is_array($post['donors'])) {
+        foreach ($post['donors'] as $dRow) {
+            if (!is_array($dRow)) {
+                continue;
+            }
+            $dn = trim((string)($dRow['donor_name'] ?? ''));
+            $dbag = trim((string)($dRow['bag_number'] ?? ''));
+            if ($dn === '' && $dbag === '' && count($post['donors']) > 1) {
+                continue;
+            }
+            $rawDonors[] = $dRow;
+        }
     }
-    if (!in_array($donorBg, $bloodGroups, true)) {
-        throw new RuntimeException('Please select Donor Blood Group.');
-    }
-    if ($bagInput === '') {
-        throw new RuntimeException('Please enter Blood Bag Number.');
+    if (empty($rawDonors)) {
+        $rawDonors[] = $post;
     }
 
-    $issuedCompSel = strtoupper(trim((string)($post['issued_component'] ?? '')));
-    if (in_array($issuedCompSel, ['WB', 'PCV', 'FFP', 'PLT'], true)) {
-        $issuedAliases = [$issuedCompSel];
-        $keptAliases = ($issuedCompSel === 'WB')
-            ? []
-            : array_values(array_diff(
-                array_intersect(['PCV', 'FFP', 'PLT'], array_map('strtoupper', (array)($post['keep_components'] ?? []))),
-                [$issuedCompSel]
-            ));
-    } else {
-        $doSep = !empty($post['do_separation']);
-        $issuedAliases = $doSep
-            ? array_values(array_intersect(['PCV', 'FFP', 'PLT'], array_map('strtoupper', (array)($post['issue_components'] ?? []))))
-            : ['WB'];
-        $keptAliases = $doSep
-            ? array_values(array_intersect(['PCV', 'FFP', 'PLT'], array_map('strtoupper', (array)($post['keep_components'] ?? []))))
-            : [];
+    $donorSpecs = [];
+    $allWbIssued = true;
+    $issuedCompSet = [];
+    foreach ($rawDonors as $idx => $dRow) {
+        $num = $idx + 1;
+        $dName = trim((string)($dRow['donor_name'] ?? ''));
+        $dAge = max(16, min(80, (int)($dRow['donor_age'] ?? 28)));
+        $dSex = in_array($dRow['donor_sex'] ?? '', ['Male', 'Female', 'Other'], true) ? $dRow['donor_sex'] : 'Male';
+        $dBg = trim((string)($dRow['donor_bg'] ?? ''));
+        $dPhone = trim((string)($dRow['donor_phone'] ?? '0000-0000000')) ?: '0000-0000000';
+        $dBag = trim((string)($dRow['bag_number'] ?? ''));
+        $dBagsQty = max(1, min(10, (int)($dRow['bags_qty'] ?? 1)));
+        $dVolRaw = trim((string)($dRow['volume_ml'] ?? ''));
+        $dVol = ($dVolRaw !== '' && is_numeric($dVolRaw) && (int)$dVolRaw > 0) ? (int)$dVolRaw : null;
+        $dScr = (($dRow['screening_method'] ?? 'simple') === 'elisa') ? 'elisa' : 'simple';
+        $dTimeRaw = trim((string)($dRow['issue_time'] ?? date('H:i')));
+        $dTime = preg_match('/^\d{2}:\d{2}$/', $dTimeRaw) ? ($dTimeRaw . ':00') : date('H:i:s');
+        $dDt = date('Y-m-d') . ' ' . $dTime;
+
+        if ($dName === '') {
+            throw new RuntimeException("Please enter Donor Name for Donor #{$num}.");
+        }
+        if (!in_array($dBg, $bloodGroups, true)) {
+            throw new RuntimeException("Please select Donor Blood Group for Donor #{$num}.");
+        }
+        if ($dBag === '') {
+            throw new RuntimeException("Please enter Blood Bag Number for Donor #{$num}.");
+        }
+
+        $dCompSel = strtoupper(trim((string)($dRow['issued_component'] ?? '')));
+        if (!in_array($dCompSel, ['WB', 'PCV', 'FFP', 'PLT'], true)) {
+            $dCompSel = !empty($post['do_separation'])
+                ? (strtoupper(trim((string)($post['issue_components'][0] ?? 'PLT'))) ?: 'PLT')
+                : 'WB';
+        }
+        if ($dCompSel !== 'WB') {
+            $allWbIssued = false;
+        }
+        $issuedCompSet[$dCompSel] = true;
+
+        $donorSpecs[] = [
+            'donor_name' => $dName,
+            'donor_age' => $dAge,
+            'donor_sex' => $dSex,
+            'donor_bg' => $dBg,
+            'donor_phone' => $dPhone,
+            'bag_number' => $dBag,
+            'bags_qty' => $dBagsQty,
+            'volume_ml' => $dVol,
+            'screening_method' => $dScr,
+            'issue_time' => $dTime,
+            'issue_dt' => $dDt,
+            'issued_component' => $dCompSel,
+        ];
     }
 
-    if (empty($issuedAliases)) {
-        throw new RuntimeException('Please select the Component Issued to Patient.');
+    $primarySpec = $donorSpecs[0];
+    $donorName = $primarySpec['donor_name'];
+    $donorBg = $primarySpec['donor_bg'];
+    $bagInput = $primarySpec['bag_number'];
+    $issueTime = $primarySpec['issue_time'];
+    $issueDt = $primarySpec['issue_dt'];
+
+    $keptAliases = $allWbIssued
+        ? []
+        : array_values(array_intersect(['PCV', 'FFP', 'PLT'], array_map('strtoupper', (array)($post['keep_components'] ?? []))));
+    $keepQtyMap = [];
+    foreach ($keptAliases as $ka) {
+        $keepQtyMap[$ka] = max(1, min(20, (int)($post['keep_qty'][$ka] ?? 1)));
+    }
+    $issuedAliases = array_keys($issuedCompSet);
+
+    $keepBagNumbers = [];
+    if (is_array($post['keep_bag_numbers'] ?? null)) {
+        foreach ($post['keep_bag_numbers'] as $kKey => $kVal) {
+            $kNorm = strtoupper(trim((string)$kKey));
+            $vTrim = trim((string)$kVal);
+            if (in_array($kNorm, ['PCV', 'FFP', 'PLT'], true) && $vTrim !== '') {
+                $keepBagNumbers[$kNorm] = $vTrim;
+            }
+        }
     }
 
     $crossmatchMode = (($post['crossmatch_mode'] ?? 'compatible') === 'without') ? 'without' : 'compatible';
@@ -3204,32 +3258,32 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
         }
         $receiverName = trim((string)($post['received_by'] ?? '')) ?: $patientName;
 
-        // Create Replacement Donor & Donation record
-        $donorCode = next_document_number('donor');
-        $donorDob = date('Y-m-d', strtotime("-{$donorAge} years"));
-        $donorId = db_insert(
-            "INSERT INTO donors (donor_code, full_name, gender, dob, mobile, address, city, blood_group, blood_group_confirmed, donor_type, registration_date, last_donation_date, next_eligible_date, total_donations, status, consent_signed, consent_date, notes, created_by)
-             VALUES (?, ?, ?, ?, ?, 'Counter Replacement', 'Local', ?, 1, 'Replacement', CURDATE(), CURDATE(), DATE_ADD(CURDATE(), INTERVAL 90 DAY), 1, 'Active', 1, NOW(), ?, ?)",
-            [$donorCode, $donorName, $donorSex, $donorDob, $donorPhone, $donorBg, "Direct bleed for {$patientName}", $uid]
-        );
-        $donCode = next_document_number('donation');
-        $donId = db_insert(
-            "INSERT INTO donations (donation_code, donor_id, donation_date, donation_time, donation_type, collection_location, collection_staff_id, medical_officer_id, status, reaction_recorded, notes, created_by)
-             VALUES (?, ?, CURDATE(), ?, 'Replacement', 'Blood Bank Bleed Room', ?, ?, 'Collected', 1, ?, ?)",
-            [$donCode, $donorId, $issueTime, $uid, $uid, $notes ?: "Direct replacement bleed for {$patientName}", $uid]
-        );
-
-        $usedFirstExactBarcode = false;
-        $allocateBarcode = function (string $alias, int $bagIdx) use ($bagInput, &$usedFirstExactBarcode): string {
-            if ($bagInput !== '') {
-                $candidate = (!$usedFirstExactBarcode) ? $bagInput : ($bagInput . '-' . $alias . ($bagIdx > 1 ? $bagIdx : ''));
+        $allocateBarcode = function (string $alias, int $bagIdx, string $status, string $srcBag, bool &$usedSrcFirst) use ($keepBagNumbers): string {
+            if ($status === 'Available' && !empty($keepBagNumbers[$alias])) {
+                $parts = array_values(array_filter(array_map('trim', explode(',', $keepBagNumbers[$alias]))));
+                $customCandidate = '';
+                if (isset($parts[$bagIdx - 1]) && $parts[$bagIdx - 1] !== '') {
+                    $customCandidate = $parts[$bagIdx - 1];
+                } elseif (!empty($parts[0])) {
+                    $customCandidate = ($bagIdx === 1) ? $parts[0] : ($parts[0] . '-' . $bagIdx);
+                }
+                if ($customCandidate !== '') {
+                    $dup = db_fetch_val("SELECT id FROM blood_units WHERE (barcode = ? OR unit_code = ?) AND is_deleted = 0 LIMIT 1", [$customCandidate, $customCandidate]);
+                    if ($dup) {
+                        throw new RuntimeException("Keep-in-Stock {$alias} Bag Number '{$customCandidate}' already exists in stock.");
+                    }
+                    return $customCandidate;
+                }
+            }
+            if ($srcBag !== '') {
+                $candidate = (!$usedSrcFirst) ? $srcBag : ($srcBag . '-' . $alias . ($bagIdx > 1 ? $bagIdx : ''));
                 $dup = db_fetch_val("SELECT id FROM blood_units WHERE (barcode = ? OR unit_code = ?) AND is_deleted = 0 LIMIT 1", [$candidate, $candidate]);
                 if (!$dup) {
-                    $usedFirstExactBarcode = true;
+                    $usedSrcFirst = true;
                     return $candidate;
                 }
-                if (!$usedFirstExactBarcode) {
-                    throw new RuntimeException("Blood Bag Number '{$bagInput}' already exists in stock.");
+                if (!$usedSrcFirst) {
+                    throw new RuntimeException("Blood Bag Number '{$srcBag}' already exists in stock.");
                 }
             }
             do {
@@ -3239,24 +3293,33 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
             return $gen;
         };
 
-        $createUnit = function (string $alias, string $status, int $bagIdx) use (
-            $compDbCodes, $compRows, $locMap, $mainLocId, $donorBg, $donId, $donorId, $issueDt,
-            $uid, $screeningMethod, $volumeMl, $allocateBarcode, $notes
-        ): array {
+        $createUnit = function (
+            string $alias,
+            string $status,
+            int $bagIdx,
+            int $uDonId,
+            int $uDonorId,
+            string $uBg,
+            string $uDt,
+            string $uScr,
+            ?int $uVol,
+            string $uSrcBag,
+            bool &$usedSrcFirst
+        ) use ($compDbCodes, $compRows, $locMap, $mainLocId, $uid, $allocateBarcode, $notes): array {
             $dbCode = $compDbCodes[$alias];
             $comp = $compRows[$dbCode];
             $shelfDays = max(1, (int)($comp['default_shelf_life_days'] ?? 35));
             $expDate = date('Y-m-d', strtotime("+{$shelfDays} days"));
 
-            $unitBg = ($alias === 'FFP') ? 'FFP' : $donorBg;
+            $unitBg = ($alias === 'FFP') ? 'FFP' : $uBg;
             $abo = ($unitBg === 'FFP') ? 'FFP' : preg_replace('/[+-]/', '', $unitBg);
             $rh = ($unitBg === 'FFP') ? 'Plasma' : (str_ends_with($unitBg, '-') ? 'Negative' : 'Positive');
             $locId = ($alias === 'FFP')
                 ? ($locMap['FRZ-01'] ?? $mainLocId)
                 : (($alias === 'PLT') ? ($locMap['PLT-01'] ?? $mainLocId) : $mainLocId);
 
-            $barcode = $allocateBarcode($alias, $bagIdx);
-            $volSave = $volumeMl ?: ($alias === 'WB' ? 450 : 200);
+            $barcode = $allocateBarcode($alias, $bagIdx, $status, $uSrcBag, $usedSrcFirst);
+            $volSave = $uVol ?: ($alias === 'WB' ? 450 : 200);
             $qr = json_encode(['unit' => $barcode, 'src' => 'direct_bleed', 'bg' => $unitBg, 'comp' => $alias, 'exp' => $expDate]);
 
             $unitId = db_insert(
@@ -3264,12 +3327,12 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
                  (unit_code, barcode, qr_data, donation_id, donor_id, component_id, is_component, collection_datetime, collection_staff_id, bag_type, anticoagulant_type, volume_ml, initial_blood_group, confirmed_blood_group, abo_group, rh_factor, group_status, testing_status, processing_status, inventory_status, storage_location_id, expiry_date, is_quarantined, quarantine_reason, approved_by, approved_at, notes)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Replacement Bag', 'CPDA-1', ?, ?, ?, ?, ?, 'Confirmed', 'Approved', 'Not Applicable', 'Available', ?, ?, 0, NULL, ?, NOW(), ?)",
                 [
-                    $barcode, $barcode, $qr, $donId, $donorId, (int)$comp['id'], ($alias === 'WB' ? 0 : 1),
-                    $issueDt, $uid, $volSave, $unitBg, $unitBg, $abo, $rh, $locId, $expDate, $uid,
+                    $barcode, $barcode, $qr, $uDonId, $uDonorId, (int)$comp['id'], ($alias === 'WB' ? 0 : 1),
+                    $uDt, $uid, $volSave, $unitBg, $unitBg, $abo, $rh, $locId, $expDate, $uid,
                     trim("Direct Bleed [{$alias}: {$status}] " . $notes)
                 ]
             );
-            bbms_apply_unit_screening_steps($unitId, $barcode, $unitBg, $screeningMethod, 'Non-Reactive', $uid);
+            bbms_apply_unit_screening_steps($unitId, $barcode, $unitBg, $uScr, 'Non-Reactive', $uid);
             if ($status !== 'Available') {
                 db_exec("UPDATE blood_units SET inventory_status = ? WHERE id = ?", [$status, $unitId], 'si');
             }
@@ -3282,17 +3345,73 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
         $issuedUnits = [];
         $keptUnits = [];
         $subtotal = 0.0;
+        $primaryDonorId = 0;
+        $primaryDonId = 0;
+        $primaryDonCode = '';
 
-        for ($q = 1; $q <= $bagsQty; $q++) {
-            foreach ($issuedAliases as $iAlias) {
-                $u = $createUnit($iAlias, 'Issued', $q);
+        foreach ($donorSpecs as $dIdx => $spec) {
+            $dCode = next_document_number('donor');
+            $dDob = date('Y-m-d', strtotime("-{$spec['donor_age']} years"));
+            $thisDonorId = db_insert(
+                "INSERT INTO donors (donor_code, full_name, gender, dob, mobile, address, city, blood_group, blood_group_confirmed, donor_type, registration_date, last_donation_date, next_eligible_date, total_donations, status, consent_signed, consent_date, notes, created_by)
+                 VALUES (?, ?, ?, ?, ?, 'Counter Replacement', 'Local', ?, 1, 'Replacement', CURDATE(), CURDATE(), DATE_ADD(CURDATE(), INTERVAL 90 DAY), 1, 'Active', 1, NOW(), ?, ?)",
+                [$dCode, $spec['donor_name'], $spec['donor_sex'], $dDob, $spec['donor_phone'], $spec['donor_bg'], "Direct bleed for {$patientName}", $uid]
+            );
+            $thisDonCode = next_document_number('donation');
+            $thisDonId = db_insert(
+                "INSERT INTO donations (donation_code, donor_id, donation_date, donation_time, donation_type, collection_location, collection_staff_id, medical_officer_id, status, reaction_recorded, notes, created_by)
+                 VALUES (?, ?, CURDATE(), ?, 'Replacement', 'Blood Bank Bleed Room', ?, ?, 'Collected', 1, ?, ?)",
+                [$thisDonCode, $thisDonorId, $spec['issue_time'], $uid, $uid, $notes ?: "Direct replacement bleed for {$patientName}", $uid]
+            );
+            if ($dIdx === 0) {
+                $primaryDonorId = $thisDonorId;
+                $primaryDonId = $thisDonId;
+                $primaryDonCode = $thisDonCode;
+            }
+            $usedSrcFirst = false;
+            for ($q = 1; $q <= $spec['bags_qty']; $q++) {
+                $u = $createUnit(
+                    $spec['issued_component'],
+                    'Issued',
+                    $q,
+                    $thisDonId,
+                    $thisDonorId,
+                    $spec['donor_bg'],
+                    $spec['issue_dt'],
+                    $spec['screening_method'],
+                    $spec['volume_ml'],
+                    $spec['bag_number'],
+                    $usedSrcFirst
+                );
                 $price = bbms_calculate_unit_sale_price($u);
                 $u['_sale_price'] = $price;
+                $u['_donor_name'] = $spec['donor_name'];
+                $u['_donor_age_sex'] = $spec['donor_age'] . ' Y / ' . $spec['donor_sex'];
+                $u['_donor_bg'] = $spec['donor_bg'];
+                $u['_vol_ml'] = $spec['volume_ml'];
+                $u['_disp_bag'] = bbms_display_bag_no((string)$u['barcode']);
                 $subtotal += $price;
                 $issuedUnits[] = $u;
             }
-            foreach ($keptAliases as $kAlias) {
-                $ku = $createUnit($kAlias, 'Available', $q);
+        }
+
+        $usedKeepFlag = true;
+        foreach ($keptAliases as $kAlias) {
+            $kQty = $keepQtyMap[$kAlias] ?? 1;
+            for ($k = 1; $k <= $kQty; $k++) {
+                $ku = $createUnit(
+                    $kAlias,
+                    'Available',
+                    $k,
+                    $primaryDonId,
+                    $primaryDonorId,
+                    $primarySpec['donor_bg'],
+                    $primarySpec['issue_dt'],
+                    $primarySpec['screening_method'],
+                    null,
+                    $primarySpec['bag_number'],
+                    $usedKeepFlag
+                );
                 record_inventory_movement([
                     'blood_unit_id' => (int)$ku['id'],
                     'from_status' => null,
@@ -3301,8 +3420,8 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
                     'to_location_id' => (int)$ku['storage_location_id'],
                     'transaction_type' => 'Processing',
                     'reference_type' => 'direct_donor_issue',
-                    'reference_id' => $donId,
-                    'reference_code' => $donCode,
+                    'reference_id' => $primaryDonId,
+                    'reference_code' => $primaryDonCode,
                     'reason' => "Remaining {$kAlias} from replacement donor {$donorName} added to Available Stock",
                 ]);
                 $keptUnits[] = $ku;
@@ -3329,12 +3448,15 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
         );
 
         $xmHours = max(1, (int)setting('crossmatch_validity_hours', 72));
-        $donorAgeSexStr = $donorAge . ' Y / ' . $donorSex;
         $ovCompMap = ['WB' => 'F.W.B', 'PCV' => 'PCV', 'FFP' => 'FFP', 'PLT' => 'PLT'];
 
         foreach ($issuedUnits as $iu) {
             $iuId = (int)$iu['id'];
-            $iuBg = (string)($iu['confirmed_blood_group'] ?: $donorBg);
+            $iuBg = (string)($iu['confirmed_blood_group'] ?: $iu['_donor_bg']);
+            $iuDonorName = (string)$iu['_donor_name'];
+            $iuAgeSex = (string)$iu['_donor_age_sex'];
+            $iuDispBag = (string)$iu['_disp_bag'];
+            $iuVolMl = $iu['_vol_ml'];
             $xmId = null;
             if ($crossmatchMode === 'compatible') {
                 $xmCode = next_document_number('crossmatch');
@@ -3351,12 +3473,12 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
                 [$issueId, $iuId, $xmId, (int)$iu['component_id'], $iuBg, (string)$iu['barcode'], (string)$iu['expiry_date']]
             );
             bbms_save_issue_donor_override($issueId, $iuId, [
-                'donor_name' => $donorName,
-                'donor_age_sex' => $donorAgeSexStr,
+                'donor_name' => $iuDonorName,
+                'donor_age_sex' => $iuAgeSex,
                 'donor_blood_group' => $iuBg,
-                'bag_number' => $bagInput !== '' ? $bagInput : bbms_display_bag_no((string)$iu['barcode']),
+                'bag_number' => $iuDispBag,
                 'component_label' => $ovCompMap[$iu['_alias']] ?? 'F.W.B',
-                'volume_ml' => $volumeMl,
+                'volume_ml' => $iuVolMl,
             ]);
             record_inventory_movement([
                 'blood_unit_id' => $iuId,
@@ -3368,7 +3490,7 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
                 'reference_type' => 'direct_donor_issue',
                 'reference_id' => $issueId,
                 'reference_code' => $issueCode,
-                'reason' => "Direct replacement donor ({$donorName}) {$iu['_alias']} issued to {$patientName} ({$xmLabel})",
+                'reason' => "Direct replacement donor ({$iuDonorName}) {$iu['_alias']} issued to {$patientName} ({$xmLabel})",
             ]);
         }
 
@@ -3411,7 +3533,8 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
         $actualPaid = $isDueMode ? 0.0 : min($netTotal, $paidAmount);
         $balance = max(0.0, round($netTotal - $actualPaid, 2));
         $invStatus = $balance <= 0.009 ? 'Paid' : ($actualPaid > 0 ? 'Partially Paid' : 'Unpaid');
-        $invNotes = trim(($isDueMode ? '[Payment: Due] ' : "[Payment: {$paymentMethod}] ") . "Direct Bleed ({$donorName}) " . $notes);
+        $allDonorNames = implode(', ', array_values(array_unique(array_column($donorSpecs, 'donor_name'))));
+        $invNotes = trim(($isDueMode ? '[Payment: Due] ' : "[Payment: {$paymentMethod}] ") . "Direct Bleed ({$allDonorNames}) " . $notes);
 
         $invNo = next_document_number('invoice');
         $invId = db_insert(
@@ -3420,12 +3543,13 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
             [$invNo, $hospitalId, $patientId, $reqId, $issueId, $invSubtotal, $invDiscount, $netTotal, $actualPaid, $balance, $invStatus, $invNotes, $uid]
         );
         foreach ($issuedUnits as $iu) {
-            $dispBag = $bagInput !== '' ? $bagInput : bbms_display_bag_no((string)$iu['barcode']);
+            $dispBag = (string)($iu['_disp_bag'] ?? bbms_display_bag_no((string)$iu['barcode']));
+            $iuBgItem = (string)($iu['_donor_bg'] ?? $donorBg);
             $bagDescPart = $dispBag !== '' ? " - Bag {$dispBag}" : '';
             db_insert(
                 "INSERT INTO invoice_items (invoice_id, item_type, description, blood_unit_id, quantity, unit_price, line_total)
                  VALUES (?, 'Blood Unit', ?, ?, 1, ?, ?)",
-                [$invId, "Direct Bleed {$iu['comp_name']} ({$donorBg}){$bagDescPart}", (int)$iu['id'], $iu['_sale_price'], $iu['_sale_price']]
+                [$invId, "Direct Bleed {$iu['comp_name']} ({$iuBgItem}){$bagDescPart}", (int)$iu['id'], $iu['_sale_price'], $iu['_sale_price']]
             );
         }
         if ($actualPaid > 0) {

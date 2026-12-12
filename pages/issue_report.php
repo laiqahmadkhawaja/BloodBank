@@ -68,7 +68,14 @@ foreach ($items as &$it) {
 }
 unset($it);
 
-$primary = $items[0] ?? null;
+$reqView = trim((string)($_GET['view'] ?? ''));
+$hasMultipleItems = count($items) > 1;
+$isPerBagView = $hasMultipleItems && (
+    $reqView === 'per_bag'
+    || ($reqView === '' && ($issue['transport_details'] ?? '') === 'Direct Replacement Bleed')
+);
+$reportSheets = $isPerBagView ? array_map(fn($it) => [$it], $items) : [$items];
+
 $splitBg = function (?string $bg): array {
     $bg = trim((string)$bg);
     if ($bg === '') {
@@ -83,146 +90,147 @@ $formatShortBg = function (?string $bg): string {
     if ($bg === '') return '—';
     return format_blood_group($bg);
 };
-
 [$patAbo, $patRh] = $splitBg($issue['patient_bg'] ?? '');
-$donorBgRaw = $primary['blood_group'] ?? '';
-[$donAbo, $donRh] = $splitBg($donorBgRaw);
 
-$donorNameDisplay = '—';
-$donorAgeSexDisplay = '—';
-if ($primary) {
-    if (!empty($primary['_ov_donor_name'])) {
-        $donorNameDisplay = $primary['_ov_donor_name'];
-    } elseif (($primary['donor_type'] ?? '') === 'External Purchase') {
-        $donorNameDisplay = 'Screened Stock';
-    } else {
-        $donorNameDisplay = $primary['donor_name'] ?: '—';
-    }
-    if (!empty($primary['_ov_donor_age_sex'])) {
-        $donorAgeSexDisplay = $primary['_ov_donor_age_sex'];
-    } elseif (($primary['donor_type'] ?? '') !== 'External Purchase') {
-        $dAge = calculate_age($primary['donor_dob'] ?? null);
-        $dSex = !empty($primary['donor_gender']) ? substr($primary['donor_gender'], 0, 1) : '';
-        $donorAgeSexDisplay = ($dAge !== null ? $dAge . ' Y' : '') . ($dSex !== '' ? '/' . $dSex : '');
-        if ($donorAgeSexDisplay === '') $donorAgeSexDisplay = '—';
-    }
-}
+$prepareSheetData = function (array $sheetItems, int $sheetIdx, int $totalSheets) use ($issue, $splitBg, $isPerBagView): array {
+    $primary = $sheetItems[0] ?? null;
+    $donorBgRaw = $primary['blood_group'] ?? '';
+    [$donAbo, $donRh] = $splitBg($donorBgRaw);
 
-$visibleBags = array_values(array_filter(array_map('bbms_display_bag_no', array_column($items, 'unit_barcode')), fn($b) => $b !== ''));
-$bagListDisplay = !empty($visibleBags) ? implode(', ', $visibleBags) : '—';
-
-$donorNames = array_values(array_unique(array_filter(array_map(function ($it) {
-    if (!empty($it['_ov_donor_name'])) {
-        return trim((string)$it['_ov_donor_name']);
-    }
-    return (($it['donor_type'] ?? '') === 'External Purchase') ? 'Screened Stock' : trim((string)($it['donor_name'] ?? ''));
-}, $items))));
-if (!empty($donorNames)) {
-    $donorNameDisplay = implode(', ', $donorNames);
-}
-
-$donorAgeSexes = array_values(array_unique(array_filter(array_map(function ($it) {
-    if (!empty($it['_ov_donor_age_sex'])) {
-        return trim((string)$it['_ov_donor_age_sex']);
-    }
-    if (($it['donor_type'] ?? '') === 'External Purchase') {
-        return '';
-    }
-    $dAge = calculate_age($it['donor_dob'] ?? null);
-    $dSex = !empty($it['donor_gender']) ? substr($it['donor_gender'], 0, 1) : '';
-    return ($dAge !== null ? $dAge . ' Y' : '') . ($dSex !== '' ? '/' . $dSex : '');
-}, $items))));
-if (!empty($donorAgeSexes)) {
-    $donorAgeSexDisplay = implode(', ', $donorAgeSexes);
-}
-
-$unitCount = max(1, count($items));
-$pintWords = [1 => 'ONE PINT', 2 => 'TWO PINTS', 3 => 'THREE PINTS', 4 => 'FOUR PINTS', 5 => 'FIVE PINTS', 6 => 'SIX PINTS'];
-$pintPhrase = $pintWords[$unitCount] ?? ($unitCount . ' PINTS');
-$totalOvVolMl = 0;
-foreach ($items as $itVol) {
-    $totalOvVolMl += (int)($itVol['_ov_vol_ml'] ?? 0);
-}
-$qtyPhrase = ($totalOvVolMl > 0) ? ($totalOvVolMl . ' ML') : $pintPhrase;
-$compCodes = array_values(array_unique(array_map(
-    fn($i) => !empty($i['_ov_comp']) ? $i['_ov_comp'] : (($i['comp_code'] ?? 'WB') === 'WB' ? 'F.W.B' : $i['comp_code']),
-    $items
-)));
-$compLabel = !empty($compCodes) ? implode(' / ', $compCodes) : 'F.W.B';
-
-$consentCompNameMap = [
-    'WB' => 'Whole Blood',
-    'F.W.B' => 'Whole Blood',
-    'RBC' => 'PCV',
-    'PRBC' => 'PCV',
-    'PCV' => 'PCV',
-    'FFP' => 'FFP',
-    'PLT' => 'PLT',
-    'CRYO' => 'Cryo',
-    'CRY' => 'Cryo',
-];
-$consentParts = [];
-foreach ($items as $itC) {
-    $rawComp = strtoupper(trim((string)(!empty($itC['_ov_comp']) ? $itC['_ov_comp'] : ($itC['comp_code'] ?? 'WB'))));
-    $friendlyComp = $consentCompNameMap[$rawComp] ?? $rawComp;
-    $ovVol = (int)($itC['_ov_vol_ml'] ?? 0);
-    $key = $ovVol > 0 ? ($ovVol . ' mL ' . $friendlyComp) : $friendlyComp;
-    $consentParts[$key] = ($consentParts[$key] ?? 0) + 1;
-}
-if (empty($items)) {
-    $consentUnitsDisplay = '0';
-} elseif (count($consentParts) === 1) {
-    $onlyLabel = (string)array_key_first($consentParts);
-    $onlyCount = (int)$consentParts[$onlyLabel];
-    if ($onlyLabel === 'Whole Blood') {
-        $consentUnitsDisplay = $onlyCount . ' ' . ($onlyCount === 1 ? 'Pint' : 'Pints') . ' Whole Blood';
-    } elseif ($onlyCount === 1) {
-        $consentUnitsDisplay = preg_match('/^\d+\s+mL\b/i', $onlyLabel)
-            ? ('1 (' . $onlyLabel . ')')
-            : ('1 Unit (' . $onlyLabel . ')');
-    } else {
-        $consentUnitsDisplay = $onlyCount . ' Units (' . $onlyLabel . ')';
-    }
-} else {
-    $groupedStrings = [];
-    foreach ($consentParts as $lbl => $cnt) {
-        $groupedStrings[] = $cnt . ' ' . $lbl;
-    }
-    $consentUnitsDisplay = count($items) . ' Units (' . implode(', ', $groupedStrings) . ')';
-}
-
-// Build clean screening rows matching Image 2 (HbsAG, ANTI HCV, ANTI HIV, SYPHILIS, MALARIA, etc.)
-$screeningRows = [];
-if ($primary && !empty($primary['_tests'])) {
-    foreach ($primary['_tests'] as $t) {
-        if (stripos($t['test_name'], 'ABO') !== false || stripos($t['test_name'], 'Grouping') !== false) {
-            continue;
+    $donorNameDisplay = '—';
+    $donorAgeSexDisplay = '—';
+    $donorNames = array_values(array_unique(array_filter(array_map(function ($it) {
+        if (!empty($it['_ov_donor_name'])) {
+            return trim((string)$it['_ov_donor_name']);
         }
-        $cleanName = preg_replace('/\s*\([^)]*\)\s*/', '', $t['test_name']);
-        $cleanName = strtoupper(trim($cleanName));
-        if (str_contains($cleanName, 'HBSAG')) $cleanName = 'HbsAG';
-        elseif (str_contains($cleanName, 'HCV')) $cleanName = 'ANTI HCV';
-        elseif (str_contains($cleanName, 'HIV')) $cleanName = 'ANTI HIV';
-        elseif (str_contains($cleanName, 'SYPHILIS') || str_contains($cleanName, 'VDRL')) $cleanName = 'SYPHILIS';
-        elseif (str_contains($cleanName, 'MALARIA')) $cleanName = 'MALARIA';
-
-        $resText = match ($t['result']) {
-            'Non-Reactive' => 'NEGATIVE',
-            'Reactive' => 'POSITIVE / REACTIVE',
-            default => strtoupper((string)$t['result']),
-        };
-        $screeningRows[] = ['name' => $cleanName, 'result' => $resText];
+        return (($it['donor_type'] ?? '') === 'External Purchase') ? 'Screened Stock' : trim((string)($it['donor_name'] ?? ''));
+    }, $sheetItems))));
+    if (!empty($donorNames)) {
+        $donorNameDisplay = implode(', ', $donorNames);
     }
-}
-if (empty($screeningRows)) {
-    $screeningRows = [
-        ['name' => 'HbsAG', 'result' => 'NEGATIVE'],
-        ['name' => 'ANTI HCV', 'result' => 'NEGATIVE'],
-        ['name' => 'ANTI HIV', 'result' => 'NEGATIVE'],
-        ['name' => 'SYPHILIS', 'result' => 'NEGATIVE'],
-        ['name' => 'MALARIA', 'result' => 'NEGATIVE'],
+
+    $donorAgeSexes = array_values(array_unique(array_filter(array_map(function ($it) {
+        if (!empty($it['_ov_donor_age_sex'])) {
+            return trim((string)$it['_ov_donor_age_sex']);
+        }
+        if (($it['donor_type'] ?? '') === 'External Purchase') {
+            return '';
+        }
+        $dAge = calculate_age($it['donor_dob'] ?? null);
+        $dSex = !empty($it['donor_gender']) ? substr($it['donor_gender'], 0, 1) : '';
+        return ($dAge !== null ? $dAge . ' Y' : '') . ($dSex !== '' ? '/' . $dSex : '');
+    }, $sheetItems))));
+    if (!empty($donorAgeSexes)) {
+        $donorAgeSexDisplay = implode(', ', $donorAgeSexes);
+    }
+
+    $visibleBags = array_values(array_filter(array_map('bbms_display_bag_no', array_column($sheetItems, 'unit_barcode')), fn($b) => $b !== ''));
+    $bagListDisplay = !empty($visibleBags) ? implode(', ', $visibleBags) : '—';
+
+    $unitCount = max(1, count($sheetItems));
+    $pintWords = [1 => 'ONE PINT', 2 => 'TWO PINTS', 3 => 'THREE PINTS', 4 => 'FOUR PINTS', 5 => 'FIVE PINTS', 6 => 'SIX PINTS'];
+    $pintPhrase = $pintWords[$unitCount] ?? ($unitCount . ' PINTS');
+    $totalOvVolMl = 0;
+    foreach ($sheetItems as $itVol) {
+        $totalOvVolMl += (int)($itVol['_ov_vol_ml'] ?? 0);
+    }
+    $qtyPhrase = ($totalOvVolMl > 0) ? ($totalOvVolMl . ' ML') : $pintPhrase;
+    $compCodes = array_values(array_unique(array_map(
+        fn($i) => !empty($i['_ov_comp']) ? $i['_ov_comp'] : (($i['comp_code'] ?? 'WB') === 'WB' ? 'F.W.B' : $i['comp_code']),
+        $sheetItems
+    )));
+    $compLabel = !empty($compCodes) ? implode(' / ', $compCodes) : 'F.W.B';
+
+    $consentCompNameMap = [
+        'WB' => 'Whole Blood', 'F.W.B' => 'Whole Blood',
+        'RBC' => 'PCV', 'PRBC' => 'PCV', 'PCV' => 'PCV',
+        'FFP' => 'FFP', 'PLT' => 'PLT', 'CRYO' => 'Cryo', 'CRY' => 'Cryo',
     ];
-}
+    $consentParts = [];
+    foreach ($sheetItems as $itC) {
+        $rawComp = strtoupper(trim((string)(!empty($itC['_ov_comp']) ? $itC['_ov_comp'] : ($itC['comp_code'] ?? 'WB'))));
+        $friendlyComp = $consentCompNameMap[$rawComp] ?? $rawComp;
+        $ovVol = (int)($itC['_ov_vol_ml'] ?? 0);
+        $key = $ovVol > 0 ? ($ovVol . ' mL ' . $friendlyComp) : $friendlyComp;
+        $consentParts[$key] = ($consentParts[$key] ?? 0) + 1;
+    }
+    if (empty($sheetItems)) {
+        $consentUnitsDisplay = '0';
+    } elseif (count($consentParts) === 1) {
+        $onlyLabel = (string)array_key_first($consentParts);
+        $onlyCount = (int)$consentParts[$onlyLabel];
+        if ($onlyLabel === 'Whole Blood') {
+            $consentUnitsDisplay = $onlyCount . ' ' . ($onlyCount === 1 ? 'Pint' : 'Pints') . ' Whole Blood';
+        } elseif ($onlyCount === 1) {
+            $consentUnitsDisplay = preg_match('/^\d+\s+mL\b/i', $onlyLabel)
+                ? ('1 (' . $onlyLabel . ')')
+                : ('1 Unit (' . $onlyLabel . ')');
+        } else {
+            $consentUnitsDisplay = $onlyCount . ' Units (' . $onlyLabel . ')';
+        }
+    } else {
+        $groupedStrings = [];
+        foreach ($consentParts as $lbl => $cnt) {
+            $groupedStrings[] = $cnt . ' ' . $lbl;
+        }
+        $consentUnitsDisplay = count($sheetItems) . ' Units (' . implode(', ', $groupedStrings) . ')';
+    }
+
+    $screeningRows = [];
+    if ($primary && !empty($primary['_tests'])) {
+        foreach ($primary['_tests'] as $t) {
+            if (stripos($t['test_name'], 'ABO') !== false || stripos($t['test_name'], 'Grouping') !== false) {
+                continue;
+            }
+            $cleanName = preg_replace('/\s*\([^)]*\)\s*/', '', $t['test_name']);
+            $cleanName = strtoupper(trim($cleanName));
+            if (str_contains($cleanName, 'HBSAG')) $cleanName = 'HbsAG';
+            elseif (str_contains($cleanName, 'HCV')) $cleanName = 'ANTI HCV';
+            elseif (str_contains($cleanName, 'HIV')) $cleanName = 'ANTI HIV';
+            elseif (str_contains($cleanName, 'SYPHILIS') || str_contains($cleanName, 'VDRL')) $cleanName = 'SYPHILIS';
+            elseif (str_contains($cleanName, 'MALARIA')) $cleanName = 'MALARIA';
+
+            $resText = match ($t['result']) {
+                'Non-Reactive' => 'NEGATIVE',
+                'Reactive' => 'POSITIVE / REACTIVE',
+                default => strtoupper((string)$t['result']),
+            };
+            $screeningRows[] = ['name' => $cleanName, 'result' => $resText];
+        }
+    }
+    if (empty($screeningRows)) {
+        $screeningRows = [
+            ['name' => 'HbsAG', 'result' => 'NEGATIVE'],
+            ['name' => 'ANTI HCV', 'result' => 'NEGATIVE'],
+            ['name' => 'ANTI HIV', 'result' => 'NEGATIVE'],
+            ['name' => 'SYPHILIS', 'result' => 'NEGATIVE'],
+            ['name' => 'MALARIA', 'result' => 'NEGATIVE'],
+        ];
+    }
+
+    $timeStr = ($isPerBagView && $primary && !empty($primary['collection_datetime']))
+        ? $primary['collection_datetime']
+        : $issue['issue_datetime'];
+
+    return [
+        'primary' => $primary,
+        'donorBgRaw' => $donorBgRaw,
+        'donAbo' => $donAbo,
+        'donRh' => $donRh,
+        'donorNameDisplay' => $donorNameDisplay,
+        'donorAgeSexDisplay' => $donorAgeSexDisplay,
+        'bagListDisplay' => $bagListDisplay,
+        'qtyPhrase' => $qtyPhrase,
+        'compLabel' => $compLabel,
+        'consentUnitsDisplay' => $consentUnitsDisplay,
+        'screeningRows' => $screeningRows,
+        'methodLabel' => $primary ? $primary['_method'] : 'Standard',
+        'timeOutDisplay' => date('h:i A', strtotime((string)$timeStr)),
+        'voucherTag' => ($isPerBagView && $totalSheets > 1)
+            ? ($issue['voucher_number'] . ' • Bag ' . ($sheetIdx + 1) . '/' . $totalSheets)
+            : $issue['voucher_number'],
+    ];
+};
 
 $invoice = db_fetch_one("SELECT * FROM invoices WHERE issue_id = ? AND is_deleted = 0 ORDER BY id DESC LIMIT 1", [$issueId], 'i');
 $isWithoutCrossmatch = (strcasecmp((string)($issue['special_requirements'] ?? ''), 'Without Cross Match') === 0);
@@ -255,6 +263,7 @@ include __DIR__ . '/../includes/layout_start.php';
     .bbms-main, .bbms-content { margin: 0 !important; padding: 0 !important; }
     body { background: #fff !important; }
     .a4-sheet { box-shadow: none !important; border: none !important; padding: 0 !important; margin: 0 auto !important; max-width: 100% !important; }
+    .a4-page-break { page-break-before: always; break-before: page; margin-top: 0 !important; }
 }
 .a4-sheet {
     background: #fff;
@@ -509,9 +518,33 @@ include __DIR__ . '/../includes/layout_start.php';
 }
 </style>
 
+<?php
+$backPage = (($issue['transport_details'] ?? '') === 'Direct Replacement Bleed')
+    ? 'pages/direct_donor_issue.php'
+    : 'pages/quick_issue.php';
+$backLabel = (($issue['transport_details'] ?? '') === 'Direct Replacement Bleed')
+    ? 'Back to Direct Donor Issue'
+    : 'Back to Issue / Sale';
+$reportLogoUrl = bbms_logo_url();
+$patAgeSexPrint = (!empty($issue['age_years']) && (int)$issue['age_years'] > 0)
+    ? ((int)$issue['age_years'] . ' Y / ' . $issue['gender'])
+    : (string)$issue['gender'];
+$consentPhone = trim((string)($issue['receiver_id_no'] ?: $issue['contact_phone']));
+$totalSheets = count($reportSheets);
+?>
 <div class="d-flex justify-content-between align-items-center mb-3 no-print mx-auto flex-wrap gap-2" style="max-width:790px;">
-    <div class="d-flex align-items-center gap-2">
-        <a href="<?= e(url('pages/quick_issue.php')) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Back to Issue / Sale</a>
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+        <a href="<?= e(url($backPage)) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i><?= e($backLabel) ?></a>
+        <?php if ($hasMultipleItems): ?>
+        <div class="btn-group btn-group-sm" role="group">
+            <a href="<?= e(url('pages/issue_report.php?id=' . $issueId . '&view=per_bag')) ?>" class="btn <?= $isPerBagView ? 'btn-primary fw-semibold' : 'btn-outline-primary' ?>">
+                Separate Report per Bag/Donor (<?= count($items) ?>)
+            </a>
+            <a href="<?= e(url('pages/issue_report.php?id=' . $issueId . '&view=combined')) ?>" class="btn <?= !$isPerBagView ? 'btn-primary fw-semibold' : 'btn-outline-primary' ?>">
+                Combined (1 Page)
+            </a>
+        </div>
+        <?php endif; ?>
         <?php if ($invoice && (float)$invoice['balance_amount'] > 0): ?>
             <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" class="badge bg-danger text-decoration-none py-2 px-2">Payment Due: <?= format_money($invoice['balance_amount']) ?></a>
         <?php endif; ?>
@@ -519,15 +552,17 @@ include __DIR__ . '/../includes/layout_start.php';
     <div class="d-flex gap-2">
         <a href="<?= e(url('pages/issue_bill.php?id=' . $issueId)) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-receipt me-1"></i>Print Bill</a>
         <a href="<?= e(url('pages/rates_settings.php')) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-sliders me-1"></i>Edit Header / Consent Text</a>
-        <button type="button" onclick="window.print()" class="btn btn-blood"><i class="bi bi-printer me-1"></i>Print Report &amp; Consent Form</button>
+        <button type="button" onclick="window.print()" class="btn btn-blood"><i class="bi bi-printer me-1"></i>Print <?= $totalSheets > 1 ? "All {$totalSheets} Reports" : 'Report &amp; Consent Form' ?></button>
     </div>
 </div>
 
-<div class="a4-sheet">
-    <!-- TOP COMPACT CROSS MATCH REPORT CARD (Compact size + all Image 2 details) -->
+<?php foreach ($reportSheets as $sheetIdx => $sheetItems):
+    $sd = $prepareSheetData($sheetItems, $sheetIdx, $totalSheets);
+?>
+<div class="a4-sheet<?= $sheetIdx > 0 ? ' mt-3 a4-page-break' : '' ?>">
+    <!-- TOP COMPACT CROSS MATCH REPORT CARD -->
     <div class="cm-card">
         <div class="d-flex justify-content-between align-items-center gap-2">
-            <?php $reportLogoUrl = bbms_logo_url(); ?>
             <?php if ($reportLogoUrl !== ''): ?>
             <div style="width:74px;height:58px;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
                 <img src="<?= e($reportLogoUrl) ?>" alt="Logo" style="max-width:74px;max-height:58px;object-fit:contain;">
@@ -541,7 +576,7 @@ include __DIR__ . '/../includes/layout_start.php';
             <div class="text-center flex-grow-1">
                 <h2 class="cm-title"><?= e($centerTitle) ?></h2>
                 <div class="cm-sub"><?= e($centerSub) ?></div>
-                <div class="cm-heading"><?= e($reportTitle) ?> <span style="font-size:10px;font-weight:600;text-decoration:none;">(<?= e($issue['voucher_number']) ?>)</span></div>
+                <div class="cm-heading"><?= e($reportTitle) ?> <span style="font-size:10px;font-weight:600;text-decoration:none;">(<?= e($sd['voucherTag']) ?>)</span></div>
             </div>
             <div class="cm-seal">
                 <span style="font-size:10px;font-weight:800;">24 Hrs</span>
@@ -550,7 +585,7 @@ include __DIR__ . '/../includes/layout_start.php';
             </div>
         </div>
 
-        <!-- 4 ABO/Rh Summary Boxes (from Image 1) -->
+        <!-- 4 ABO/Rh Summary Boxes -->
         <div class="bg-boxes">
             <div class="bg-box-wrap">
                 <div class="bg-box-lbl">Patient's B. Group</div>
@@ -562,20 +597,19 @@ include __DIR__ . '/../includes/layout_start.php';
             </div>
             <div class="bg-box-wrap">
                 <div class="bg-box-lbl">Donor's B. Group</div>
-                <div class="bg-box"><?= e($donAbo) ?></div>
+                <div class="bg-box"><?= e($sd['donAbo']) ?></div>
             </div>
             <div class="bg-box-wrap">
                 <div class="bg-box-lbl">Rh Type</div>
-                <div class="bg-box"><?= e($donRh) ?></div>
+                <div class="bg-box"><?= e($sd['donRh']) ?></div>
             </div>
         </div>
 
-        <!-- PATIENT DETAIL | DONOR DETAIL (from Image 2) -->
+        <!-- PATIENT DETAIL | DONOR DETAIL -->
         <div class="detail-grid">
             <div class="detail-col-left">
                 <div class="detail-heading">PATIENT DETAIL</div>
                 <div class="detail-row"><span class="detail-lbl">PATIENT NAME:</span><span class="detail-val"><?= e($issue['patient_name']) ?></span></div>
-                <?php $patAgeSexPrint = (!empty($issue['age_years']) && (int)$issue['age_years'] > 0) ? ((int)$issue['age_years'] . ' Y / ' . $issue['gender']) : (string)$issue['gender']; ?>
                 <div class="detail-row"><span class="detail-lbl">AGE / SEX:</span><span class="detail-val"><?= e($patAgeSexPrint) ?></span></div>
                 <div class="detail-row"><span class="detail-lbl">BLOOD GROUP:</span><span class="detail-val"><?= e($formatShortBg($issue['patient_bg'])) ?></span></div>
                 <div class="detail-row"><span class="detail-lbl">HOSPITAL:</span><span class="detail-val"><?= e($issue['hospital_name']) ?></span></div>
@@ -583,18 +617,18 @@ include __DIR__ . '/../includes/layout_start.php';
             </div>
             <div>
                 <div class="detail-heading">DONOR DETAIL</div>
-                <div class="detail-row"><span class="detail-lbl">DONOR NAME:</span><span class="detail-val"><?= e($donorNameDisplay) ?></span></div>
-                <div class="detail-row"><span class="detail-lbl">AGE / SEX:</span><span class="detail-val"><?= e($donorAgeSexDisplay) ?></span></div>
-                <div class="detail-row"><span class="detail-lbl">BLOOD GROUP:</span><span class="detail-val"><?= e($formatShortBg($donorBgRaw)) ?></span></div>
-                <div class="detail-row"><span class="detail-lbl">BLOOD BAG:</span><span class="detail-val"><?= e($bagListDisplay) ?></span></div>
-                <div class="detail-row"><span class="detail-lbl">TIME OUT:</span><span class="detail-val"><?= e(date('h:i A', strtotime($issue['issue_datetime']))) ?></span></div>
+                <div class="detail-row"><span class="detail-lbl">DONOR NAME:</span><span class="detail-val"><?= e($sd['donorNameDisplay']) ?></span></div>
+                <div class="detail-row"><span class="detail-lbl">AGE / SEX:</span><span class="detail-val"><?= e($sd['donorAgeSexDisplay']) ?></span></div>
+                <div class="detail-row"><span class="detail-lbl">BLOOD GROUP:</span><span class="detail-val"><?= e($formatShortBg($sd['donorBgRaw'])) ?></span></div>
+                <div class="detail-row"><span class="detail-lbl">BLOOD BAG:</span><span class="detail-val"><?= e($sd['bagListDisplay']) ?></span></div>
+                <div class="detail-row"><span class="detail-lbl">TIME OUT:</span><span class="detail-val"><?= e($sd['timeOutDisplay']) ?></span></div>
             </div>
         </div>
 
-        <!-- SCREENING TEST TABLE (from Image 2) -->
-        <div class="scr-title">SCREENING TEST (<?= e($primary ? $primary['_method'] : 'Standard') ?>)</div>
+        <!-- SCREENING TEST TABLE -->
+        <div class="scr-title">SCREENING TEST (<?= e($sd['methodLabel']) ?>)</div>
         <table class="scr-table">
-            <?php foreach ($screeningRows as $sr): ?>
+            <?php foreach ($sd['screeningRows'] as $sr): ?>
             <tr>
                 <td><?= e($sr['name']) ?></td>
                 <td><?= e($sr['result']) ?></td>
@@ -603,16 +637,16 @@ include __DIR__ . '/../includes/layout_start.php';
         </table>
 
         <div class="cm-note">
-            This Blood Has Been Already Screened For <?= e(implode(', ', array_column($screeningRows, 'name'))) ?>.
+            This Blood Has Been Already Screened For <?= e(implode(', ', array_column($sd['screeningRows'], 'name'))) ?>.
         </div>
         <div class="cm-compat">
             <?php if ($isWithoutCrossmatch): ?>
-                ISSUE <?= e($qtyPhrase) ?> OF <?= e($compLabel) ?> AFTER GROUPING AND SCREENING &mdash; WITHOUT CROSS MATCH.
+                ISSUE <?= e($sd['qtyPhrase']) ?> OF <?= e($sd['compLabel']) ?> AFTER GROUPING AND SCREENING &mdash; WITHOUT CROSS MATCH.
             <?php else:
                 if (stripos($compatNote, 'ONE PINT') !== false) {
-                    $resolvedCompat = str_ireplace(['ONE PINT', 'F.W.B'], [$qtyPhrase, $compLabel], $compatNote);
+                    $resolvedCompat = str_ireplace(['ONE PINT', 'F.W.B'], [$sd['qtyPhrase'], $sd['compLabel']], $compatNote);
                 } else {
-                    $resolvedCompat = "ISSUE {$qtyPhrase} OF {$compLabel} — {$compatNote}";
+                    $resolvedCompat = "ISSUE {$sd['qtyPhrase']} OF {$sd['compLabel']} — {$compatNote}";
                 }
             ?>
                 <?= e($resolvedCompat) ?>
@@ -649,22 +683,21 @@ include __DIR__ . '/../includes/layout_start.php';
     <!-- TEAR-OFF DIVIDER -->
     <div class="cut-divider"><span>&#9986; TEAR HERE &mdash; PATIENT TRANSFUSION CONSENT FORM &#9986;</span></div>
 
-    <!-- BOTTOM: TEAR-OFF CONSENT FORM (Auto-filled Patient Details + Receiver/Relation/Phone + Signatures) -->
-    <?php $consentPhone = trim((string)($issue['receiver_id_no'] ?: $issue['contact_phone'])); ?>
+    <!-- BOTTOM: TEAR-OFF CONSENT FORM -->
     <div class="consent-card">
         <div class="consent-heading">
-            Patient Transfusion Consent Form (اجازت نامہ برائے انتقالِ خون) &mdash; <?= e($issue['voucher_number']) ?>
+            Patient Transfusion Consent Form (اجازت نامہ برائے انتقالِ خون) &mdash; <?= e($sd['voucherTag']) ?>
         </div>
 
         <div class="consent-patient-strip">
             <div><strong>Patient Name:</strong> <?= e($issue['patient_name']) ?></div>
             <div><strong>Age / Sex:</strong> <?= e($patAgeSexPrint) ?></div>
             <div><strong>Blood Group:</strong> <?= e($formatShortBg($issue['patient_bg'])) ?></div>
-            <div><strong>Blood Bag #:</strong> <?= e($bagListDisplay) ?></div>
+            <div><strong>Blood Bag #:</strong> <?= e($sd['bagListDisplay']) ?></div>
             <div><strong>Hospital:</strong> <?= e($issue['hospital_name']) ?></div>
             <div><strong>Date:</strong> <?= e(date('d/m/Y', strtotime($issue['issue_datetime']))) ?></div>
-            <div><strong>Time Out:</strong> <?= e(date('h:i A', strtotime($issue['issue_datetime']))) ?></div>
-            <div><strong>Units:</strong> <?= e($consentUnitsDisplay) ?></div>
+            <div><strong>Time Out:</strong> <?= e($sd['timeOutDisplay']) ?></div>
+            <div><strong>Units:</strong> <?= e($sd['consentUnitsDisplay']) ?></div>
         </div>
 
         <div class="consent-ack">
@@ -683,5 +716,6 @@ include __DIR__ . '/../includes/layout_start.php';
         </div>
     </div>
 </div>
+<?php endforeach; ?>
 
 <?php include __DIR__ . '/../includes/layout_end.php'; ?>

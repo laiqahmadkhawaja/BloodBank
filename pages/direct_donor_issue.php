@@ -13,6 +13,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     require_perm('issues.issue');
     $uid = (int)current_user()['id'];
 
+    if (($_POST['action'] ?? '') === 'quick_add_hospital') {
+        header('Content-Type: application/json; charset=utf-8');
+        try {
+            $hName = trim((string)($_POST['hospital_name'] ?? ''));
+            if ($hName === '') {
+                throw new RuntimeException('Please enter Hospital Name.');
+            }
+            $hosp = bbms_create_or_update_quick_hospital($hName, '', $uid);
+            echo json_encode([
+                'ok' => true,
+                'id' => (int)$hosp['id'],
+                'hospital_name' => (string)$hosp['hospital_name'],
+                'hospital_code' => (string)$hosp['hospital_code'],
+            ]);
+        } catch (Throwable $e) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => $e->getMessage()]);
+        }
+        exit;
+    }
+
     $subToken = $_POST['sub_token'] ?? '';
     if (!consume_submission_token('direct_donor_issue', $subToken)) {
         set_flash('warning', 'Duplicate submission blocked.');
@@ -37,7 +58,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($submitAction === 'issue_bill') {
             redirect('pages/issue_bill.php?id=' . $res['issue_id']);
         } elseif ($submitAction === 'issue_report') {
-            redirect('pages/issue_report.php?id=' . $res['issue_id']);
+            $viewQs = ($res['issued_count'] > 1) ? '&view=per_bag' : '';
+            redirect('pages/issue_report.php?id=' . $res['issue_id'] . $viewQs);
         }
         redirect('pages/direct_donor_issue.php?issued_id=' . $res['issue_id']);
     } catch (Throwable $e) {
@@ -139,7 +161,13 @@ include __DIR__ . '/../includes/layout_start.php';
                         <option value="<?= (int)$hp['id'] ?>"><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= $hpDue > 0 ? ' (Due: PKR ' . number_format($hpDue, 0) . ')' : '' ?></option>
                         <?php endforeach; ?>
                     </select>
-                    <input type="text" name="custom_hospital_name" id="dbCustomHosp" class="form-control form-control-sm d-none mt-1" placeholder="Type new hospital name (saved to list for future)">
+                    <div id="dbCustomHospWrap" class="d-none mt-1">
+                        <div class="input-group input-group-sm">
+                            <input type="text" name="custom_hospital_name" id="dbCustomHosp" class="form-control form-control-sm border-primary" placeholder="Type new hospital name (e.g. GMHS)">
+                            <button type="button" id="btnQuickSaveHosp" class="btn btn-primary fw-semibold">+ Add</button>
+                        </div>
+                        <small class="text-muted">Click <strong>+ Add</strong> to save hospital now (or it auto-saves when you Issue).</small>
+                    </div>
                 </div>
 
                 <div id="dbNewKhataWrap" class="mt-2">
@@ -194,81 +222,96 @@ include __DIR__ . '/../includes/layout_start.php';
                 </div>
             </div>
 
-            <!-- 2. REPLACEMENT DONOR & BLEED DETAILS -->
+            <!-- 2. REPLACEMENT DONOR(S) & BLEED DETAILS -->
             <div class="bbms-card p-3 mb-3 border-primary-subtle">
-                <div class="d-flex justify-content-between align-items-center mb-2">
-                    <label class="fw-bold small text-primary mb-0"><i class="bi bi-heart-pulse me-1"></i>2. Donor &amp; Bleed Bag Details (ڈونر اور بیگ کی تفصیل)</label>
-                    <span class="badge bg-primary-subtle text-primary">Outside Existing Stock</span>
+                <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+                    <div>
+                        <label class="fw-bold small text-primary mb-0"><i class="bi bi-heart-pulse me-1"></i>2. Donor &amp; Bleed Bag Details (ڈونر اور بیگ کی تفصیل)</label>
+                        <span class="badge bg-primary-subtle text-primary ms-1">Outside Existing Stock</span>
+                    </div>
+                    <button type="button" class="btn btn-sm btn-primary fw-semibold" id="btnAddDonorRow">
+                        <i class="bi bi-person-plus me-1"></i>+ Add Another Donor (مزید ڈونر)
+                    </button>
                 </div>
-                <div class="row g-2">
-                    <div class="col-12 col-md-6">
-                        <label class="form-label small fw-semibold mb-1">Donor Name (ڈونر کا نام) *</label>
-                        <input type="text" name="donor_name" class="form-control form-control-sm" placeholder="Enter donor full name" required>
-                    </div>
-                    <div class="col-6 col-md-3">
-                        <label class="form-label small fw-semibold mb-1">Donor Age *</label>
-                        <input type="number" name="donor_age" class="form-control form-control-sm" value="" placeholder="Age" min="16" max="80" required>
-                    </div>
-                    <div class="col-6 col-md-3">
-                        <label class="form-label small fw-semibold mb-1">Sex *</label>
-                        <select name="donor_sex" class="form-select form-select-sm" data-no-search="1">
-                            <option value="Male">Male</option>
-                            <option value="Female">Female</option>
-                            <option value="Other">Other</option>
-                        </select>
-                    </div>
+                <div id="donorCardsContainer" class="d-flex flex-column gap-2">
+                    <div class="donor-entry-card border rounded p-2 bg-light-subtle" data-donor-idx="0">
+                        <div class="d-flex justify-content-between align-items-center mb-2">
+                            <span class="badge bg-dark donor-card-num">Donor #1</span>
+                            <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 btn-remove-donor d-none"><i class="bi bi-x-lg"></i> Remove</button>
+                        </div>
+                        <div class="row g-2">
+                            <div class="col-12 col-md-6">
+                                <label class="form-label small fw-semibold mb-1">Donor Name (ڈونر کا نام) *</label>
+                                <input type="text" name="donors[0][donor_name]" class="form-control form-control-sm d-name-in" placeholder="Enter donor full name" required>
+                            </div>
+                            <div class="col-6 col-md-3">
+                                <label class="form-label small fw-semibold mb-1">Donor Age *</label>
+                                <input type="number" name="donors[0][donor_age]" class="form-control form-control-sm d-age-in" value="" placeholder="Age" min="16" max="80" required>
+                            </div>
+                            <div class="col-6 col-md-3">
+                                <label class="form-label small fw-semibold mb-1">Sex *</label>
+                                <select name="donors[0][donor_sex]" class="form-select form-select-sm d-sex-sel" data-no-search="1">
+                                    <option value="Male">Male</option>
+                                    <option value="Female">Female</option>
+                                    <option value="Other">Other</option>
+                                </select>
+                            </div>
 
-                    <div class="col-6 col-md-3">
-                        <label class="form-label small fw-semibold mb-1">Donor Blood Group *</label>
-                        <select name="donor_bg" id="dbDonorBg" class="form-select form-select-sm" data-no-search="1" required>
-                            <option value="">Select</option>
-                            <?php foreach ($bloodGroups as $bg): ?>
-                            <option value="<?= e($bg) ?>"><?= e(format_blood_group($bg)) ?></option>
-                            <?php endforeach; ?>
-                        </select>
-                    </div>
-                    <div class="col-6 col-md-3">
-                        <label class="form-label small fw-semibold mb-1">Component Issued *</label>
-                        <select name="issued_component" id="dbIssuedComp" class="form-select form-select-sm" data-no-search="1" required>
-                            <option value="WB" data-price="<?= (float)($compRates['WB'] ?? 0) ?>">Whole Blood</option>
-                            <option value="PCV" data-price="<?= (float)($compRates['PRBC'] ?? 0) ?>">PCV</option>
-                            <option value="FFP" data-price="<?= (float)($compRates['FFP'] ?? 0) ?>">FFP</option>
-                            <option value="PLT" data-price="<?= (float)($compRates['PLT'] ?? 0) ?>" selected>Platelet (PLT)</option>
-                        </select>
-                    </div>
-                    <div class="col-6 col-md-3">
-                        <label class="form-label small fw-semibold mb-1">Blood Bag # *</label>
-                        <input type="text" name="bag_number" class="form-control form-control-sm" placeholder="Enter blood bag #" required>
-                    </div>
-                    <div class="col-6 col-md-3">
-                        <div class="row g-1">
-                            <div class="col-4">
+                            <div class="col-6 col-md-3">
+                                <label class="form-label small fw-semibold mb-1">Blood Group *</label>
+                                <select name="donors[0][donor_bg]" class="form-select form-select-sm d-bg-sel" data-no-search="1" required>
+                                    <option value="">Select</option>
+                                    <?php foreach ($bloodGroups as $bg): ?>
+                                    <option value="<?= e($bg) ?>"><?= e(format_blood_group($bg)) ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                            <div class="col-6 col-md-4">
+                                <label class="form-label small fw-semibold mb-1">Component Issued *</label>
+                                <select name="donors[0][issued_component]" class="form-select form-select-sm d-comp-sel" data-no-search="1" required>
+                                    <option value="WB" data-price="<?= (float)($compRates['WB'] ?? 0) ?>">Whole Blood</option>
+                                    <option value="PCV" data-price="<?= (float)($compRates['PRBC'] ?? 0) ?>">PCV</option>
+                                    <option value="FFP" data-price="<?= (float)($compRates['FFP'] ?? 0) ?>">FFP</option>
+                                    <option value="PLT" data-price="<?= (float)($compRates['PLT'] ?? 0) ?>" selected>Platelet (PLT)</option>
+                                </select>
+                            </div>
+                            <div class="col-8 col-md-3">
+                                <label class="form-label small fw-semibold mb-1">Blood Bag # *</label>
+                                <input type="text" name="donors[0][bag_number]" class="form-control form-control-sm d-bag-in" placeholder="Bag #" required>
+                            </div>
+                            <div class="col-4 col-md-2">
                                 <label class="form-label small fw-semibold mb-1">Qty</label>
-                                <input type="number" name="bags_qty" id="dbBagsQty" class="form-control form-control-sm" value="1" min="1" max="10">
+                                <input type="number" name="donors[0][bags_qty]" class="form-control form-control-sm d-qty-in" value="1" min="1" max="10">
                             </div>
-                            <div class="col-4">
-                                <label class="form-label small fw-semibold mb-1">mL</label>
-                                <input type="number" name="volume_ml" class="form-control form-control-sm" placeholder="1 Pint" min="0" max="1000">
+
+                            <div class="col-6 col-md-3">
+                                <label class="form-label small fw-semibold mb-1">Volume (mL)</label>
+                                <input type="number" name="donors[0][volume_ml]" class="form-control form-control-sm d-ml-in" placeholder="Blank = 1 Pint" min="0" max="1000">
                             </div>
-                            <div class="col-4">
+                            <div class="col-6 col-md-3">
                                 <label class="form-label small fw-semibold mb-1">Time</label>
-                                <input type="time" name="issue_time" class="form-control form-control-sm" value="<?= e(date('H:i')) ?>">
+                                <input type="time" name="donors[0][issue_time]" class="form-control form-control-sm d-time-in" value="<?= e(date('H:i')) ?>">
+                            </div>
+                            <div class="col-12 col-md-6">
+                                <label class="form-label small fw-semibold mb-1">Screening Test Applied (for Report)</label>
+                                <div class="d-flex gap-3 pt-1">
+                                    <div class="form-check">
+                                        <input class="form-check-input scr-radio" type="radio" name="donors[0][screening_method]" id="dbScrSimple0" value="simple" checked data-rate="<?= $simpleRate ?>">
+                                        <label class="form-check-label small" for="dbScrSimple0">Simple (Rapid/ICT)</label>
+                                    </div>
+                                    <div class="form-check">
+                                        <input class="form-check-input scr-radio" type="radio" name="donors[0][screening_method]" id="dbScrElisa0" value="elisa" data-rate="<?= $elisaRate ?>">
+                                        <label class="form-check-label small" for="dbScrElisa0">ELISA Screening</label>
+                                    </div>
+                                </div>
                             </div>
                         </div>
                     </div>
-                    <div class="col-12">
-                        <label class="form-label small fw-semibold mb-1">Screening Test Applied (for Report)</label>
-                        <div class="d-flex gap-3">
-                            <div class="form-check">
-                                <input class="form-check-input scr-radio" type="radio" name="screening_method" id="dbScrSimple" value="simple" checked data-rate="<?= $simpleRate ?>">
-                                <label class="form-check-label small" for="dbScrSimple">Simple Screening (Rapid/ICT)</label>
-                            </div>
-                            <div class="form-check">
-                                <input class="form-check-input scr-radio" type="radio" name="screening_method" id="dbScrElisa" value="elisa" data-rate="<?= $elisaRate ?>">
-                                <label class="form-check-label small" for="dbScrElisa">ELISA Screening</label>
-                            </div>
-                        </div>
-                    </div>
+                </div>
+                <div class="mt-2 d-flex justify-content-end">
+                    <button type="button" class="btn btn-sm btn-outline-primary fw-semibold btn-add-donor-alt">
+                        <i class="bi bi-person-plus me-1"></i>+ Add Another Donor (مزید ڈونر شامل کریں)
+                    </button>
                 </div>
             </div>
 
@@ -282,15 +325,23 @@ include __DIR__ . '/../includes/layout_start.php';
                     Whole Blood selected above &mdash; no remaining separated components to keep in stock.
                 </div>
                 <div id="sepAllocBoxes" class="border border-success-subtle rounded p-2 bg-success-subtle bg-opacity-10">
-                    <div class="d-flex flex-wrap gap-3">
+                    <div class="row g-2">
                         <?php foreach (['PCV', 'FFP', 'PLT'] as $al): ?>
-                        <div class="form-check">
-                            <input class="form-check-input sep-keep-chk" type="checkbox" name="keep_components[]" id="keep<?= $al ?>" value="<?= $al ?>">
-                            <label class="form-check-label small fw-semibold" for="keep<?= $al ?>">Keep <?= $al ?> in Stock</label>
+                        <div class="col-12 col-sm-4">
+                            <div class="border border-success-subtle rounded p-2 bg-white h-100">
+                                <div class="form-check mb-1">
+                                    <input class="form-check-input sep-keep-chk" type="checkbox" name="keep_components[]" id="keep<?= $al ?>" value="<?= $al ?>" data-bag-target="keepBag<?= $al ?>" data-qty-target="keepQty<?= $al ?>">
+                                    <label class="form-check-label small fw-semibold" for="keep<?= $al ?>">Keep <?= $al ?> in Stock</label>
+                                </div>
+                                <div class="d-flex gap-1">
+                                    <input type="number" name="keep_qty[<?= $al ?>]" id="keepQty<?= $al ?>" class="form-control form-control-sm sep-keep-qty text-center" value="1" min="1" max="20" style="width:62px;" title="Qty to keep" disabled>
+                                    <input type="text" name="keep_bag_numbers[<?= $al ?>]" id="keepBag<?= $al ?>" class="form-control form-control-sm sep-keep-bag" placeholder="Optional Bag #" disabled>
+                                </div>
+                            </div>
                         </div>
                         <?php endforeach; ?>
                     </div>
-                    <div class="text-muted mt-1" style="font-size:0.72rem;">Direct-issued component above does not go through Stock In/Out. Only ticked remaining component(s) here enter Available Stock.</div>
+                    <div class="text-muted mt-2" style="font-size:0.72rem;">Direct-issued component above does not go through Stock In/Out. Only ticked remaining component(s) here enter Available Stock (leave Bag # blank to auto-assign).</div>
                 </div>
             </div>
 
@@ -472,28 +523,69 @@ document.addEventListener("DOMContentLoaded", function(){
     if (exPatSel) exPatSel.addEventListener("change", fillExistingPatientPreview);
     syncMode();
 
+    const hospCustomWrap = document.getElementById("dbCustomHospWrap");
+    const btnQuickHosp = document.getElementById("btnQuickSaveHosp");
     function syncHospInput() {
         const isCustom = (hospSel.value === "__custom__");
-        hospCustom.classList.toggle("d-none", !isCustom);
+        if (hospCustomWrap) hospCustomWrap.classList.toggle("d-none", !isCustom);
         hospCustom.required = isCustom;
-        if (isCustom) { hospCustom.classList.add("border-primary"); }
-        else { hospCustom.classList.remove("border-primary"); hospCustom.value = ""; }
+        if (!isCustom) hospCustom.value = "";
     }
     hospSel.addEventListener("change", function(){
         syncHospInput();
         if (this.value === "__custom__") hospCustom.focus();
     });
+    if (btnQuickHosp) {
+        btnQuickHosp.addEventListener("click", async function(){
+            const hName = (hospCustom.value || "").trim();
+            if (!hName) { hospCustom.focus(); return; }
+            const origHtml = btnQuickHosp.innerHTML;
+            btnQuickHosp.disabled = true;
+            btnQuickHosp.textContent = "Saving...";
+            try {
+                const csrfInp = document.querySelector("#directBleedForm input[name=\"csrf_token\"]");
+                const fd = new FormData();
+                fd.append("csrf_token", csrfInp ? csrfInp.value : "");
+                fd.append("action", "quick_add_hospital");
+                fd.append("hospital_name", hName);
+                const resp = await fetch(window.location.href, { method: "POST", body: fd });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok) throw new Error(data.error || "Unable to save hospital.");
+                let opt = hospSel.querySelector("option[value=\"" + data.id + "\"]");
+                if (!opt) {
+                    opt = document.createElement("option");
+                    opt.value = String(data.id);
+                    opt.textContent = data.hospital_name + " [" + data.hospital_code + "]";
+                    hospSel.appendChild(opt);
+                }
+                hospSel.value = String(data.id);
+                hospSel.dispatchEvent(new Event("bbms:sync"));
+                syncHospInput();
+                if (window.bbmsToast) window.bbmsToast("success", "Hospital \"" + data.hospital_name + "\" added & selected!");
+            } catch (err) {
+                if (window.bbmsToast) window.bbmsToast("danger", err.message || "Error adding hospital.");
+                else alert(err.message || "Error adding hospital.");
+            } finally {
+                btnQuickHosp.disabled = false;
+                btnQuickHosp.innerHTML = origHtml;
+            }
+        });
+    }
     syncHospInput();
 
-    const donBg = document.getElementById("dbDonorBg");
+    const donorContainer = document.getElementById("donorCardsContainer");
+    const btnAddDonor = document.getElementById("btnAddDonorRow");
+    let nextDonorIdx = 1;
+
     patBg.addEventListener("change", function(){
-        if (this.value && !donBg.value) { donBg.value = this.value; }
+        if (!this.value) return;
+        donorContainer.querySelectorAll(".d-bg-sel").forEach(sel => {
+            if (!sel.value) sel.value = this.value;
+        });
     });
 
-    const issuedCompSel = document.getElementById("dbIssuedComp");
     const sepBoxes = document.getElementById("sepAllocBoxes");
     const wbNote = document.getElementById("sepWholeBloodNote");
-    const qtyEl = document.getElementById("dbBagsQty");
     const discEl = document.getElementById("dbDiscount");
     const netEl = document.getElementById("dbNet");
     const paidEl = document.getElementById("dbPaid");
@@ -508,23 +600,43 @@ document.addEventListener("DOMContentLoaded", function(){
         dueEl.value = Math.max(0, net - paid).toFixed(2);
     }
     function recalc() {
-        const compVal = issuedCompSel ? issuedCompSel.value : "PLT";
-        const isWb = (compVal === "WB");
-        sepBoxes.classList.toggle("d-none", isWb);
-        wbNote.classList.toggle("d-none", !isWb);
+        const cards = Array.from(donorContainer.querySelectorAll(".donor-entry-card"));
+        const compVals = cards.map(c => (c.querySelector(".d-comp-sel") || {}).value || "PLT");
+        const allWb = compVals.length > 0 && compVals.every(v => v === "WB");
+        sepBoxes.classList.toggle("d-none", allWb);
+        wbNote.classList.toggle("d-none", !allWb);
         document.querySelectorAll(".sep-keep-chk").forEach(cb => {
-            const sameAsIssued = (cb.value === compVal);
-            cb.disabled = (isWb || sameAsIssued);
-            if (isWb || sameAsIssued) cb.checked = false;
+            const allSameAs = compVals.length > 0 && compVals.every(v => v === cb.value);
+            cb.disabled = (allWb || allSameAs);
+            if (allWb || allSameAs) cb.checked = false;
+            const active = !cb.disabled && cb.checked;
+            const targetId = cb.getAttribute("data-bag-target");
+            const qtyTargetId = cb.getAttribute("data-qty-target");
+            const bagInp = targetId ? document.getElementById(targetId) : null;
+            const kQtyInp = qtyTargetId ? document.getElementById(qtyTargetId) : null;
+            if (bagInp) {
+                bagInp.disabled = !active;
+                bagInp.classList.toggle("border-success", active);
+                if (!active) bagInp.value = "";
+            }
+            if (kQtyInp) {
+                kQtyInp.disabled = !active;
+                if (!active) kQtyInp.value = "1";
+            }
         });
 
-        const q = Math.max(1, parseInt(qtyEl.value || "1", 10));
-        const scrEl = document.querySelector(".scr-radio:checked");
-        const scrRate = scrEl ? parseFloat(scrEl.getAttribute("data-rate") || "0") : 0;
-        const opt = issuedCompSel ? issuedCompSel.options[issuedCompSel.selectedIndex] : null;
-        const compPrice = opt ? parseFloat(opt.getAttribute("data-price") || "0") : 0;
-        const perBag = compPrice + scrRate;
-        const sub = perBag * q;
+        let sub = 0;
+        cards.forEach(card => {
+            const compSel = card.querySelector(".d-comp-sel");
+            const qInp = card.querySelector(".d-qty-in");
+            const scrEl = card.querySelector(".scr-radio:checked");
+            const q = Math.max(1, parseInt((qInp ? qInp.value : "1") || "1", 10));
+            const scrRate = scrEl ? parseFloat(scrEl.getAttribute("data-rate") || "0") : 0;
+            const opt = compSel ? compSel.options[compSel.selectedIndex] : null;
+            const compPrice = opt ? parseFloat(opt.getAttribute("data-price") || "0") : 0;
+            sub += (compPrice + scrRate) * q;
+        });
+
         subLbl.textContent = sub.toFixed(2);
         const disc = Math.max(0, parseFloat(discEl.value || "0"));
         const calcNet = Math.max(0, sub - disc);
@@ -536,11 +648,80 @@ document.addEventListener("DOMContentLoaded", function(){
         updateDue();
     }
 
-    if (issuedCompSel) issuedCompSel.addEventListener("change", () => { netEdited = false; recalc(); });
-    qtyEl.addEventListener("input", () => { netEdited = false; recalc(); });
+    function refreshDonorBadges() {
+        const cards = Array.from(donorContainer.querySelectorAll(".donor-entry-card"));
+        cards.forEach((card, i) => {
+            const badge = card.querySelector(".donor-card-num");
+            const rm = card.querySelector(".btn-remove-donor");
+            if (badge) badge.textContent = "Donor #" + (i + 1);
+            if (rm) rm.classList.toggle("d-none", cards.length <= 1);
+        });
+    }
+
+    function wireDonorCard(card) {
+        const compSel = card.querySelector(".d-comp-sel");
+        const qInp = card.querySelector(".d-qty-in");
+        const rmBtn = card.querySelector(".btn-remove-donor");
+        if (compSel) compSel.addEventListener("change", () => { netEdited = false; recalc(); });
+        if (qInp) qInp.addEventListener("input", () => { netEdited = false; recalc(); });
+        card.querySelectorAll(".scr-radio").forEach(el => el.addEventListener("change", () => { netEdited = false; recalc(); }));
+        if (rmBtn) {
+            rmBtn.addEventListener("click", function(){
+                card.remove();
+                refreshDonorBadges();
+                netEdited = false;
+                recalc();
+            });
+        }
+    }
+
+    wireDonorCard(donorContainer.querySelector(".donor-entry-card"));
+    document.querySelectorAll("#btnAddDonorRow, .btn-add-donor-alt").forEach(btn => {
+        btn.addEventListener("click", addAnotherDonorCard);
+    });
+    function addAnotherDonorCard() {
+            const tpl = donorContainer.querySelector(".donor-entry-card");
+            const clone = tpl.cloneNode(true);
+            const idx = nextDonorIdx++;
+            clone.setAttribute("data-donor-idx", String(idx));
+            clone.querySelectorAll("input, select").forEach(el => {
+                const nm = el.getAttribute("name");
+                if (nm) el.setAttribute("name", nm.replace(/^donors\[\d+\]/, "donors[" + idx + "]"));
+                if (el.type === "radio") {
+                    const isSim = el.value === "simple";
+                    const newId = (isSim ? "dbScrSimple" : "dbScrElisa") + idx;
+                    const oldId = el.id;
+                    el.id = newId;
+                    el.checked = isSim;
+                    const lbl = oldId ? clone.querySelector("label[for=\"" + oldId + "\"]") : null;
+                    if (lbl) lbl.setAttribute("for", newId);
+                } else if (el.classList.contains("d-qty-in")) {
+                    el.value = "1";
+                } else if (el.classList.contains("d-sex-sel")) {
+                    el.value = "Male";
+                } else if (el.classList.contains("d-comp-sel")) {
+                    el.value = "PLT";
+                } else if (el.classList.contains("d-bg-sel")) {
+                    el.value = patBg.value || "";
+                } else if (el.classList.contains("d-time-in")) {
+                    const now = new Date();
+                    el.value = String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
+                } else {
+                    el.value = "";
+                }
+            });
+            donorContainer.appendChild(clone);
+            wireDonorCard(clone);
+            refreshDonorBadges();
+            netEdited = false;
+            recalc();
+            const firstInp = clone.querySelector(".d-name-in");
+            if (firstInp) firstInp.focus();
+    }
+
+    document.querySelectorAll(".sep-keep-chk").forEach(cb => cb.addEventListener("change", recalc));
     discEl.addEventListener("input", () => { netEdited = false; recalc(); });
     paySel.addEventListener("change", () => { paidEdited = false; recalc(); });
-    document.querySelectorAll(".scr-radio").forEach(el => el.addEventListener("change", () => { netEdited = false; recalc(); }));
     netEl.addEventListener("input", () => { netEdited = true; if (!paidEdited && paySel.value.toLowerCase().indexOf("due") === -1) paidEl.value = Math.max(0, parseFloat(netEl.value || "0")).toFixed(2); updateDue(); });
     paidEl.addEventListener("input", () => { paidEdited = true; updateDue(); });
 
