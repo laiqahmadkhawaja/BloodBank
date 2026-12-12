@@ -1575,6 +1575,19 @@ function bbms_ensure_issue_donor_overrides_table(): void
     }
 }
 
+function bbms_ensure_receiver_relation_column(): void
+{
+    static $done = false;
+    if ($done) {
+        return;
+    }
+    $done = true;
+    $col = db_fetch_one("SHOW COLUMNS FROM `blood_issues` LIKE 'receiver_relation'");
+    if (!$col) {
+        db()->query("ALTER TABLE `blood_issues` ADD COLUMN `receiver_relation` VARCHAR(80) NULL DEFAULT NULL AFTER `receiver_id_no`");
+    }
+}
+
 function bbms_save_issue_donor_override(int $issueId, int $unitId, array $data): void
 {
     bbms_ensure_issue_donor_overrides_table();
@@ -1665,11 +1678,12 @@ function bbms_load_issue_form_data(): array
     $patients = db_fetch_all(
         "SELECT p.id, p.patient_code, p.full_name, p.blood_group, p.contact_phone, p.age_years, p.gender,
                 p.hospital_id, COALESCE(h.hospital_name, '') AS hospital_name,
+                COALESCE(p.consultant_name, '') AS consultant_name, COALESCE(p.diagnosis, '') AS diagnosis,
                 COALESCE((SELECT SUM(inv.balance_amount) FROM invoices inv WHERE inv.patient_id = p.id AND inv.is_deleted = 0 AND inv.status IN ('Unpaid','Partially Paid')), 0) AS due_balance
          FROM patients p
          LEFT JOIN hospitals h ON h.id = p.hospital_id
          WHERE p.is_deleted = 0 AND COALESCE(p.diagnosis, '') != 'Hospital Account'
-         ORDER BY p.id DESC LIMIT 200"
+         ORDER BY p.id DESC LIMIT 500"
     );
     $hospitals = db_fetch_all(
         "SELECT h.id, h.hospital_code, h.hospital_name, h.contact_phone,
@@ -1727,7 +1741,7 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
         } elseif ((int)$hospitalSel > 0) {
             $hospitalId = (int)$hospitalSel;
         } else {
-            $hospitalId = bbms_get_or_create_walkin_hospital();
+            $hospitalId = bbms_get_or_create_custom_hospital('Pvt Hospital');
         }
 
         $selectedUnits = [];
@@ -2341,7 +2355,7 @@ function bbms_get_daily_working_summary(
                INNER JOIN hospitals h ON h.id = bi.hospital_id
                LEFT JOIN users u ON u.id = bi.issued_by
                LEFT JOIN separation_only_logs sol ON sol.issue_id = bi.id
-               WHERE bi.status != 'Voided' AND {$outWhere}";
+               WHERE bi.status != 'Voided' AND COALESCE(bi.transport_details, '') != 'Direct Replacement Bleed' AND {$outWhere}";
     if ($staffUserId !== null && $staffUserId > 0) {
         $outSql .= " AND bi.issued_by = ?";
         $outParams[] = $staffUserId;
@@ -2359,7 +2373,7 @@ function bbms_get_daily_working_summary(
                    FROM blood_issue_items bii
                    INNER JOIN blood_issues bi ON bi.id = bii.issue_id
                    INNER JOIN blood_components bc ON bc.id = bii.component_id
-                   WHERE bi.status != 'Voided' AND {$outItemWhere}";
+                   WHERE bi.status != 'Voided' AND COALESCE(bi.transport_details, '') != 'Direct Replacement Bleed' AND {$outItemWhere}";
     if ($staffUserId !== null && $staffUserId > 0) {
         $outItemSql .= " AND bi.issued_by = ?";
         $outItemParams[] = $staffUserId;
@@ -2388,7 +2402,7 @@ function bbms_get_daily_working_summary(
               INNER JOIN donors d ON d.id = bu.donor_id
               LEFT JOIN donations don ON don.id = bu.donation_id
               LEFT JOIN users u ON u.id = bu.collection_staff_id
-              WHERE bu.is_deleted = 0 AND {$inWhere}";
+              WHERE bu.is_deleted = 0 AND COALESCE(bu.notes, '') NOT LIKE 'Direct Bleed %: Issued]%' AND {$inWhere}";
     if ($staffUserId !== null && $staffUserId > 0) {
         $inSql .= " AND bu.collection_staff_id = ?";
         $inParams[] = $staffUserId;
@@ -3032,6 +3046,7 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
     bbms_simple_defaults_ensure();
     bbms_consumables_ensure();
     bbms_ensure_issue_donor_overrides_table();
+    bbms_ensure_receiver_relation_column();
 
     $patientMode = (($post['patient_mode'] ?? 'new') === 'existing') ? 'existing' : 'new';
     $existingPartyRaw = trim((string)($post['existing_patient_id'] ?? ''));
@@ -3061,17 +3076,31 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
     if (!in_array($donorBg, $bloodGroups, true)) {
         throw new RuntimeException('Please select Donor Blood Group.');
     }
+    if ($bagInput === '') {
+        throw new RuntimeException('Please enter Blood Bag Number.');
+    }
 
-    $doSep = !empty($post['do_separation']);
-    $issuedAliases = $doSep
-        ? array_values(array_intersect(['PCV', 'FFP', 'PLT'], array_map('strtoupper', (array)($post['issue_components'] ?? []))))
-        : ['WB'];
-    $keptAliases = $doSep
-        ? array_values(array_intersect(['PCV', 'FFP', 'PLT'], array_map('strtoupper', (array)($post['keep_components'] ?? []))))
-        : [];
+    $issuedCompSel = strtoupper(trim((string)($post['issued_component'] ?? '')));
+    if (in_array($issuedCompSel, ['WB', 'PCV', 'FFP', 'PLT'], true)) {
+        $issuedAliases = [$issuedCompSel];
+        $keptAliases = ($issuedCompSel === 'WB')
+            ? []
+            : array_values(array_diff(
+                array_intersect(['PCV', 'FFP', 'PLT'], array_map('strtoupper', (array)($post['keep_components'] ?? []))),
+                [$issuedCompSel]
+            ));
+    } else {
+        $doSep = !empty($post['do_separation']);
+        $issuedAliases = $doSep
+            ? array_values(array_intersect(['PCV', 'FFP', 'PLT'], array_map('strtoupper', (array)($post['issue_components'] ?? []))))
+            : ['WB'];
+        $keptAliases = $doSep
+            ? array_values(array_intersect(['PCV', 'FFP', 'PLT'], array_map('strtoupper', (array)($post['keep_components'] ?? []))))
+            : [];
+    }
 
     if (empty($issuedAliases)) {
-        throw new RuntimeException('Please select at least one component to Issue to Patient (or uncheck Separation for Whole Blood).');
+        throw new RuntimeException('Please select the Component Issued to Patient.');
     }
 
     $crossmatchMode = (($post['crossmatch_mode'] ?? 'compatible') === 'without') ? 'without' : 'compatible';
@@ -3079,6 +3108,7 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
     $paidAmount = max(0.0, (float)($post['paid_amount'] ?? 0));
     $paymentMethod = trim((string)($post['payment_method'] ?? 'Cash'));
     $receiverPhone = trim((string)($post['receiver_phone'] ?? ''));
+    $receiverRelation = trim((string)($post['receiver_relation'] ?? ''));
 
     // Component DB rows lookup
     $compDbCodes = ['WB' => 'WB', 'PCV' => 'PRBC', 'FFP' => 'FFP', 'PLT' => 'PLT'];
@@ -3110,7 +3140,7 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
         } elseif ((int)$hospitalSel > 0) {
             $hospitalId = (int)$hospitalSel;
         } else {
-            $hospitalId = bbms_get_or_create_walkin_hospital();
+            $hospitalId = bbms_get_or_create_custom_hospital('Pvt Hospital');
         }
 
         if ($patientMode === 'existing') {
@@ -3146,8 +3176,12 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
             }
             $patientPhone = trim((string)($post['new_patient_phone'] ?? $receiverPhone));
             $patientGender = in_array($post['new_patient_gender'] ?? '', ['Male', 'Female', 'Other'], true) ? $post['new_patient_gender'] : 'Male';
-            $patientAge = max(0, min(120, (int)($post['new_patient_age'] ?? 32)));
-            $patientBg = trim((string)($post['new_patient_blood_group'] ?? '')) ?: $donorBg;
+            $patientAgeRaw = trim((string)($post['new_patient_age'] ?? ''));
+            $patientAge = ($patientAgeRaw !== '' && is_numeric($patientAgeRaw)) ? max(0, min(120, (int)$patientAgeRaw)) : null;
+            $patientBg = trim((string)($post['new_patient_blood_group'] ?? ''));
+            if (!in_array($patientBg, $bloodGroups, true)) {
+                throw new RuntimeException('Please select Patient Blood Group.');
+            }
             $diagnosis = trim((string)($post['new_diagnosis'] ?? 'Direct Donor Transfusion'));
             $linkKhata = !empty($post['link_existing_khata']);
             $matchedPat = $linkKhata
@@ -3289,9 +3323,9 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
         $issueCode = next_document_number('issue');
         $voucherNo = next_document_number('voucher');
         $issueId = db_insert(
-            "INSERT INTO blood_issues (issue_code, voucher_number, request_id, patient_id, hospital_id, issue_datetime, issued_by, received_by, receiver_id_no, transport_details, status, notes)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Direct Replacement Bleed', 'Issued', ?)",
-            [$issueCode, $voucherNo, $reqId, $patientId, $hospitalId, $issueDt, $uid, $receiverName, ($receiverPhone !== '' ? $receiverPhone : null), $notes]
+            "INSERT INTO blood_issues (issue_code, voucher_number, request_id, patient_id, hospital_id, issue_datetime, issued_by, received_by, receiver_id_no, receiver_relation, transport_details, status, notes)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Direct Replacement Bleed', 'Issued', ?)",
+            [$issueCode, $voucherNo, $reqId, $patientId, $hospitalId, $issueDt, $uid, $receiverName, ($receiverPhone !== '' ? $receiverPhone : null), ($receiverRelation !== '' ? $receiverRelation : null), $notes]
         );
 
         $xmHours = max(1, (int)setting('crossmatch_validity_hours', 72));

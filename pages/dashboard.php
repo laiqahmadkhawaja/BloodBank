@@ -115,7 +115,7 @@ $reqStats = db_fetch_one(
 ) ?: [];
 
 $issueStats = db_fetch_one(
-    "SELECT SUM(CASE WHEN DATE(bi.issue_datetime) = CURDATE() THEN bii.quantity ELSE 0 END) AS issued_today, SUM(CASE WHEN YEAR(bi.issue_datetime) = YEAR(CURDATE()) AND MONTH(bi.issue_datetime) = MONTH(CURDATE()) THEN bii.quantity ELSE 0 END) AS issued_month FROM blood_issue_items bii INNER JOIN blood_issues bi ON bi.id = bii.issue_id WHERE bi.status != 'Voided'"
+    "SELECT SUM(CASE WHEN DATE(bi.issue_datetime) = CURDATE() THEN bii.quantity ELSE 0 END) AS issued_today, SUM(CASE WHEN YEAR(bi.issue_datetime) = YEAR(CURDATE()) AND MONTH(bi.issue_datetime) = MONTH(CURDATE()) THEN bii.quantity ELSE 0 END) AS issued_month FROM blood_issue_items bii INNER JOIN blood_issues bi ON bi.id = bii.issue_id WHERE bi.status != 'Voided' AND COALESCE(bi.transport_details, '') != 'Direct Replacement Bleed'"
 ) ?: [];
 
 $wastageTotal = (int)db_fetch_val("SELECT COUNT(*) FROM blood_units WHERE is_deleted = 0 AND inventory_status IN ('Discarded','Expired')");

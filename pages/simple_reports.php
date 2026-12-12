@@ -194,7 +194,7 @@ $stockInRows = db_fetch_all(
      FROM blood_units bu
      INNER JOIN blood_components bc ON bc.id = bu.component_id
      INNER JOIN donors d ON d.id = bu.donor_id
-     WHERE bu.is_deleted = 0 AND DATE(bu.collection_datetime) BETWEEN ? AND ?
+     WHERE bu.is_deleted = 0 AND COALESCE(bu.notes, '') NOT LIKE 'Direct Bleed %: Issued]%' AND DATE(bu.collection_datetime) BETWEEN ? AND ?
      ORDER BY bu.collection_datetime DESC",
     [$fromDate, $toDate]
 );

@@ -292,9 +292,37 @@ $page_actions = '<div class="d-flex gap-2 flex-wrap bbms-no-print">'
 
 include __DIR__ . '/../includes/layout_start.php';
 ?>
+<style>
+@page { size: A4 portrait; margin: 7mm 9mm; }
+@media print {
+    html, body { font-size: 10.5px !important; background: #fff !important; height: auto !important; min-height: 0 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .bbms-shell, .bbms-main, .bbms-content { display: block !important; min-height: 0 !important; height: auto !important; margin: 0 !important; padding: 0 !important; animation: none !important; opacity: 1 !important; transform: none !important; }
+    .bbms-card { margin-bottom: 5px !important; break-inside: avoid; page-break-inside: avoid; }
+    .bbms-card-header { padding: 4px 8px !important; font-size: 10.5px !important; }
+    #drPrintHeader h5 { font-size: 13px !important; }
+    #drPrintHeader .small { font-size: 9.5px !important; }
+    #drStockMatrix th, #drStockMatrix td { padding: 2px 6px !important; font-size: 10px !important; line-height: 1.2 !important; }
+    #drStockMatrix .badge { font-size: 8.5px !important; padding: 1px 4px !important; }
+    #drConsumablesHandover .p-2 { padding: 5px 7px !important; }
+    #drConsumablesHandover .row { display: grid !important; grid-template-columns: repeat(auto-fit, minmax(72px, 1fr)) !important; gap: 4px !important; margin: 0 !important; }
+    #drConsumablesHandover .row > [class*="col-"] { width: 100% !important; max-width: 100% !important; padding: 0 !important; margin: 0 !important; }
+    #drConsumablesHandover .border.rounded { padding: 3px 4px !important; }
+    #drConsumablesHandover .fs-4 { font-size: 13px !important; margin: 1px 0 !important; }
+    #drConsumablesHandover .small, #drConsumablesHandover .text-muted { font-size: 8.5px !important; line-height: 1.15 !important; }
+    #drSeparationShift table th, #drSeparationShift table td,
+    #drDailyExpense table th, #drDailyExpense table td { padding: 2px 6px !important; font-size: 9.5px !important; }
+    #drDailyExpense .dr-exp-body { padding: 4px 8px !important; }
+    #drDailyExpense .dr-exp-body.dr-exp-empty { display: none !important; }
+    #drDailyExpense .mt-3.border-top.pt-2 { margin-top: 0 !important; border-top: 0 !important; padding-top: 0 !important; }
+    #drBottomCashDue .bbms-stat-card { padding: 6px 10px !important; }
+    #drBottomCashDue .fs-3 { font-size: 15px !important; }
+    #drBottomCashDue .text-muted { display: none !important; }
+    .dr-print-sigs { margin-top: 14px !important; padding-top: 8px !important; font-size: 10px !important; break-inside: avoid; page-break-inside: avoid; }
+}
+</style>
 
 <!-- Duty Shift / Password Attendance & Handover Card (Top Priority) -->
-<div class="bbms-card p-3 mb-3 border <?= $openShift ? 'border-primary' : 'border-secondary-subtle' ?>">
+<div class="bbms-card p-3 mb-3 border bbms-no-print <?= $openShift ? 'border-primary' : 'border-secondary-subtle' ?>">
     <?php if ($openShift): ?>
     <div class="d-flex justify-content-between align-items-start flex-wrap gap-3">
         <div>
@@ -401,11 +429,12 @@ include __DIR__ . '/../includes/layout_start.php';
 </div>
 
 <!-- Print Header Summary -->
-<div class="d-none d-print-block mb-3 border-bottom pb-2">
+<div class="d-none d-print-block mb-2 border-bottom pb-1" id="drPrintHeader">
     <h5 class="mb-0 fw-bold"><?= e(setting('report_center_title', setting('blood_bank_name', 'PRBC Blood Bank'))) ?> — Daily Stock &amp; Shift Handover Sheet</h5>
     <div class="small text-muted">
         Report Date: <strong><?= e(format_date($reportDate)) ?></strong> &bull;
         Scope: <strong><?= $useShiftMode ? ('Shift ' . e($selectedShift['shift_code']) . ' — ' . e($selectedShift['staff_name']) . ' (' . e($selectedShift['attendance_status'] ?: 'Present') . ')') : ($awaitingShiftStart ? 'Ready for Shift Start (0/0/0)' : 'Full Date Summary') ?></strong> &bull;
+        Opening Cash: <strong><?= format_money($totals['opening_cash']) ?></strong> &bull;
         Printed: <?= e(date('d/m/Y h:i A')) ?>
     </div>
 </div>
@@ -570,7 +599,7 @@ include __DIR__ . '/../includes/layout_start.php';
         <span><i class="bi bi-cash-coin text-warning me-2"></i>Daily Expense (روزمرہ خرچہ — Deducted from Cash)</span>
         <span class="badge bg-danger-subtle text-danger"><?= format_money($dailyExpenseTotal) ?></span>
     </div>
-    <div class="p-3">
+    <div class="p-3 dr-exp-body<?= empty($dailyExpenseRows) ? ' dr-exp-empty' : '' ?>">
         <form method="post" class="row g-2 align-items-end bbms-no-print">
             <?= csrf_field() ?>
             <input type="hidden" name="action" value="add_daily_expense">
@@ -589,7 +618,7 @@ include __DIR__ . '/../includes/layout_start.php';
             </div>
         </form>
         <?php if (!$openShift && $awaitingShiftStart): ?>
-        <div class="small text-muted mt-2"><i class="bi bi-info-circle me-1"></i>Start your shift above before adding daily expenses so they deduct directly from your shift cash.</div>
+        <div class="small text-muted mt-2 bbms-no-print"><i class="bi bi-info-circle me-1"></i>Start your shift above before adding daily expenses so they deduct directly from your shift cash.</div>
         <?php endif; ?>
 
         <?php if (!empty($dailyExpenseRows)): ?>
@@ -631,7 +660,7 @@ if ($useShiftMode && $selectedShift) {
 }
 $dueDetailUrl = 'pages/simple_reports.php?tab=due';
 ?>
-<div class="row g-2 g-md-3 mb-3">
+<div class="row g-2 g-md-3 mb-3" id="drBottomCashDue">
     <div class="col-6">
         <a href="<?= e(url($cashDetailUrl)) ?>" class="text-decoration-none">
             <div class="bbms-stat-card h-100 border-start border-4 border-success p-3">
@@ -741,7 +770,7 @@ $dueDetailUrl = 'pages/simple_reports.php?tab=due';
 </details>
 
 <!-- Print-Only Handover Signature Block -->
-<div class="d-none d-print-flex justify-content-between mt-5 pt-4">
+<div class="d-none d-print-flex justify-content-between mt-5 pt-4 dr-print-sigs">
     <div class="text-center" style="width:220px;border-top:1px solid #333;padding-top:6px;">Handed Over By (Signature)</div>
     <div class="text-center" style="width:220px;border-top:1px solid #333;padding-top:6px;">Received &amp; Verified By (Signature)</div>
 </div>

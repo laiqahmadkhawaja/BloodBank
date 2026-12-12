@@ -150,6 +150,47 @@ $compCodes = array_values(array_unique(array_map(
 )));
 $compLabel = !empty($compCodes) ? implode(' / ', $compCodes) : 'F.W.B';
 
+$consentCompNameMap = [
+    'WB' => 'Whole Blood',
+    'F.W.B' => 'Whole Blood',
+    'RBC' => 'PCV',
+    'PRBC' => 'PCV',
+    'PCV' => 'PCV',
+    'FFP' => 'FFP',
+    'PLT' => 'PLT',
+    'CRYO' => 'Cryo',
+    'CRY' => 'Cryo',
+];
+$consentParts = [];
+foreach ($items as $itC) {
+    $rawComp = strtoupper(trim((string)(!empty($itC['_ov_comp']) ? $itC['_ov_comp'] : ($itC['comp_code'] ?? 'WB'))));
+    $friendlyComp = $consentCompNameMap[$rawComp] ?? $rawComp;
+    $ovVol = (int)($itC['_ov_vol_ml'] ?? 0);
+    $key = $ovVol > 0 ? ($ovVol . ' mL ' . $friendlyComp) : $friendlyComp;
+    $consentParts[$key] = ($consentParts[$key] ?? 0) + 1;
+}
+if (empty($items)) {
+    $consentUnitsDisplay = '0';
+} elseif (count($consentParts) === 1) {
+    $onlyLabel = (string)array_key_first($consentParts);
+    $onlyCount = (int)$consentParts[$onlyLabel];
+    if ($onlyLabel === 'Whole Blood') {
+        $consentUnitsDisplay = $onlyCount . ' ' . ($onlyCount === 1 ? 'Pint' : 'Pints') . ' Whole Blood';
+    } elseif ($onlyCount === 1) {
+        $consentUnitsDisplay = preg_match('/^\d+\s+mL\b/i', $onlyLabel)
+            ? ('1 (' . $onlyLabel . ')')
+            : ('1 Unit (' . $onlyLabel . ')');
+    } else {
+        $consentUnitsDisplay = $onlyCount . ' Units (' . $onlyLabel . ')';
+    }
+} else {
+    $groupedStrings = [];
+    foreach ($consentParts as $lbl => $cnt) {
+        $groupedStrings[] = $cnt . ' ' . $lbl;
+    }
+    $consentUnitsDisplay = count($items) . ' Units (' . implode(', ', $groupedStrings) . ')';
+}
+
 // Build clean screening rows matching Image 2 (HbsAG, ANTI HCV, ANTI HIV, SYPHILIS, MALARIA, etc.)
 $screeningRows = [];
 if ($primary && !empty($primary['_tests'])) {
@@ -534,7 +575,8 @@ include __DIR__ . '/../includes/layout_start.php';
             <div class="detail-col-left">
                 <div class="detail-heading">PATIENT DETAIL</div>
                 <div class="detail-row"><span class="detail-lbl">PATIENT NAME:</span><span class="detail-val"><?= e($issue['patient_name']) ?></span></div>
-                <div class="detail-row"><span class="detail-lbl">AGE / SEX:</span><span class="detail-val"><?= (int)$issue['age_years'] ?> Y / <?= e($issue['gender']) ?></span></div>
+                <?php $patAgeSexPrint = (!empty($issue['age_years']) && (int)$issue['age_years'] > 0) ? ((int)$issue['age_years'] . ' Y / ' . $issue['gender']) : (string)$issue['gender']; ?>
+                <div class="detail-row"><span class="detail-lbl">AGE / SEX:</span><span class="detail-val"><?= e($patAgeSexPrint) ?></span></div>
                 <div class="detail-row"><span class="detail-lbl">BLOOD GROUP:</span><span class="detail-val"><?= e($formatShortBg($issue['patient_bg'])) ?></span></div>
                 <div class="detail-row"><span class="detail-lbl">HOSPITAL:</span><span class="detail-val"><?= e($issue['hospital_name']) ?></span></div>
                 <div class="detail-row"><span class="detail-lbl">DATE:</span><span class="detail-val"><?= e(date('d/m/Y', strtotime($issue['issue_datetime']))) ?></span></div>
@@ -616,13 +658,13 @@ include __DIR__ . '/../includes/layout_start.php';
 
         <div class="consent-patient-strip">
             <div><strong>Patient Name:</strong> <?= e($issue['patient_name']) ?></div>
-            <div><strong>Age / Sex:</strong> <?= (int)$issue['age_years'] ?> Y / <?= e($issue['gender']) ?></div>
+            <div><strong>Age / Sex:</strong> <?= e($patAgeSexPrint) ?></div>
             <div><strong>Blood Group:</strong> <?= e($formatShortBg($issue['patient_bg'])) ?></div>
             <div><strong>Blood Bag #:</strong> <?= e($bagListDisplay) ?></div>
             <div><strong>Hospital:</strong> <?= e($issue['hospital_name']) ?></div>
             <div><strong>Date:</strong> <?= e(date('d/m/Y', strtotime($issue['issue_datetime']))) ?></div>
             <div><strong>Time Out:</strong> <?= e(date('h:i A', strtotime($issue['issue_datetime']))) ?></div>
-            <div><strong>Units:</strong> <?= count($items) ?></div>
+            <div><strong>Units:</strong> <?= e($consentUnitsDisplay) ?></div>
         </div>
 
         <div class="consent-ack">
@@ -631,7 +673,7 @@ include __DIR__ . '/../includes/layout_start.php';
 
         <div class="consent-meta">
             <div><strong>Receiver's Name:</strong> <?= e($issue['received_by'] ?: '_______________________') ?></div>
-            <div><strong>Relation:</strong> ______________________</div>
+            <div><strong>Relation:</strong> <?= !empty($issue['receiver_relation']) ? e($issue['receiver_relation']) : '______________________' ?></div>
             <div><strong>Phone #:</strong> <?= e($consentPhone !== '' ? $consentPhone : '_________________') ?></div>
         </div>
 
