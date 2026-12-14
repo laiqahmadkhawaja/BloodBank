@@ -1736,13 +1736,7 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
 
     db_begin();
     try {
-        if ($customHospitalName !== '') {
-            $hospitalId = bbms_get_or_create_custom_hospital($customHospitalName);
-        } elseif ((int)$hospitalSel > 0) {
-            $hospitalId = (int)$hospitalSel;
-        } else {
-            $hospitalId = bbms_get_or_create_custom_hospital('Pvt Hospital');
-        }
+        $hospitalId = bbms_resolve_direct_donor_hospital($post);
 
         $selectedUnits = [];
         $subtotal = 0.0;
@@ -2335,12 +2329,18 @@ function bbms_get_daily_working_summary(
         return ["DATE({$dateCol}) = ?", [$reportDate]];
     };
 
-    // 1. Stock Out (Issued / Sold Bags)
+    // 1. Stock Out (Issued / Sold Bags) + Direct Replacement Bleeds (activity only, excluded from Stock Out counts)
     [$outWhere, $outParams] = $buildTimeWhere('bi.issue_datetime', 'bi.issue_datetime');
-    $outSql = "SELECT bi.id AS issue_id, bi.issue_code, bi.voucher_number, bi.issue_datetime, bi.received_by, bi.notes,
+    $issueSelectSql = "SELECT bi.id AS issue_id, bi.issue_code, bi.voucher_number, bi.issue_datetime, bi.received_by, bi.notes,
                       p.full_name AS patient_name, p.contact_phone, h.hospital_name,
                       COALESCE(u.full_name, 'Staff') AS staff_name,
                       sol.sep_code,
+                      COALESCE((SELECT GROUP_CONCAT(DISTINCT COALESCE(NULLIF(iudo.donor_name, ''), CASE WHEN d2.donor_type = 'External Purchase' THEN NULL ELSE d2.full_name END) SEPARATOR ', ')
+                                FROM blood_issue_items bii2
+                                INNER JOIN blood_units bu2 ON bu2.id = bii2.blood_unit_id
+                                LEFT JOIN donors d2 ON d2.id = bu2.donor_id
+                                LEFT JOIN issue_unit_donor_overrides iudo ON iudo.issue_id = bi.id AND iudo.blood_unit_id = bii2.blood_unit_id
+                                WHERE bii2.issue_id = bi.id), '') AS donor_names,
                       COALESCE((SELECT GROUP_CONCAT(CONCAT(bii.unit_barcode, ' (', bii.blood_group, ' ', bc.short_code, ')') SEPARATOR ', ')
                                 FROM blood_issue_items bii
                                 INNER JOIN blood_components bc ON bc.id = bii.component_id
@@ -2354,14 +2354,18 @@ function bbms_get_daily_working_summary(
                INNER JOIN patients p ON p.id = bi.patient_id
                INNER JOIN hospitals h ON h.id = bi.hospital_id
                LEFT JOIN users u ON u.id = bi.issued_by
-               LEFT JOIN separation_only_logs sol ON sol.issue_id = bi.id
-               WHERE bi.status != 'Voided' AND COALESCE(bi.transport_details, '') != 'Direct Replacement Bleed' AND {$outWhere}";
-    if ($staffUserId !== null && $staffUserId > 0) {
-        $outSql .= " AND bi.issued_by = ?";
-        $outParams[] = $staffUserId;
-    }
-    $outSql .= " ORDER BY bi.issue_datetime DESC, bi.id DESC";
-    $stockOutRows = db_fetch_all($outSql, $outParams);
+               LEFT JOIN separation_only_logs sol ON sol.issue_id = bi.id";
+    $staffWhereSql = ($staffUserId !== null && $staffUserId > 0) ? " AND bi.issued_by = ?" : "";
+    $issueQueryParams = ($staffUserId !== null && $staffUserId > 0) ? array_merge($outParams, [$staffUserId]) : $outParams;
+
+    $stockOutRows = db_fetch_all(
+        "{$issueSelectSql} WHERE bi.status != 'Voided' AND COALESCE(bi.transport_details, '') != 'Direct Replacement Bleed' AND {$outWhere}{$staffWhereSql} ORDER BY bi.issue_datetime DESC, bi.id DESC",
+        $issueQueryParams
+    );
+    $directBleedRows = db_fetch_all(
+        "{$issueSelectSql} WHERE bi.status != 'Voided' AND COALESCE(bi.transport_details, '') = 'Direct Replacement Bleed' AND {$outWhere}{$staffWhereSql} ORDER BY bi.issue_datetime DESC, bi.id DESC",
+        $issueQueryParams
+    );
 
     // Group-wise Stock Out breakdown
     [$outItemWhere, $outItemParams] = $buildTimeWhere('bi.issue_datetime', 'bi.issue_datetime');
@@ -2396,7 +2400,24 @@ function bbms_get_daily_working_summary(
                      bc.code AS comp_code, bc.short_code AS comp_short,
                      d.donor_type, d.full_name AS source_name,
                      COALESCE(don.donation_type, '') AS donation_type,
-                     COALESCE(u.full_name, 'Staff') AS staff_name
+                     COALESCE(u.full_name, 'Staff') AS staff_name,
+                     COALESCE((SELECT bi2.id FROM blood_issue_items bii2
+                               INNER JOIN blood_units bu2 ON bu2.id = bii2.blood_unit_id
+                               INNER JOIN blood_issues bi2 ON bi2.id = bii2.issue_id
+                               WHERE bu2.donation_id = bu.donation_id AND bu.donation_id IS NOT NULL AND bi2.status != 'Voided'
+                               ORDER BY bi2.id DESC LIMIT 1), 0) AS linked_issue_id,
+                     COALESCE((SELECT p2.full_name FROM blood_issue_items bii2
+                               INNER JOIN blood_units bu2 ON bu2.id = bii2.blood_unit_id
+                               INNER JOIN blood_issues bi2 ON bi2.id = bii2.issue_id
+                               INNER JOIN patients p2 ON p2.id = bi2.patient_id
+                               WHERE bu2.donation_id = bu.donation_id AND bu.donation_id IS NOT NULL AND bi2.status != 'Voided'
+                               ORDER BY bi2.id DESC LIMIT 1), '') AS linked_patient_name,
+                     COALESCE((SELECT h2.hospital_name FROM blood_issue_items bii2
+                               INNER JOIN blood_units bu2 ON bu2.id = bii2.blood_unit_id
+                               INNER JOIN blood_issues bi2 ON bi2.id = bii2.issue_id
+                               INNER JOIN hospitals h2 ON h2.id = bi2.hospital_id
+                               WHERE bu2.donation_id = bu.donation_id AND bu.donation_id IS NOT NULL AND bi2.status != 'Voided'
+                               ORDER BY bi2.id DESC LIMIT 1), '') AS linked_hospital_name
               FROM blood_units bu
               INNER JOIN blood_components bc ON bc.id = bu.component_id
               INNER JOIN donors d ON d.id = bu.donor_id
@@ -2603,6 +2624,7 @@ function bbms_get_daily_working_summary(
         'totals' => $totals,
         'group_movement' => $groupMovement,
         'stock_out_rows' => $stockOutRows,
+        'direct_bleed_rows' => $directBleedRows,
         'stock_in_rows' => $stockInRows,
         'payment_rows' => $paymentRows,
         'receivable_due_rows' => $receivableDueRows,
@@ -3038,6 +3060,100 @@ function bbms_render_return_issue_form(
 }
 
 /**
+ * Resolve Hospital ID for Direct Donor Bleed (custom hospital -> selected hospital -> Pvt Hospital).
+ */
+function bbms_resolve_direct_donor_hospital(array $post): int
+{
+    $hospitalSel = trim((string)($post['hospital_id'] ?? '0'));
+    $customHospitalName = trim((string)($post['custom_hospital_name'] ?? ''));
+    if ($customHospitalName !== '') {
+        return bbms_get_or_create_custom_hospital($customHospitalName);
+    }
+    if ((int)$hospitalSel > 0) {
+        return (int)$hospitalSel;
+    }
+    return bbms_get_or_create_custom_hospital('Pvt Hospital');
+}
+
+/**
+ * Create or link a Patient record in Patient Khata from Direct Donor Bleed form data.
+ */
+function bbms_save_or_link_direct_patient(
+    array $post,
+    int $hospitalId,
+    int $uid,
+    array $bloodGroups,
+    string $receiverPhone = ''
+): array {
+    $patientName = trim((string)($post['new_patient_name'] ?? ''));
+    if ($patientName === '') {
+        throw new RuntimeException('Please enter Patient Full Name.');
+    }
+    $patientPhone = trim((string)($post['new_patient_phone'] ?? $receiverPhone));
+    $patientGender = in_array($post['new_patient_gender'] ?? '', ['Male', 'Female', 'Other'], true)
+        ? $post['new_patient_gender']
+        : 'Male';
+    $patientAgeRaw = trim((string)($post['new_patient_age'] ?? ''));
+    $patientAge = ($patientAgeRaw !== '' && is_numeric($patientAgeRaw)) ? max(0, min(120, (int)$patientAgeRaw)) : null;
+    $patientBg = trim((string)($post['new_patient_blood_group'] ?? ''));
+    if (!in_array($patientBg, $bloodGroups, true)) {
+        throw new RuntimeException('Please select Patient Blood Group.');
+    }
+    $doctorName = trim((string)($post['doctor_name'] ?? '')) ?: 'Attending Physician';
+    $diagnosis = trim((string)($post['new_diagnosis'] ?? 'Direct Donor Transfusion')) ?: 'Direct Donor Transfusion';
+    $linkKhata = !empty($post['link_existing_khata']);
+
+    $matchedPat = $linkKhata
+        ? bbms_find_matching_party_patient($patientName, $patientPhone, $hospitalId, true)
+        : null;
+    $wasLinked = false;
+    if ($matchedPat) {
+        $patientId = (int)$matchedPat['id'];
+        $wasLinked = true;
+        if ($patientPhone !== '' && empty($matchedPat['contact_phone'])) {
+            db_exec("UPDATE patients SET contact_phone = ? WHERE id = ?", [$patientPhone, $patientId], 'si');
+        }
+        if ($patientAge !== null && empty($matchedPat['age_years'])) {
+            db_exec("UPDATE patients SET age_years = ? WHERE id = ?", [$patientAge, $patientId], 'ii');
+        }
+    } else {
+        $patCode = next_document_number('patient');
+        $patientId = db_insert(
+            "INSERT INTO patients (patient_code, full_name, gender, age_years, hospital_id, consultant_name, blood_group, diagnosis, contact_phone, status, created_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?)",
+            [$patCode, $patientName, $patientGender, $patientAge, $hospitalId, $doctorName, $patientBg, $diagnosis, $patientPhone, $uid]
+        );
+        audit_log('PATIENT_CREATED', 'patients', $patientId, $patCode);
+    }
+
+    $row = db_fetch_one(
+        "SELECT p.*, COALESCE(h.hospital_name, 'Pvt Hospital') AS hospital_name,
+                COALESCE((SELECT SUM(inv.balance_amount) FROM invoices inv WHERE inv.patient_id = p.id AND inv.is_deleted = 0 AND inv.status IN ('Unpaid','Partially Paid')), 0) AS due_balance
+         FROM patients p
+         LEFT JOIN hospitals h ON h.id = p.hospital_id
+         WHERE p.id = ? LIMIT 1",
+        [$patientId],
+        'i'
+    );
+    return [
+        'id' => $patientId,
+        'patient_code' => (string)($row['patient_code'] ?? ''),
+        'full_name' => (string)($row['full_name'] ?? $patientName),
+        'age_years' => ($row['age_years'] ?? null) !== null ? (int)$row['age_years'] : null,
+        'gender' => (string)($row['gender'] ?? $patientGender),
+        'blood_group' => (string)($row['blood_group'] ?? $patientBg),
+        'blood_group_label' => format_blood_group((string)($row['blood_group'] ?? $patientBg)),
+        'hospital_id' => (int)($row['hospital_id'] ?? $hospitalId),
+        'hospital_name' => (string)($row['hospital_name'] ?? 'Pvt Hospital'),
+        'consultant_name' => (string)($row['consultant_name'] ?? ''),
+        'diagnosis' => (string)($row['diagnosis'] ?? ''),
+        'contact_phone' => (string)($row['contact_phone'] ?? ''),
+        'due_balance' => (float)($row['due_balance'] ?? 0),
+        'linked' => $wasLinked,
+    ];
+}
+
+/**
  * Direct / Replacement Donor Bleed -> Optional Separation -> Immediate Patient Issue (+ Keep Remaining Stock + Deduct Consumables).
  * Works completely outside shelf inventory unless remaining separated parts are ticked to add into Available Stock.
  */
@@ -3189,13 +3305,7 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
 
     db_begin();
     try {
-        if ($customHospitalName !== '') {
-            $hospitalId = bbms_get_or_create_custom_hospital($customHospitalName);
-        } elseif ((int)$hospitalSel > 0) {
-            $hospitalId = (int)$hospitalSel;
-        } else {
-            $hospitalId = bbms_get_or_create_custom_hospital('Pvt Hospital');
-        }
+        $hospitalId = bbms_resolve_direct_donor_hospital($post);
 
         if ($patientMode === 'existing') {
             if (str_starts_with($existingPartyRaw, 'H:')) {
@@ -3224,37 +3334,10 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
                 $patientBg = (string)$pat['blood_group'];
             }
         } else {
-            $patientName = trim((string)($post['new_patient_name'] ?? ''));
-            if ($patientName === '') {
-                throw new RuntimeException('Please enter Patient Full Name.');
-            }
-            $patientPhone = trim((string)($post['new_patient_phone'] ?? $receiverPhone));
-            $patientGender = in_array($post['new_patient_gender'] ?? '', ['Male', 'Female', 'Other'], true) ? $post['new_patient_gender'] : 'Male';
-            $patientAgeRaw = trim((string)($post['new_patient_age'] ?? ''));
-            $patientAge = ($patientAgeRaw !== '' && is_numeric($patientAgeRaw)) ? max(0, min(120, (int)$patientAgeRaw)) : null;
-            $patientBg = trim((string)($post['new_patient_blood_group'] ?? ''));
-            if (!in_array($patientBg, $bloodGroups, true)) {
-                throw new RuntimeException('Please select Patient Blood Group.');
-            }
-            $diagnosis = trim((string)($post['new_diagnosis'] ?? 'Direct Donor Transfusion'));
-            $linkKhata = !empty($post['link_existing_khata']);
-            $matchedPat = $linkKhata
-                ? bbms_find_matching_party_patient($patientName, $patientPhone, $hospitalId, true)
-                : null;
-            if ($matchedPat) {
-                $patientId = (int)$matchedPat['id'];
-                if ($patientPhone !== '' && empty($matchedPat['contact_phone'])) {
-                    db_exec("UPDATE patients SET contact_phone = ? WHERE id = ?", [$patientPhone, $patientId], 'si');
-                }
-            } else {
-                $patCode = next_document_number('patient');
-                $patientId = db_insert(
-                    "INSERT INTO patients (patient_code, full_name, gender, age_years, hospital_id, consultant_name, blood_group, diagnosis, contact_phone, status, created_by)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?)",
-                    [$patCode, $patientName, $patientGender, $patientAge, $hospitalId, $doctorName, $patientBg, $diagnosis, $patientPhone, $uid]
-                );
-                audit_log('PATIENT_CREATED', 'patients', $patientId, $patCode);
-            }
+            $savedPat = bbms_save_or_link_direct_patient($post, $hospitalId, $uid, $bloodGroups, $receiverPhone);
+            $patientId = (int)$savedPat['id'];
+            $patientName = (string)$savedPat['full_name'];
+            $patientBg = (string)$savedPat['blood_group'];
         }
         $receiverName = trim((string)($post['received_by'] ?? '')) ?: $patientName;
 

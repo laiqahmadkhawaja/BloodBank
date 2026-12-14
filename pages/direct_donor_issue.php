@@ -34,6 +34,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit;
     }
 
+    if (($_POST['action'] ?? '') === 'quick_add_patient') {
+        header('Content-Type: application/json; charset=utf-8');
+        db_begin();
+        try {
+            $hospitalId = bbms_resolve_direct_donor_hospital($_POST);
+            $pat = bbms_save_or_link_direct_patient($_POST, $hospitalId, $uid, $bloodGroups, trim((string)($_POST['receiver_phone'] ?? '')));
+            $hospRow = db_fetch_one("SELECT id, hospital_code, hospital_name FROM hospitals WHERE id = ? LIMIT 1", [$hospitalId], 'i');
+            db_commit();
+            echo json_encode([
+                'ok' => true,
+                'patient' => $pat,
+                'hospital' => $hospRow ? [
+                    'id' => (int)$hospRow['id'],
+                    'hospital_code' => (string)$hospRow['hospital_code'],
+                    'hospital_name' => (string)$hospRow['hospital_name'],
+                ] : null,
+            ]);
+        } catch (Throwable $e) {
+            db_rollback();
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => $e->getMessage()]);
+        }
+        exit;
+    }
+
     $subToken = $_POST['sub_token'] ?? '';
     if (!consume_submission_token('direct_donor_issue', $subToken)) {
         set_flash('warning', 'Duplicate submission blocked.');
@@ -121,6 +146,34 @@ include __DIR__ . '/../includes/layout_start.php';
                     <label class="btn btn-sm btn-outline-primary" for="dbPmExisting">Existing Patient (مریض کھاتہ)</label>
                 </div>
 
+                <div id="dbExistingPatFields" class="d-none mb-2">
+                    <input type="text" class="form-control form-control-sm mb-2" placeholder="Search registered patient by name or phone..." data-filter-select="dbExistingPat">
+                    <select name="existing_patient_id" id="dbExistingPat" class="form-select form-select-sm">
+                        <option value="">-- Select Registered Patient (مریض منتخب کریں) --</option>
+                        <?php foreach ($patients as $pt):
+                            $ptDue = (float)($pt['due_balance'] ?? 0);
+                            $ptAgeStr = (!empty($pt['age_years']) && (int)$pt['age_years'] > 0) ? ((int)$pt['age_years'] . ' Y / ' . $pt['gender']) : (string)$pt['gender'];
+                        ?>
+                        <option value="<?= e('P:' . (int)$pt['id']) ?>"
+                                data-name="<?= e($pt['full_name']) ?>"
+                                data-code="<?= e($pt['patient_code']) ?>"
+                                data-age="<?= e((!empty($pt['age_years']) && (int)$pt['age_years'] > 0) ? (string)(int)$pt['age_years'] : '') ?>"
+                                data-gender="<?= e($pt['gender']) ?>"
+                                data-bg="<?= e($pt['blood_group']) ?>"
+                                data-bg-label="<?= e(format_blood_group($pt['blood_group'])) ?>"
+                                data-hosp="<?= (int)($pt['hospital_id'] ?? 0) ?>"
+                                data-hosp-name="<?= e($pt['hospital_name'] ?: 'Pvt Hospital') ?>"
+                                data-doctor="<?= e($pt['consultant_name'] ?? '') ?>"
+                                data-diag="<?= e($pt['diagnosis'] ?? '') ?>"
+                                data-phone="<?= e($pt['contact_phone'] ?? '') ?>"
+                                data-due="<?= e(number_format($ptDue, 0)) ?>">
+                            <?= e($pt['full_name']) ?> [<?= e($pt['patient_code']) ?>] &bull; <?= e(format_blood_group($pt['blood_group'])) ?> (<?= e($ptAgeStr) ?>)<?= $pt['hospital_name'] ? ' &bull; ' . e($pt['hospital_name']) : '' ?><?= $pt['contact_phone'] ? ' &bull; ' . e($pt['contact_phone']) : '' ?><?= $ptDue > 0 ? ' &bull; Due: PKR ' . number_format($ptDue, 0) : '' ?>
+                        </option>
+                        <?php endforeach; ?>
+                    </select>
+                    <div id="dbExistingPatPreview" class="mt-2 p-2 rounded border border-success-subtle bg-success-subtle bg-opacity-10 small d-none"></div>
+                </div>
+
                 <div id="dbNewPatFields" class="row g-2">
                     <div class="col-12">
                         <label class="form-label small fw-semibold">Patient Full Name *</label>
@@ -128,11 +181,11 @@ include __DIR__ . '/../includes/layout_start.php';
                     </div>
                     <div class="col-6 col-md-4">
                         <label class="form-label small fw-semibold">Age</label>
-                        <input type="number" name="new_patient_age" class="form-control form-control-sm" value="" placeholder="Optional" min="0" max="120">
+                        <input type="number" name="new_patient_age" id="dbNewPatAge" class="form-control form-control-sm" value="" placeholder="Optional" min="0" max="120">
                     </div>
                     <div class="col-6 col-md-4">
                         <label class="form-label small fw-semibold">Gender</label>
-                        <select name="new_patient_gender" class="form-select form-select-sm" data-no-search="1">
+                        <select name="new_patient_gender" id="dbNewPatGender" class="form-select form-select-sm" data-no-search="1">
                             <option value="Male">Male</option>
                             <option value="Female">Female</option>
                             <option value="Other">Other</option>
@@ -170,40 +223,16 @@ include __DIR__ . '/../includes/layout_start.php';
                     </div>
                 </div>
 
-                <div id="dbNewKhataWrap" class="mt-2">
-                    <div class="form-check">
+                <div id="dbNewKhataWrap" class="mt-2 d-flex justify-content-between align-items-center flex-wrap gap-2">
+                    <div class="form-check mb-0">
                         <input class="form-check-input" type="checkbox" name="link_existing_khata" id="dbLinkKhata" value="1" checked>
                         <label class="form-check-label small text-primary fw-semibold" for="dbLinkKhata">
                             Link to existing Patient Khata if same Patient Name/Phone already exists (مریض کے کھاتے میں جوڑیں)
                         </label>
                     </div>
-                </div>
-
-                <div id="dbExistingPatFields" class="d-none">
-                    <input type="text" class="form-control form-control-sm mb-2" placeholder="Search registered patient by name or phone..." data-filter-select="dbExistingPat">
-                    <select name="existing_patient_id" id="dbExistingPat" class="form-select form-select-sm">
-                        <option value="">-- Select Registered Patient (مریض منتخب کریں) --</option>
-                        <?php foreach ($patients as $pt):
-                            $ptDue = (float)($pt['due_balance'] ?? 0);
-                            $ptAgeStr = (!empty($pt['age_years']) && (int)$pt['age_years'] > 0) ? ((int)$pt['age_years'] . ' Y / ' . $pt['gender']) : (string)$pt['gender'];
-                        ?>
-                        <option value="<?= e('P:' . (int)$pt['id']) ?>"
-                                data-name="<?= e($pt['full_name']) ?>"
-                                data-code="<?= e($pt['patient_code']) ?>"
-                                data-age="<?= e((!empty($pt['age_years']) && (int)$pt['age_years'] > 0) ? (string)(int)$pt['age_years'] : '') ?>"
-                                data-gender="<?= e($pt['gender']) ?>"
-                                data-bg="<?= e($pt['blood_group']) ?>"
-                                data-bg-label="<?= e(format_blood_group($pt['blood_group'])) ?>"
-                                data-hosp="<?= (int)($pt['hospital_id'] ?? 0) ?>"
-                                data-hosp-name="<?= e($pt['hospital_name'] ?: 'Walk-In / Direct Counter') ?>"
-                                data-doctor="<?= e($pt['consultant_name'] ?? '') ?>"
-                                data-phone="<?= e($pt['contact_phone'] ?? '') ?>"
-                                data-due="<?= e(number_format($ptDue, 0)) ?>">
-                            <?= e($pt['full_name']) ?> [<?= e($pt['patient_code']) ?>] &bull; <?= e(format_blood_group($pt['blood_group'])) ?> (<?= e($ptAgeStr) ?>)<?= $pt['hospital_name'] ? ' &bull; ' . e($pt['hospital_name']) : '' ?><?= $pt['contact_phone'] ? ' &bull; ' . e($pt['contact_phone']) : '' ?><?= $ptDue > 0 ? ' &bull; Due: PKR ' . number_format($ptDue, 0) : '' ?>
-                        </option>
-                        <?php endforeach; ?>
-                    </select>
-                    <div id="dbExistingPatPreview" class="mt-2 p-2 rounded border bg-light-subtle small d-none"></div>
+                    <button type="button" id="btnQuickSavePatient" class="btn btn-sm btn-success fw-semibold">
+                        <i class="bi bi-person-plus-fill me-1"></i>+ Add Patient to Khata
+                    </button>
                 </div>
 
                 <div class="row g-2 mt-2">
@@ -213,7 +242,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     </div>
                     <div class="col-md-4" id="dbDiagWrap">
                         <label class="form-label small fw-semibold mb-1">Diagnosis / Note</label>
-                        <input type="text" name="new_diagnosis" class="form-control form-control-sm" placeholder="e.g. Dengue / Platelets">
+                        <input type="text" name="new_diagnosis" id="dbNewDiag" class="form-control form-control-sm" placeholder="e.g. Dengue / Platelets">
                     </div>
                     <div class="col-md-4">
                         <label class="form-label small fw-semibold mb-1">Remarks</label>
@@ -458,17 +487,36 @@ document.addEventListener("DOMContentLoaded", function(){
     const newKhata = document.getElementById("dbNewKhataWrap");
     const diagWrap = document.getElementById("dbDiagWrap");
     const newPatName = document.getElementById("dbNewPatName");
+    const newPatAge = document.getElementById("dbNewPatAge");
+    const newPatGender = document.getElementById("dbNewPatGender");
     const patBg = document.getElementById("dbPatBg");
+    const newDiag = document.getElementById("dbNewDiag");
     const exPatSel = document.getElementById("dbExistingPat");
     const exPatPreview = document.getElementById("dbExistingPatPreview");
     const hospSel = document.getElementById("dbHospSelect");
     const hospCustom = document.getElementById("dbCustomHosp");
     const docInput = document.querySelector("input[name=doctor_name]");
+    const btnQuickPat = document.getElementById("btnQuickSavePatient");
+    let wasAutoFilledFromExisting = false;
 
     function escH(s) {
         const d = document.createElement("div");
         d.textContent = String(s || "");
         return d.innerHTML.replace(/"/g, "&quot;");
+    }
+    function setHospitalByIdOrName(hospId, hospName) {
+        if (!hospSel) return;
+        const idStr = String(hospId || "0");
+        const nm = String(hospName || "").trim();
+        if (nm.toLowerCase() === "pvt hospital" || nm.toLowerCase().indexOf("walk-in") === 0 || idStr === "0") {
+            hospSel.value = "0";
+        } else if (hospSel.querySelector("option[value=\"" + idStr + "\"]")) {
+            hospSel.value = idStr;
+        } else {
+            hospSel.value = "0";
+        }
+        hospSel.dispatchEvent(new Event("bbms:sync"));
+        if (typeof syncHospInput === "function") syncHospInput();
     }
     function fillExistingPatientPreview() {
         if (!exPatSel || !exPatPreview) return;
@@ -481,47 +529,149 @@ document.addEventListener("DOMContentLoaded", function(){
         const name = opt.getAttribute("data-name") || "";
         const code = opt.getAttribute("data-code") || "";
         const age = opt.getAttribute("data-age") || "";
-        const gender = opt.getAttribute("data-gender") || "";
-        const bgLbl = opt.getAttribute("data-bg-label") || "";
+        const gender = opt.getAttribute("data-gender") || "Male";
+        const bgVal = opt.getAttribute("data-bg") || "";
+        const bgLbl = opt.getAttribute("data-bg-label") || bgVal;
         const hospId = opt.getAttribute("data-hosp") || "0";
+        const hospName = opt.getAttribute("data-hosp-name") || "Pvt Hospital";
         const doctor = opt.getAttribute("data-doctor") || "";
+        const diag = opt.getAttribute("data-diag") || "";
         const phone = opt.getAttribute("data-phone") || "";
         const due = opt.getAttribute("data-due") || "0";
         const ageSex = age ? (age + " Y / " + gender) : gender;
 
+        // Auto-fill all visible Patient Details inputs directly
+        if (newPatName) newPatName.value = name;
+        if (newPatAge) newPatAge.value = age;
+        if (newPatGender) newPatGender.value = gender;
+        if (patBg) {
+            patBg.value = bgVal;
+            patBg.dispatchEvent(new Event("change"));
+        }
+        setHospitalByIdOrName(hospId, hospName);
+        if (docInput) docInput.value = doctor || "Attending Physician";
+        if (newDiag && diag && diag !== "Hospital Account") newDiag.value = diag;
+        wasAutoFilledFromExisting = true;
+
         exPatPreview.innerHTML = ""
-            + "<div class=\"row g-2\">"
-            + "<div class=\"col-6 col-md-4\"><span class=\"text-muted d-block\">Patient</span><strong>" + escH(name) + "</strong> <small class=\"text-muted\">[" + escH(code) + "]</small></div>"
-            + "<div class=\"col-6 col-md-3\"><span class=\"text-muted d-block\">Age / Sex</span><strong>" + escH(ageSex) + "</strong></div>"
-            + "<div class=\"col-6 col-md-2\"><span class=\"text-muted d-block\">Blood Group</span><span class=\"badge bg-danger\">" + escH(bgLbl) + "</span></div>"
-            + "<div class=\"col-6 col-md-3\"><span class=\"text-muted d-block\">Phone / Due</span><strong>" + escH(phone || "—") + "</strong>" + (due !== "0" ? " <span class=\"text-danger d-block\">Due PKR " + escH(due) + "</span>" : "") + "</div>"
+            + "<div class=\"d-flex justify-content-between align-items-center flex-wrap gap-2\">"
+            + "<div><i class=\"bi bi-person-check-fill text-success me-1\"></i>Loaded from Patient Khata: <strong>" + escH(name) + "</strong> <small class=\"text-muted\">[" + escH(code) + "]</small> &bull; <span class=\"badge bg-danger\">" + escH(bgLbl) + "</span> <span class=\"text-muted\">(" + escH(ageSex) + ")</span></div>"
+            + "<div>" + (phone ? "<span class=\"text-muted me-2\"><i class=\"bi bi-telephone me-1\"></i>" + escH(phone) + "</span>" : "") + (due !== "0" ? "<span class=\"badge bg-danger-subtle text-danger border border-danger-subtle\">Due: PKR " + escH(due) + "</span>" : "") + "</div>"
             + "</div>";
         exPatPreview.classList.remove("d-none");
-
-        if (hospSel && hospId && hospId !== "0") {
-            hospSel.value = hospId;
-            hospSel.dispatchEvent(new Event("bbms:sync"));
-            if (hospCustom) hospCustom.value = "";
-        }
-        if (docInput && doctor) {
-            docInput.value = doctor;
-        }
     }
 
     function syncMode() {
         const isEx = pmEx.checked;
-        newBox.classList.toggle("d-none", isEx);
-        exBox.classList.toggle("d-none", !isEx);
+        if (exBox) exBox.classList.toggle("d-none", !isEx);
         if (newKhata) newKhata.classList.toggle("d-none", isEx);
-        if (diagWrap) diagWrap.classList.toggle("d-none", isEx);
-        if (newPatName) newPatName.required = !isEx;
+        if (newPatName) {
+            newPatName.required = !isEx;
+            newPatName.readOnly = isEx;
+            newPatName.classList.toggle("bg-light", isEx);
+        }
         if (patBg) patBg.required = !isEx;
         if (exPatSel) exPatSel.required = isEx;
-        if (isEx) fillExistingPatientPreview();
+        if (isEx) {
+            fillExistingPatientPreview();
+        } else if (wasAutoFilledFromExisting) {
+            if (newPatName) newPatName.value = "";
+            if (newPatAge) newPatAge.value = "";
+            if (newPatGender) newPatGender.value = "Male";
+            if (patBg) patBg.value = "";
+            if (newDiag) newDiag.value = "";
+            setHospitalByIdOrName("0", "Pvt Hospital");
+            if (docInput) docInput.value = "Attending Physician";
+            wasAutoFilledFromExisting = false;
+        }
     }
     [pmNew, pmEx].forEach(el => el && el.addEventListener("change", syncMode));
     if (exPatSel) exPatSel.addEventListener("change", fillExistingPatientPreview);
     syncMode();
+
+    if (btnQuickPat) {
+        btnQuickPat.addEventListener("click", async function(){
+            const pName = newPatName ? newPatName.value.trim() : "";
+            const pBg = patBg ? patBg.value.trim() : "";
+            if (!pName) { if (newPatName) newPatName.focus(); if (window.bbmsToast) window.bbmsToast("warning", "Please enter Patient Full Name first."); return; }
+            if (!pBg) { if (patBg) patBg.focus(); if (window.bbmsToast) window.bbmsToast("warning", "Please select Patient Blood Group."); return; }
+            const origHtml = btnQuickPat.innerHTML;
+            btnQuickPat.disabled = true;
+            btnQuickPat.textContent = "Saving...";
+            try {
+                const csrfInp = document.querySelector("#directBleedForm input[name=\"csrf_token\"]");
+                const linkChk = document.getElementById("dbLinkKhata");
+                const recPhoneInp = document.querySelector("input[name=receiver_phone]");
+                const fd = new FormData();
+                fd.append("csrf_token", csrfInp ? csrfInp.value : "");
+                fd.append("action", "quick_add_patient");
+                fd.append("new_patient_name", pName);
+                fd.append("new_patient_age", newPatAge ? newPatAge.value : "");
+                fd.append("new_patient_gender", newPatGender ? newPatGender.value : "Male");
+                fd.append("new_patient_blood_group", pBg);
+                fd.append("hospital_id", hospSel ? hospSel.value : "0");
+                fd.append("custom_hospital_name", hospCustom ? hospCustom.value : "");
+                fd.append("doctor_name", docInput ? docInput.value : "");
+                fd.append("new_diagnosis", newDiag ? newDiag.value : "");
+                fd.append("receiver_phone", recPhoneInp ? recPhoneInp.value : "");
+                if (linkChk && linkChk.checked) fd.append("link_existing_khata", "1");
+
+                const resp = await fetch(window.location.href, { method: "POST", body: fd });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok || !data.patient) throw new Error(data.error || "Unable to save patient.");
+
+                if (data.hospital && data.hospital.id && data.hospital.hospital_name.toLowerCase() !== "pvt hospital") {
+                    const hIdStr = String(data.hospital.id);
+                    if (hospSel && !hospSel.querySelector("option[value=\"" + hIdStr + "\"]")) {
+                        const hOpt = document.createElement("option");
+                        hOpt.value = hIdStr;
+                        hOpt.textContent = data.hospital.hospital_name + " [" + data.hospital.hospital_code + "]";
+                        hospSel.appendChild(hOpt);
+                    }
+                    setHospitalByIdOrName(hIdStr, data.hospital.hospital_name);
+                }
+
+                const pt = data.patient;
+                const valKey = "P:" + pt.id;
+                let opt = exPatSel ? exPatSel.querySelector("option[value=\"" + valKey + "\"]") : null;
+                if (exPatSel && !opt) {
+                    opt = document.createElement("option");
+                    opt.value = valKey;
+                    if (exPatSel.options.length > 1) exPatSel.insertBefore(opt, exPatSel.options[1]);
+                    else exPatSel.appendChild(opt);
+                }
+                if (opt) {
+                    const ageTxt = pt.age_years ? (pt.age_years + " Y / " + pt.gender) : pt.gender;
+                    opt.setAttribute("data-name", pt.full_name || "");
+                    opt.setAttribute("data-code", pt.patient_code || "");
+                    opt.setAttribute("data-age", pt.age_years ? String(pt.age_years) : "");
+                    opt.setAttribute("data-gender", pt.gender || "Male");
+                    opt.setAttribute("data-bg", pt.blood_group || "");
+                    opt.setAttribute("data-bg-label", pt.blood_group_label || pt.blood_group || "");
+                    opt.setAttribute("data-hosp", String(pt.hospital_id || 0));
+                    opt.setAttribute("data-hosp-name", pt.hospital_name || "Pvt Hospital");
+                    opt.setAttribute("data-doctor", pt.consultant_name || "");
+                    opt.setAttribute("data-diag", pt.diagnosis || "");
+                    opt.setAttribute("data-phone", pt.contact_phone || "");
+                    opt.setAttribute("data-due", String(Math.round(pt.due_balance || 0)));
+                    opt.textContent = pt.full_name + " [" + pt.patient_code + "] • " + (pt.blood_group_label || pt.blood_group) + " (" + ageTxt + ")" + (pt.hospital_name ? " • " + pt.hospital_name : "");
+                    exPatSel.value = valKey;
+                    exPatSel.dispatchEvent(new Event("bbms:sync"));
+                }
+                if (pmEx) {
+                    pmEx.checked = true;
+                    syncMode();
+                }
+                if (window.bbmsToast) window.bbmsToast("success", (pt.linked ? "Linked existing " : "Saved ") + "Patient \"" + pt.full_name + "\" [" + pt.patient_code + "] to Patient Khata!");
+            } catch (err) {
+                if (window.bbmsToast) window.bbmsToast("danger", err.message || "Error saving patient.");
+                else alert(err.message || "Error saving patient.");
+            } finally {
+                btnQuickPat.disabled = false;
+                btnQuickPat.innerHTML = origHtml;
+            }
+        });
+    }
 
     const hospCustomWrap = document.getElementById("dbCustomHospWrap");
     const btnQuickHosp = document.getElementById("btnQuickSaveHosp");

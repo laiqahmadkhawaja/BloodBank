@@ -456,6 +456,16 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                 'row' => $po,
             ];
         }
+        foreach (($dailyProgress['direct_bleed_rows'] ?? []) as $dbRow) {
+            $ts = (int)strtotime((string)$dbRow['issue_datetime']);
+            $activityTimeline[] = [
+                'sort_ts' => $ts,
+                'sort_seq' => 250000 + (int)$dbRow['issue_id'],
+                'kind' => 'direct_bleed',
+                'is_sep' => false,
+                'row' => $dbRow,
+            ];
+        }
         foreach (($dailyProgress['stock_in_rows'] ?? []) as $pi) {
             $ts = (int)strtotime((string)($pi['collection_datetime'] ?: $pi['created_at']));
             $isSepIn = (($pi['donation_type'] ?? '') === 'Separation Only' || stripos((string)($pi['notes'] ?? ''), 'Separation Only') !== false);
@@ -497,51 +507,69 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
         <div class="table-responsive bbms-scroll-table">
             <table id="dashActivityTable" class="table table-sm table-hover align-middle mb-0 small" data-sortable="1" data-init-sort-col="0" data-init-sort-dir="asc">
                 <thead class="table-light sticky-top">
-                    <tr><th>Time</th><th>Type</th><th>Patient / Source</th><th>Blood / Bags</th><th class="text-end">Amount / Status</th></tr>
+                    <tr><th>Time</th><th>Type</th><th>Patient / Donor / Source</th><th>Blood / Bags</th><th class="text-end">Amount / Status &amp; Action</th></tr>
                 </thead>
                 <tbody>
                     <?php foreach ($activityTimeline as $act):
                         $ts = (int)$act['sort_ts'];
-                        if ($act['kind'] === 'out' || $act['kind'] === 'sep_out'):
+                        if ($act['kind'] === 'out' || $act['kind'] === 'sep_out' || $act['kind'] === 'direct_bleed'):
                             $po = $act['row'];
-                            $typeLabel = $act['is_sep'] ? 'Separation Out' : 'Stock Out';
+                            $isDirectBleed = ($act['kind'] === 'direct_bleed');
+                            $typeLabel = $isDirectBleed ? 'Direct Bleed' : ($act['is_sep'] ? 'Separation Out' : 'Stock Out');
                             $bagsStr = bbms_format_bags_list($po['bags_list'] ?? '');
-                            $filterCat = $act['is_sep'] ? 'sep out' : 'out';
-                            $searchStr = strtolower($typeLabel . ' ' . $po['patient_name'] . ' ' . $po['hospital_name'] . ' ' . $bagsStr . ' ' . ($po['sep_code'] ?? '') . ' ' . date('h:i A', $ts));
+                            $donorStr = trim((string)($po['donor_names'] ?? ''));
+                            $filterCat = $isDirectBleed ? 'direct' : ($act['is_sep'] ? 'sep out' : 'out');
+                            $searchStr = strtolower($typeLabel . ' ' . $po['patient_name'] . ' ' . $po['hospital_name'] . ' ' . $donorStr . ' ' . $bagsStr . ' ' . ($po['sep_code'] ?? '') . ' ' . date('h:i A', $ts));
+                            $issId = (int)$po['issue_id'];
                     ?>
                     <tr class="dash-act-row" data-act-cat="<?= e($filterCat) ?>" data-search="<?= e($searchStr) ?>">
                         <td class="text-nowrap" data-sort-val="<?= $ts ?>"><?= e(date('h:i A', $ts)) ?></td>
                         <td data-sort-val="<?= e($typeLabel) ?>">
+                            <?php if ($isDirectBleed): ?>
+                            <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">Direct Bleed</span>
+                            <?php else: ?>
                             <span class="badge bg-danger-subtle text-danger">Stock Out</span>
                             <?php if ($act['is_sep']): ?><span class="badge bg-warning text-dark ms-1">Separation</span><?php endif; ?>
+                            <?php endif; ?>
                         </td>
                         <td data-sort-val="<?= e(strtolower($po['patient_name'] ?: $po['hospital_name'])) ?>">
                             <div class="fw-semibold"><?= e($po['patient_name']) ?></div>
-                            <small class="text-muted"><?= e($po['hospital_name']) ?><?= !empty($po['sep_code']) ? ' &bull; ' . e($po['sep_code']) : '' ?></small>
+                            <small class="text-muted">
+                                <?= e($po['hospital_name']) ?>
+                                <?= $donorStr !== '' ? ' &bull; Donor: ' . e($donorStr) : '' ?>
+                                <?= !empty($po['sep_code']) ? ' &bull; ' . e($po['sep_code']) : '' ?>
+                            </small>
                         </td>
                         <td data-sort-val="<?= e(strtolower($bagsStr)) ?>"><?= (int)$po['bag_qty'] ?> Bag(s) &bull; <small><?= e($bagsStr) ?></small></td>
                         <td class="text-end fw-semibold" data-sort-val="<?= e(number_format((float)$po['total_amount'], 2, '.', '')) ?>">
                             <div><?= format_money($po['total_amount']) ?><?= (float)$po['balance_amount'] > 0 ? ' <span class="text-danger">(Due ' . format_money($po['balance_amount']) . ')</span>' : '' ?></div>
-                            <?php if (has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
-                            <div class="mt-1 bbms-no-print">
+                            <div class="mt-1 d-flex justify-content-end flex-wrap gap-1 bbms-no-print">
+                                <?php if (!$act['is_sep']): ?>
+                                <a href="<?= e(url('pages/issue_report.php?id=' . $issId)) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" title="Open Cross Match Report & Consent"><i class="bi bi-file-earmark-medical me-1"></i>Report</a>
+                                <?php endif; ?>
+                                <a href="<?= e(url('pages/issue_bill.php?id=' . $issId)) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" title="Open Bill"><i class="bi bi-receipt me-1"></i>Bill</a>
+                                <?php if (!$isDirectBleed && has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
                                 <?= bbms_render_return_issue_form(
-                                    (int)$po['issue_id'],
+                                    $issId,
                                     (string)($po['patient_name'] ?: $po['hospital_name']),
                                     '<input type="hidden" name="progress_date" value="' . e($progressDate) . '">',
                                     'btn btn-sm btn-outline-danger py-0 px-2'
                                 ) ?>
+                                <?php endif; ?>
                             </div>
-                            <?php endif; ?>
                         </td>
                     </tr>
                     <?php elseif ($act['kind'] === 'in' || $act['kind'] === 'sep_in'):
                             $pi = $act['row'];
                             $piBg = $pi['confirmed_blood_group'] ?: $pi['initial_blood_group'];
                             $dispBagPi = bbms_display_bag_no($pi['barcode'] ?? '');
+                            $linkedPat = trim((string)($pi['linked_patient_name'] ?? ''));
+                            $linkedHosp = trim((string)($pi['linked_hospital_name'] ?? ''));
+                            $linkedIssId = (int)($pi['linked_issue_id'] ?? 0);
                             $srcLbl = $act['is_sep'] ? 'Separation Only' : ($pi['donor_type'] === 'External Purchase' ? 'Purchase' : 'Donor');
                             $typeLabel = $act['is_sep'] ? 'Separation In' : 'Stock In';
                             $filterCat = $act['is_sep'] ? 'sep in' : 'in';
-                            $searchStr = strtolower($typeLabel . ' ' . $pi['source_name'] . ' ' . $srcLbl . ' ' . $piBg . ' ' . $pi['comp_short'] . ' ' . $dispBagPi . ' ' . date('h:i A', $ts));
+                            $searchStr = strtolower($typeLabel . ' ' . $linkedPat . ' ' . $linkedHosp . ' ' . $pi['source_name'] . ' ' . $srcLbl . ' ' . $piBg . ' ' . $pi['comp_short'] . ' ' . $dispBagPi . ' ' . date('h:i A', $ts));
                     ?>
                     <tr class="dash-act-row" data-act-cat="<?= e($filterCat) ?>" data-search="<?= e($searchStr) ?>">
                         <td class="text-nowrap" data-sort-val="<?= $ts ?>"><?= e(date('h:i A', $ts)) ?></td>
@@ -549,15 +577,36 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                             <span class="badge bg-primary-subtle text-primary">Stock In</span>
                             <?php if ($act['is_sep']): ?><span class="badge bg-warning text-dark ms-1">Separation</span><?php endif; ?>
                         </td>
-                        <td data-sort-val="<?= e(strtolower($pi['source_name'])) ?>">
+                        <td data-sort-val="<?= e(strtolower($linkedPat !== '' ? $linkedPat : $pi['source_name'])) ?>">
+                            <?php if ($linkedPat !== ''): ?>
+                            <div class="fw-semibold"><?= e($linkedPat) ?> <small class="text-muted fw-normal">(<?= e($linkedHosp ?: 'Pvt Hospital') ?>)</small></div>
+                            <small class="text-muted">Donor: <?= e($pi['source_name']) ?> &bull; Kept in Stock</small>
+                            <?php else: ?>
                             <div class="fw-semibold"><?= e($pi['source_name']) ?></div>
                             <small class="text-muted"><?= e($srcLbl) ?></small>
+                            <?php endif; ?>
                         </td>
                         <td data-sort-val="<?= e(strtolower($piBg . ' ' . $pi['comp_short'])) ?>">
                             <?= blood_group_badge($piBg) ?> <span class="badge bg-light text-dark border"><?= e($pi['comp_short']) ?></span>
                             <?= $dispBagPi !== '' ? '<small class="text-muted ms-1">' . e($dispBagPi) . '</small>' : '' ?>
                         </td>
-                        <td class="text-end" data-sort-val="<?= e($pi['inventory_status']) ?>"><?= status_badge($pi['inventory_status']) ?></td>
+                        <td class="text-end" data-sort-val="<?= e($pi['inventory_status']) ?>">
+                            <div><?= status_badge($pi['inventory_status']) ?></div>
+                            <div class="mt-1 d-flex justify-content-end flex-wrap gap-1 bbms-no-print">
+                                <?php if ($linkedIssId > 0): ?>
+                                <a href="<?= e(url('pages/issue_report.php?id=' . $linkedIssId)) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" title="Open Cross Match Report & Bill"><i class="bi bi-file-earmark-medical me-1"></i>Report</a>
+                                <a href="<?= e(url('pages/issue_bill.php?id=' . $linkedIssId)) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" title="Open Bill"><i class="bi bi-receipt me-1"></i>Bill</a>
+                                <?php elseif ($pi['donor_type'] === 'External Purchase'): ?>
+                                <a href="<?= e(url('pages/party_ledger.php?mode=supplier&key=' . urlencode((string)$pi['source_name']))) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" title="Open Supplier Party Khata"><i class="bi bi-journal-text me-1"></i>Bill / Khata</a>
+                                <a href="<?= e(url('pages/inventory.php?view=' . (int)$pi['id'])) ?>" class="btn btn-sm btn-outline-secondary py-0 px-2" title="View Bag Details"><i class="bi bi-box-arrow-up-right"></i></a>
+                                <?php elseif ($act['is_sep']): ?>
+                                <a href="<?= e(url('pages/separation_only.php')) ?>" class="btn btn-sm btn-outline-warning text-dark py-0 px-2" title="Open Separation Only"><i class="bi bi-layers-half me-1"></i>Details</a>
+                                <a href="<?= e(url('pages/inventory.php?view=' . (int)$pi['id'])) ?>" class="btn btn-sm btn-outline-secondary py-0 px-2" title="View Bag Details"><i class="bi bi-box-arrow-up-right"></i></a>
+                                <?php else: ?>
+                                <a href="<?= e(url('pages/inventory.php?view=' . (int)$pi['id'])) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" title="Open Bag Report / Testing Details"><i class="bi bi-box-arrow-up-right me-1"></i>View Bag</a>
+                                <?php endif; ?>
+                            </div>
+                        </td>
                     </tr>
                     <?php else:
                             $sp = $act['row'];
@@ -571,7 +620,12 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                             <small class="text-muted"><?= e($sp['sep_code']) ?></small>
                         </td>
                         <td><?= (int)$sp['quantity'] ?> Bag(s) &bull; <small>Resv: <?= e($sp['reserved_components'] ?: 'None') ?></small></td>
-                        <td class="text-end fw-semibold" data-sort-val="<?= e(number_format((float)$sp['fee_amount'], 2, '.', '')) ?>"><?= format_money($sp['fee_amount']) ?> <small class="text-muted">(<?= e($sp['payment_method']) ?>)</small></td>
+                        <td class="text-end fw-semibold" data-sort-val="<?= e(number_format((float)$sp['fee_amount'], 2, '.', '')) ?>">
+                            <div><?= format_money($sp['fee_amount']) ?> <small class="text-muted">(<?= e($sp['payment_method']) ?>)</small></div>
+                            <div class="mt-1 bbms-no-print">
+                                <a href="<?= e(url('pages/separation_only.php')) ?>" class="btn btn-sm btn-outline-dark py-0 px-2"><i class="bi bi-layers-half me-1"></i>Open</a>
+                            </div>
+                        </td>
                     </tr>
                     <?php endif; endforeach;
                     if (empty($activityTimeline)): ?>
