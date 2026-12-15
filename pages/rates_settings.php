@@ -21,8 +21,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         db_begin();
         try {
             $compPrices = $_POST['comp_price'] ?? [];
+            $compShelves = $_POST['comp_shelf'] ?? [];
             foreach ($compPrices as $compId => $price) {
-                db_exec("UPDATE blood_components SET default_price = ? WHERE id = ?", [max(0, (float)$price), (int)$compId], 'di');
+                $cid = (int)$compId;
+                $shelfDays = isset($compShelves[$compId]) ? max(1, min(730, (int)$compShelves[$compId])) : null;
+                if ($shelfDays !== null) {
+                    db_exec("UPDATE blood_components SET default_price = ?, default_shelf_life_days = ? WHERE id = ?", [max(0, (float)$price), $shelfDays, $cid], 'dii');
+                } else {
+                    db_exec("UPDATE blood_components SET default_price = ? WHERE id = ?", [max(0, (float)$price), $cid], 'di');
+                }
             }
 
             $bgDisplayFmt = in_array($_POST['blood_group_display_format'] ?? 've', ['ve', 'pos_neg', 'symbol'], true)
@@ -85,17 +92,17 @@ include __DIR__ . '/../includes/layout_start.php';
     <div class="row g-3">
         <div class="col-lg-6">
             <div class="bbms-card p-4 h-100">
-                <h6 class="fw-bold mb-3"><i class="bi bi-cash-coin text-danger me-2"></i>1. Component Base Sale Rates (<?= e(setting('currency_symbol', 'PKR')) ?>)</h6>
-                <p class="small text-muted mb-3">Final Sale Price per Bag = <strong>Component Base Rate</strong> + <strong>Screening Method Rate</strong>.</p>
+                <h6 class="fw-bold mb-3"><i class="bi bi-cash-coin text-danger me-2"></i>1. Component Base Sale Rates &amp; Shelf Life (<?= e(setting('currency_symbol', 'PKR')) ?>)</h6>
+                <p class="small text-muted mb-3">Final Sale Price per Bag = <strong>Component Base Rate</strong> + <strong>Screening Rate</strong>. <strong>Shelf Life (Days)</strong> automatically sets new stock Expiry Date (<code>Entry Date + Days</code>).</p>
                 <div class="table-responsive mb-3">
                     <table class="table table-sm align-middle">
-                        <thead><tr><th>Component</th><th>Code</th><th>Shelf Life</th><th style="width:140px;">Base Rate</th></tr></thead>
+                        <thead><tr><th>Component</th><th>Code</th><th style="width:110px;">Shelf Life (Days)</th><th style="width:130px;">Base Rate</th></tr></thead>
                         <tbody>
                             <?php foreach ($components as $cp): ?>
                             <tr>
                                 <td class="fw-semibold"><?= e($cp['name']) ?></td>
                                 <td><code><?= e($cp['short_code']) ?></code></td>
-                                <td><?= (int)$cp['default_shelf_life_days'] ?> days</td>
+                                <td><input type="number" min="1" max="730" name="comp_shelf[<?= (int)$cp['id'] ?>]" class="form-control form-control-sm" value="<?= (int)$cp['default_shelf_life_days'] ?>"></td>
                                 <td><input type="number" step="0.01" min="0" name="comp_price[<?= (int)$cp['id'] ?>]" class="form-control form-control-sm" value="<?= e($cp['default_price']) ?>"></td>
                             </tr>
                             <?php endforeach; ?>

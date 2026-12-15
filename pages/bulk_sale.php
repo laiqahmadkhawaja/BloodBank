@@ -61,6 +61,7 @@ $hospitals = $formData['hospitals'];
 $recentIssues = $formData['recentIssues'];
 
 $initMode = (($_GET['mode'] ?? '') === 'new') ? 'bulk_sale' : 'existing';
+$preselectUnitId = max(0, (int)($_GET['unit_id'] ?? 0));
 if (empty($hospitals) && empty($patients)) {
     $initMode = 'bulk_sale';
 }
@@ -247,10 +248,10 @@ include __DIR__ . '/../includes/layout_start.php';
                             </tr>
                         </thead>
                         <tbody>
-                            <?php foreach ($availableUnits as $au): $dispBag = $au['_bag_no']; ?>
-                            <tr class="bag-row" data-bg="<?= e($au['_bg']) ?>" data-search="<?= e(strtolower(($dispBag !== '' ? $dispBag : 'no bag') . ' ' . $au['_bg'] . ' ' . format_blood_group($au['_bg']) . ' ' . $au['comp_code'] . ' ' . $au['_method'])) ?>">
+                            <?php foreach ($availableUnits as $au): $dispBag = $au['_bag_no']; $isPreUnit = ($preselectUnitId > 0 && (int)$au['id'] === $preselectUnitId); ?>
+                            <tr class="bag-row<?= $isPreUnit ? ' table-primary' : '' ?>" data-bg="<?= e($au['_bg']) ?>" data-search="<?= e(strtolower(($dispBag !== '' ? $dispBag : 'no bag') . ' ' . $au['_bg'] . ' ' . format_blood_group($au['_bg']) . ' ' . $au['comp_code'] . ' ' . $au['_method'])) ?>">
                                 <td>
-                                    <input type="checkbox" class="form-check-input bag-chk" name="unit_ids[]" value="<?= (int)$au['id'] ?>" data-price="<?= e($au['_price']) ?>">
+                                    <input type="checkbox" class="form-check-input bag-chk" name="unit_ids[]" value="<?= (int)$au['id'] ?>" data-price="<?= e($au['_price']) ?>" <?= $isPreUnit ? 'checked' : '' ?>>
                                 </td>
                                 <td><?= $dispBag !== '' ? '<code>' . e($dispBag) . '</code>' : '<span class="text-muted">—</span>' ?></td>
                                 <td><?= blood_group_badge($au['_bg']) ?></td>
@@ -483,6 +484,11 @@ document.addEventListener("DOMContentLoaded", function(){
         const cb = tr.querySelector(".bag-chk");
         if (cb) { cb.checked = !cb.checked; netEdited = false; recalc(); }
     });
+    if (document.querySelector(".bag-chk:checked")) {
+        recalc();
+        const firstCheckedRow = document.querySelector(".bag-chk:checked").closest("tr");
+        if (firstCheckedRow) firstCheckedRow.scrollIntoView({ block: "nearest" });
+    }
 });
 </script>';
 include __DIR__ . '/../includes/layout_end.php';

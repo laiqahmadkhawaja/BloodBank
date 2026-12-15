@@ -59,6 +59,7 @@ $hospitals = $formData['hospitals'];
 $recentIssues = $formData['recentIssues'];
 $initMode = in_array($_GET['mode'] ?? '', ['new', 'existing'], true) ? $_GET['mode'] : 'new';
 $preselectParty = trim((string)($_GET['party'] ?? ''));
+$preselectUnitId = max(0, (int)($_GET['unit_id'] ?? 0));
 $openAddParty = !empty($_GET['add_party']);
 
 $linkedRequestId = max(0, (int)($_GET['request_id'] ?? 0));
@@ -314,10 +315,10 @@ include __DIR__ . '/../includes/layout_start.php';
                             </tr>
                         </thead>
                         <tbody>
-                            <?php foreach ($availableUnits as $au): $dispBag = bbms_display_bag_no($au['barcode']); ?>
-                            <tr class="bag-row" data-bg="<?= e($au['_bg']) ?>" data-search="<?= e(strtolower(($dispBag !== '' ? $dispBag : 'no bag') . ' ' . $au['_bg'] . ' ' . format_blood_group($au['_bg']) . ' ' . $au['comp_code'] . ' ' . $au['_method'])) ?>">
+                            <?php foreach ($availableUnits as $au): $dispBag = bbms_display_bag_no($au['barcode']); $isPreUnit = ($preselectUnitId > 0 && (int)$au['id'] === $preselectUnitId); ?>
+                            <tr class="bag-row<?= $isPreUnit ? ' table-primary' : '' ?>" data-bg="<?= e($au['_bg']) ?>" data-search="<?= e(strtolower(($dispBag !== '' ? $dispBag : 'no bag') . ' ' . $au['_bg'] . ' ' . format_blood_group($au['_bg']) . ' ' . $au['comp_code'] . ' ' . $au['_method'])) ?>">
                                 <td>
-                                    <input type="checkbox" class="form-check-input bag-chk" name="unit_ids[]" value="<?= (int)$au['id'] ?>"
+                                    <input type="checkbox" class="form-check-input bag-chk" name="unit_ids[]" value="<?= (int)$au['id'] ?>" <?= $isPreUnit ? 'checked' : '' ?>
                                            data-price="<?= e($au['_price']) ?>"
                                            data-bg="<?= e($au['_bg']) ?>"
                                            data-comp="<?= e($au['comp_code']) ?>"
@@ -762,6 +763,11 @@ document.addEventListener("DOMContentLoaded", function(){
         const cb = tr.querySelector(".bag-chk");
         if (cb) { cb.checked = !cb.checked; netEdited = false; recalcTotals(); syncSelectedBagsDetails(); }
     });
+    if (document.querySelector(".bag-chk:checked")) {
+        recalcTotals();
+        const firstCheckedRow = document.querySelector(".bag-chk:checked").closest("tr");
+        if (firstCheckedRow) firstCheckedRow.scrollIntoView({ block: "nearest" });
+    }
     syncSelectedBagsDetails();
 });
 </script>';

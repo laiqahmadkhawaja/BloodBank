@@ -7,7 +7,7 @@
 </div><!-- /.bbms-shell -->
 <script src="<?= e(url('assets/vendor/bootstrap.bundle.min.js')) ?>"></script>
 <script src="<?= e(url('assets/vendor/qrcode.min.js')) ?>"></script>
-<script src="<?= e(url('assets/js/app.js')) ?>"></script>
+<script src="<?= e(url('assets/js/app.js')) ?>?v=<?= @filemtime(__DIR__ . '/../assets/js/app.js') ?: '1' ?>"></script>
 <?php if (!empty($extra_scripts)): ?>
     <?= $extra_scripts ?>
 <?php endif; ?>

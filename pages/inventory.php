@@ -330,8 +330,9 @@ if ($barcodeFilter !== '') {
 }
 if ($expWindow === 'today') {
     $where[] = "bu.expiry_date = CURDATE() AND bu.inventory_status IN ('Available','Reserved')";
-} elseif (in_array($expWindow, ['3', '7', '30'], true)) {
-    $where[] = "bu.expiry_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL " . (int)$expWindow . " DAY) AND bu.inventory_status IN ('Available','Reserved')";
+} elseif (ctype_digit($expWindow) && (int)$expWindow > 0) {
+    $expDaysInt = min(3650, (int)$expWindow);
+    $where[] = "bu.expiry_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL {$expDaysInt} DAY) AND bu.inventory_status IN ('Available','Reserved')";
 }
 $whereSql = implode(' AND ', $where);
 
@@ -378,57 +379,62 @@ $page_actions = has_perm('inventory.export') ? '<a href="' . e(url('pages/invent
 include __DIR__ . '/../includes/layout_start.php';
 ?>
 
-<?php if ($exp3 > 0 || $exp7 > 0): ?>
+<?php if ($exp3 > 0 || $exp7 > 0 || $expWindow !== ''): ?>
 <div class="alert alert-warning d-flex justify-content-between align-items-center flex-wrap gap-2 small mb-3">
     <div><i class="bi bi-hourglass-split me-1"></i><strong>Expiry Watch:</strong> <?= $exp3 ?> unit(s) expiring within 3 days &bull; <?= $exp7 ?> unit(s) expiring within 7 days.</div>
-    <div class="d-flex gap-1">
-        <a href="<?= e(url('pages/inventory.php?expiring=3&sort=fefo')) ?>" class="btn btn-sm btn-warning">View 3-Day</a>
-        <a href="<?= e(url('pages/inventory.php?expiring=7&sort=fefo')) ?>" class="btn btn-sm btn-outline-dark">View 7-Day</a>
+    <div class="d-flex gap-1 flex-wrap">
+        <a href="<?= e(url('pages/inventory.php?expiring=3&sort=fefo')) ?>" class="btn btn-sm <?= $expWindow === '3' ? 'btn-dark' : 'btn-warning' ?>">View 3-Day</a>
+        <a href="<?= e(url('pages/inventory.php?expiring=7&sort=fefo')) ?>" class="btn btn-sm <?= $expWindow === '7' ? 'btn-dark' : 'btn-outline-dark' ?>">View 7-Day</a>
+        <a href="<?= e(url('pages/inventory.php?expiring=15&sort=fefo')) ?>" class="btn btn-sm <?= $expWindow === '15' ? 'btn-dark' : 'btn-outline-dark' ?>">View 15-Day</a>
     </div>
 </div>
 <?php endif; ?>
 
 <div class="bbms-card p-3 mb-3">
     <form method="get" class="row g-2 align-items-end">
-        <div class="col-md-2">
-            <label class="form-label small fw-semibold">Barcode / Donor / Don #</label>
-            <input type="text" name="barcode" class="form-control form-control-sm" value="<?= e($barcodeFilter) ?>" placeholder="BB-26-...">
+        <div class="col-6 col-md-2">
+            <label class="form-label small fw-semibold">Bag # / Donor / Don #</label>
+            <input type="text" name="barcode" class="form-control form-control-sm" value="<?= e($barcodeFilter) ?>" placeholder="Bag # or Don...">
         </div>
-        <div class="col-md-2">
+        <div class="col-6 col-md-2">
             <label class="form-label small fw-semibold">Blood Group</label>
-            <select name="blood_group" class="form-select form-select-sm">
+            <select name="blood_group" class="form-select form-select-sm" data-no-search="1">
                 <option value="">All</option>
                 <?php foreach ($bloodGroups as $bg): ?>
                 <option value="<?= e($bg) ?>" <?= $bgFilter === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option>
                 <?php endforeach; ?>
             </select>
         </div>
-        <div class="col-md-2">
+        <div class="col-6 col-md-2">
             <label class="form-label small fw-semibold">Component</label>
-            <select name="component_id" class="form-select form-select-sm">
+            <select name="component_id" class="form-select form-select-sm" data-no-search="1">
                 <option value="0">All</option>
                 <?php foreach ($components as $cp): ?>
                 <option value="<?= (int)$cp['id'] ?>" <?= $compFilter === (int)$cp['id'] ? 'selected' : '' ?>><?= e($cp['name']) ?></option>
                 <?php endforeach; ?>
             </select>
         </div>
-        <div class="col-md-2">
+        <div class="col-6 col-md-2">
             <label class="form-label small fw-semibold">Status</label>
-            <select name="status" class="form-select form-select-sm">
+            <select name="status" class="form-select form-select-sm" data-no-search="1">
                 <option value="">All Statuses</option>
                 <?php foreach (['Available','Reserved','Testing Pending','Quarantine','Processing','Issued','Returned Pending Inspection','Discard Pending','Discarded','Expired','Recalled','Transferred'] as $st): ?>
                 <option value="<?= $st ?>" <?= $statusFilter === $st ? 'selected' : '' ?>><?= $st ?></option>
                 <?php endforeach; ?>
             </select>
         </div>
-        <div class="col-md-2">
-            <label class="form-label small fw-semibold">Order / Expiry</label>
-            <select name="sort" class="form-select form-select-sm">
-                <option value="fefo" <?= $sortMode === 'fefo' ? 'selected' : '' ?>>FEFO (Earliest Expiry)</option>
-                <option value="newest" <?= $sortMode === 'newest' ? 'selected' : '' ?>>Newest First</option>
+        <div class="col-6 col-md-1">
+            <label class="form-label small fw-semibold" title="Show stock expiring within N days">Exp &le; Days</label>
+            <input type="number" min="1" max="3650" name="expiring" class="form-control form-control-sm" value="<?= ctype_digit($expWindow) ? e($expWindow) : '' ?>" placeholder="e.g. 10">
+        </div>
+        <div class="col-6 col-md-1">
+            <label class="form-label small fw-semibold">Order</label>
+            <select name="sort" class="form-select form-select-sm" data-no-search="1">
+                <option value="fefo" <?= $sortMode === 'fefo' ? 'selected' : '' ?>>FEFO</option>
+                <option value="newest" <?= $sortMode === 'newest' ? 'selected' : '' ?>>Newest</option>
             </select>
         </div>
-        <div class="col-md-2 d-flex gap-1">
+        <div class="col-12 col-md-2 d-flex gap-1">
             <button type="submit" class="btn btn-sm btn-blood flex-fill">Filter</button>
             <a href="<?= e(url('pages/inventory.php')) ?>" class="btn btn-sm btn-outline-secondary">Reset</a>
         </div>
@@ -470,13 +476,26 @@ include __DIR__ . '/../includes/layout_start.php';
                         <strong><?= format_date($u['expiry_date']) ?></strong>
                         <?php if ($daysLeft < 0): ?>
                             <div class="text-danger fw-semibold">Expired</div>
-                        <?php elseif ($daysLeft <= 7): ?>
-                            <div class="text-warning fw-semibold"><?= $daysLeft ?>d left</div>
+                        <?php elseif ($daysLeft <= 15): ?>
+                            <div class="<?= $daysLeft <= 7 ? 'text-warning' : 'text-info-emphasis' ?> fw-semibold"><?= $daysLeft ?>d left</div>
                         <?php endif; ?>
                     </td>
                     <td><?= status_badge($u['inventory_status']) ?></td>
                     <td>
-                        <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="btn btn-sm btn-outline-primary">Trace</a>
+                        <div class="d-inline-flex gap-1 align-items-center">
+                            <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="btn btn-sm btn-outline-primary py-0 px-2">Trace</a>
+                            <?php if ($u['inventory_status'] === 'Available' && $daysLeft >= 0 && has_perm('issues.view')): ?>
+                            <button type="button"
+                                    class="btn btn-sm btn-blood py-0 px-2 btn-inv-issue"
+                                    data-unit-id="<?= (int)$u['id'] ?>"
+                                    data-bag-label="<?= e($invBag !== '' ? $invBag : ($u['donation_code'] . ' (No Bag #)')) ?>"
+                                    data-group="<?= e(format_blood_group($u['confirmed_blood_group'] ?: $u['initial_blood_group'])) ?>"
+                                    data-comp="<?= e($u['short_code']) ?>"
+                                    data-expiry="<?= e(format_date($u['expiry_date'])) ?>">
+                                Issue
+                            </button>
+                            <?php endif; ?>
+                        </div>
                     </td>
                 </tr>
             <?php endforeach; endif; ?>
@@ -486,4 +505,52 @@ include __DIR__ . '/../includes/layout_start.php';
     <div class="p-3 pt-0"><?= render_pagination($pg, 'pages/inventory.php') ?></div>
 </div>
 
-<?php include __DIR__ . '/../includes/layout_end.php'; ?>
+<!-- Bag Issue Type Choice Modal -->
+<div class="modal fade" id="invIssueModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-sm">
+        <div class="modal-content">
+            <div class="modal-header py-2">
+                <h6 class="modal-title fw-bold"><i class="bi bi-droplet-half text-danger me-1"></i>Issue Blood Bag</h6>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body p-3">
+                <div class="small bg-light border rounded p-2 mb-3">
+                    <div>Bag: <strong id="invIssueBagLbl">—</strong></div>
+                    <div class="text-muted">Group: <strong id="invIssueGrpLbl">—</strong> &bull; <span id="invIssueCompLbl">—</span> &bull; Exp: <span id="invIssueExpLbl">—</span></div>
+                </div>
+                <div class="d-grid gap-2">
+                    <a href="#" id="invGoPatientIssue" class="btn btn-blood fw-semibold">
+                        <i class="bi bi-file-earmark-medical me-1"></i>Single Patient Issue &amp; Report
+                    </a>
+                    <a href="#" id="invGoBulkSale" class="btn btn-outline-dark fw-semibold">
+                        <i class="bi bi-truck me-1"></i>Bulk Stock Out / Party Sale
+                    </a>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<?php
+$extra_scripts = '<script>
+document.addEventListener("DOMContentLoaded", function(){
+    const modalEl = document.getElementById("invIssueModal");
+    if (!modalEl || typeof bootstrap === "undefined") return;
+    const modal = new bootstrap.Modal(modalEl);
+    const patBase = ' . json_encode(url('pages/quick_issue.php?unit_id=')) . ';
+    const bulkBase = ' . json_encode(url('pages/bulk_sale.php?unit_id=')) . ';
+    document.querySelectorAll(".btn-inv-issue").forEach(function(btn){
+        btn.addEventListener("click", function(){
+            const uid = btn.getAttribute("data-unit-id") || "";
+            document.getElementById("invIssueBagLbl").textContent = btn.getAttribute("data-bag-label") || "";
+            document.getElementById("invIssueGrpLbl").textContent = btn.getAttribute("data-group") || "";
+            document.getElementById("invIssueCompLbl").textContent = btn.getAttribute("data-comp") || "";
+            document.getElementById("invIssueExpLbl").textContent = btn.getAttribute("data-expiry") || "";
+            document.getElementById("invGoPatientIssue").href = patBase + encodeURIComponent(uid);
+            document.getElementById("invGoBulkSale").href = bulkBase + encodeURIComponent(uid);
+            modal.show();
+        });
+    });
+});
+</script>';
+include __DIR__ . '/../includes/layout_end.php'; ?>

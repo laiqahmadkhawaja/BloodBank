@@ -17,26 +17,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if ($postAction === 'start_shift') {
         try {
-            $staffId = (int)($_POST['shift_staff_id'] ?? $uid);
             $shiftSlotKey = trim((string)($_POST['shift_slot_key'] ?? ''));
-            $shiftPassword = (string)($_POST['shift_password'] ?? '');
             $openingCash = max(0.0, (float)($_POST['opening_cash'] ?? 0));
             $notes = trim((string)($_POST['shift_notes'] ?? ''));
 
-            if ($shiftPassword === '') {
-                throw new RuntimeException('Please enter your Password to start shift and mark attendance.');
-            }
             $staffUser = db_fetch_one(
-                "SELECT id, full_name, username, password_hash, status FROM users WHERE id = ? AND is_deleted = 0 LIMIT 1",
-                [$staffId],
+                "SELECT id, full_name, username, status FROM users WHERE id = ? AND is_deleted = 0 LIMIT 1",
+                [$uid],
                 'i'
             );
             if (!$staffUser || $staffUser['status'] !== 'active') {
-                throw new RuntimeException('Selected staff account is not active.');
-            }
-            if (!password_verify($shiftPassword, (string)$staffUser['password_hash'])) {
-                audit_log('SHIFT_AUTH_FAILED', 'reports', $staffId, (string)$staffUser['username']);
-                throw new RuntimeException('Incorrect password for ' . $staffUser['full_name'] . '. Please try again.');
+                throw new RuntimeException('Your user account is not active.');
             }
 
             $shiftId = bbms_start_daily_shift((int)$staffUser['id'], (string)$staffUser['full_name'], $openingCash, $notes, $shiftSlotKey);
@@ -61,12 +52,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $shiftId = (int)($_POST['shift_id'] ?? 0);
             $handoverTo = trim((string)($_POST['handover_to'] ?? ''));
             $notes = trim((string)($_POST['handover_notes'] ?? ''));
+            if ($handoverTo === '') {
+                throw new RuntimeException('Please select the next employee to hand over this shift to.');
+            }
             $closed = bbms_close_daily_shift($shiftId, $uid, $handoverTo, $notes);
+            logout_user();
+            session_start();
             set_flash(
                 'success',
-                "Shift {$closed['shift_code']} closed & handed over (Checkout " . date('h:i A') . "). Closing Cash in Hand: " . format_money($closed['closing_cash']) . ". Counter is reset to 0 for the next shift."
+                "Shift {$closed['shift_code']} closed & handed over to {$handoverTo} (Closing Cash: " . format_money($closed['closing_cash']) . "). You have been signed out — next operator please sign in to start the new shift."
             );
-            redirect('pages/daily_report.php');
+            redirect('login.php');
         } catch (Throwable $e) {
             set_flash('danger', $e->getMessage());
             redirect('pages/daily_report.php');
@@ -109,6 +105,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         try {
             $expId = (int)($_POST['expense_id'] ?? 0);
             $activeShift = bbms_get_open_shift();
+            if (!$activeShift) {
+                throw new RuntimeException('Cannot remove Daily Expense when no duty shift is active.');
+            }
             $expRow = db_fetch_one("SELECT * FROM expenses WHERE id = ? AND category = 'Daily Expense' AND is_deleted = 0", [$expId], 'i');
             if (!$expRow) {
                 throw new RuntimeException('Daily expense entry not found.');
@@ -160,6 +159,8 @@ if ($requestedShiftId > 0) {
 }
 
 $useShiftMode = ($scope === 'shift' && $selectedShift !== null);
+$isClosedShiftView = ($useShiftMode && ($selectedShift['status'] ?? '') === 'Closed');
+$isReadOnlyReport = $isClosedShiftView;
 $sinceDt = $useShiftMode ? $selectedShift['started_at'] : null;
 $untilDt = $useShiftMode ? ($selectedShift['ended_at'] ?: null) : null;
 $openingCash = $useShiftMode ? (float)$selectedShift['opening_cash'] : 0.0;
@@ -239,7 +240,10 @@ foreach ($dailyExpenseRows as $de) {
     $dailyExpenseTotal += (float)$de['amount'];
 }
 
-$consumableItems = bbms_get_consumables();
+$consumableItems = $awaitingShiftStart ? [] : bbms_get_consumables();
+$labSummary = $awaitingShiftStart
+    ? null
+    : bbms_lab_get_summary($reportDate, $sinceDt, $untilDt, $useShiftMode ? (int)$selectedShift['id'] : null);
 $consShiftMov = [];
 foreach ($summary['consumable_movements'] as $cm) {
     $cid = (int)$cm['consumable_id'];
@@ -287,7 +291,7 @@ $page_subtitle = 'اسٹاک ہینڈ اوور، حاضری اور روزمرہ 
 $breadcrumbs = [['label' => 'Daily Stock Report']];
 $page_actions = '<div class="d-flex gap-2 flex-wrap bbms-no-print">'
     . '<a href="' . e(url('pages/simple_reports.php?tab=due')) . '" class="btn btn-sm btn-outline-primary"><i class="bi bi-exclamation-circle me-1"></i>Due &amp; Sales Reports</a>'
-    . '<button type="button" onclick="window.print()" class="btn btn-sm btn-dark"><i class="bi bi-printer me-1"></i>Print Handover Sheet</button>'
+    . ($awaitingShiftStart ? '' : '<button type="button" onclick="window.print()" class="btn btn-sm btn-dark"><i class="bi bi-printer me-1"></i>Print Handover Sheet</button>')
     . '</div>';
 
 include __DIR__ . '/../includes/layout_start.php';
@@ -301,7 +305,9 @@ include __DIR__ . '/../includes/layout_start.php';
     .bbms-card-header { padding: 4px 8px !important; font-size: 10.5px !important; }
     #drPrintHeader h5 { font-size: 13px !important; }
     #drPrintHeader .small { font-size: 9.5px !important; }
-    #drStockMatrix th, #drStockMatrix td { padding: 2px 6px !important; font-size: 10px !important; line-height: 1.2 !important; }
+    #drStockMatrixGrid .bbms-blood-tile { padding: 5px 6px !important; }
+    #drStockMatrixGrid .dr-bg-row { display: grid !important; grid-template-columns: repeat(4, 1fr) !important; gap: 4px !important; }
+    #drStockMatrixGrid .dr-bg-col { width: 100% !important; max-width: 100% !important; padding: 0 !important; margin: 0 !important; }
     #drStockMatrix .badge { font-size: 8.5px !important; padding: 1px 4px !important; }
     #drConsumablesHandover .p-2 { padding: 5px 7px !important; }
     #drConsumablesHandover .row { display: grid !important; grid-template-columns: repeat(auto-fit, minmax(72px, 1fr)) !important; gap: 4px !important; margin: 0 !important; }
@@ -323,8 +329,22 @@ include __DIR__ . '/../includes/layout_start.php';
 
 <!-- Duty Shift / Password Attendance & Handover Card (Top Priority) -->
 <div class="bbms-card p-3 mb-3 border bbms-no-print <?= $openShift ? 'border-primary' : 'border-secondary-subtle' ?>">
-    <?php if ($openShift): ?>
-    <div class="d-flex justify-content-between align-items-start flex-wrap gap-3">
+    <?php if ($isClosedShiftView): ?>
+    <div class="alert alert-info py-2 px-3 mb-0 small d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <div>
+            <span class="badge bg-dark me-1">READ-ONLY ARCHIVE</span>
+            <strong>Closed Shift:</strong> <?= e($selectedShift['shift_code']) ?> — <?= e($selectedShift['staff_name']) ?>
+            <?php if (!empty($selectedShift['shift_slot'])): ?> &bull; <?= e($selectedShift['shift_slot']) ?><?php endif; ?>
+            (<?= e(format_datetime($selectedShift['started_at'])) ?> &rarr; <?= e(format_datetime($selectedShift['ended_at'])) ?>)
+            <?php if ($selectedShift['handover_to']): ?> &bull; Handed over to: <strong><?= e($selectedShift['handover_to']) ?></strong><?php endif; ?>
+        </div>
+        <div class="d-flex gap-2">
+            <button type="button" onclick="window.print()" class="btn btn-sm btn-dark py-0 px-2"><i class="bi bi-printer me-1"></i>Print</button>
+            <a href="<?= e(url('pages/daily_report.php')) ?>" class="btn btn-sm btn-outline-dark py-0 px-2">Back to Current Shift</a>
+        </div>
+    </div>
+    <?php elseif ($openShift): ?>
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
         <div>
             <div class="d-flex align-items-center flex-wrap gap-2">
                 <span class="badge bg-primary">ACTIVE SHIFT</span>
@@ -340,30 +360,21 @@ include __DIR__ . '/../includes/layout_start.php';
                 Opening Cash: <strong><?= format_money($totals['opening_cash']) ?></strong>
             </div>
         </div>
-        <form method="post" class="d-flex gap-2 flex-wrap align-items-center bbms-no-print" onsubmit="return confirm('Close this shift and save handover snapshot?');">
-            <?= csrf_field() ?>
-            <input type="hidden" name="action" value="close_shift">
-            <input type="hidden" name="shift_id" value="<?= (int)$openShift['id'] ?>">
-            <input type="text" name="handover_to" class="form-control form-control-sm" style="width:155px;" placeholder="Handover To (Name)">
-            <input type="text" name="handover_notes" class="form-control form-control-sm" style="width:155px;" placeholder="Shift note (optional)">
-            <button type="submit" class="btn btn-sm btn-dark fw-semibold"><i class="bi bi-box-arrow-right me-1"></i>Close &amp; Handover Shift</button>
-        </form>
+        <div class="small text-muted">
+            <a href="#drCloseShiftBox" class="btn btn-sm btn-outline-dark py-0 px-2"><i class="bi bi-arrow-down-circle me-1"></i>Close &amp; Handover at Bottom</a>
+        </div>
     </div>
     <?php else: ?>
     <div class="mb-2">
-        <div class="fw-bold text-dark"><i class="bi bi-person-lock text-primary me-2"></i>Start Duty Shift &amp; Mark Attendance (پاسورڈ درج کر کے شفٹ شروع کریں)</div>
-        <div class="small text-muted">Enter your staff password to open shift &amp; mark attendance. Blood In/Out and Separation Only begin at <strong>0</strong> (Opening Cash defaults to <strong>0</strong> or enter carried cash).</div>
+        <div class="fw-bold text-dark"><i class="bi bi-person-check text-primary me-2"></i>Start Duty Shift &amp; Mark Attendance (اپنی شفٹ شروع کریں)</div>
+        <div class="small text-muted">Logged-in operator is assigned automatically. Select your Shift Schedule &amp; Opening Cash (Blood In/Out &amp; Separation start at <strong>0</strong>).</div>
     </div>
     <form method="post" class="row g-2 align-items-end bbms-no-print" autocomplete="off">
         <?= csrf_field() ?>
         <input type="hidden" name="action" value="start_shift">
-        <div class="col-6 col-md-3">
-            <label class="form-label small fw-semibold mb-1">Staff Member *</label>
-            <select name="shift_staff_id" class="form-select form-select-sm" data-no-search="1" required>
-                <?php foreach ($staffUsers as $su): ?>
-                <option value="<?= (int)$su['id'] ?>" <?= (int)$su['id'] === $uid ? 'selected' : '' ?>><?= e($su['full_name']) ?></option>
-                <?php endforeach; ?>
-            </select>
+        <div class="col-12 col-md-4">
+            <label class="form-label small fw-semibold mb-1">On-Duty Operator (Auto from Login)</label>
+            <input type="text" class="form-control form-control-sm bg-light fw-bold" value="<?= e($currentUserName) ?>" readonly>
         </div>
         <div class="col-6 col-md-3">
             <label class="form-label small fw-semibold mb-1">Shift Schedule</label>
@@ -374,32 +385,16 @@ include __DIR__ . '/../includes/layout_start.php';
             </select>
         </div>
         <div class="col-6 col-md-2">
-            <label class="form-label small fw-semibold mb-1">Password *</label>
-            <input type="password" name="shift_password" class="form-control form-control-sm" placeholder="Enter password" autocomplete="new-password" required>
-        </div>
-        <div class="col-6 col-md-2">
             <label class="form-label small fw-semibold mb-1">Opening Cash</label>
             <input type="number" step="0.01" min="0" name="opening_cash" class="form-control form-control-sm" value="0">
         </div>
-        <div class="col-12 col-md-2">
+        <div class="col-12 col-md-3">
             <button type="submit" class="btn btn-sm btn-primary w-100 fw-semibold"><i class="bi bi-play-circle me-1"></i>Start Shift</button>
         </div>
     </form>
     <?php endif; ?>
 
-    <?php if ($useShiftMode && $selectedShift && $selectedShift['status'] === 'Closed'): ?>
-    <div class="alert alert-info py-2 px-3 mt-2 mb-0 small d-flex justify-content-between align-items-center flex-wrap gap-2">
-        <div>
-            <strong>Viewing Closed Shift:</strong> <?= e($selectedShift['shift_code']) ?> — <?= e($selectedShift['staff_name']) ?>
-            <?php if (!empty($selectedShift['shift_slot'])): ?> &bull; <?= e($selectedShift['shift_slot']) ?><?php endif; ?>
-            (<?= e(format_datetime($selectedShift['started_at'])) ?> &rarr; <?= e(format_datetime($selectedShift['ended_at'])) ?>)
-            <?php if ($selectedShift['handover_to']): ?> &bull; Handed over to: <strong><?= e($selectedShift['handover_to']) ?></strong><?php endif; ?>
-        </div>
-        <a href="<?= e(url('pages/daily_report.php')) ?>" class="btn btn-sm btn-outline-dark py-0 px-2 bbms-no-print">Back to Current Shift</a>
-    </div>
-    <?php endif; ?>
-
-    <?php if ($canManageShifts): ?>
+    <?php if ($canManageShifts && !$isClosedShiftView): ?>
     <details class="mt-2 pt-2 border-top bbms-no-print">
         <summary class="small fw-semibold text-primary" style="cursor:pointer;">
             <i class="bi bi-clock-history me-1"></i>Admin: Configure Shift Timings (شفٹ ٹائمنگ ایڈجسٹ کریں)
@@ -428,6 +423,7 @@ include __DIR__ . '/../includes/layout_start.php';
     <?php endif; ?>
 </div>
 
+<?php if (!$awaitingShiftStart): ?>
 <!-- Print Header Summary -->
 <div class="d-none d-print-block mb-2 border-bottom pb-1" id="drPrintHeader">
     <h5 class="mb-0 fw-bold"><?= e(setting('report_center_title', setting('blood_bank_name', 'PRBC Blood Bank'))) ?> — Daily Stock &amp; Shift Handover Sheet</h5>
@@ -439,14 +435,69 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
 </div>
 
-<!-- 1. Stock Movement & Current Handover Balance (Opening -> Stock In -> Stock Out -> Ready Stock Now) -->
-<div class="bbms-card mb-3">
+<!-- 1. Stock Movement & Current Handover Balance (Dashboard-Style +ve / -ve Tiles with Quick Actions) -->
+<?php
+$bgMetaMap = [];
+foreach (get_lookups('blood_group') as $bl) {
+    $bgMetaMap[$bl['item_code']] = $bl['meta'] ?? [];
+}
+$posGroups = array_values(array_filter(get_blood_groups(), fn($g) => str_ends_with($g, '+')));
+$negGroups = array_values(array_filter(get_blood_groups(), fn($g) => str_ends_with($g, '-')));
+$renderShiftBgTile = function (string $bg) use ($summary, $displayOpeningSnap, $effectiveEndStock, $bgMetaMap, $isReadOnlyReport): string {
+    $m = $summary['group_movement'][$bg] ?? ['in' => 0, 'out' => 0];
+    $openVal = (int)($displayOpeningSnap['groups'][$bg] ?? 0);
+    $nowVal = (int)($effectiveEndStock['groups'][$bg] ?? 0);
+    $inVal = (int)$m['in'];
+    $outVal = (int)$m['out'];
+    $critThresh = (int)($bgMetaMap[$bg]['critical_threshold'] ?? 2);
+    $lowThresh = (int)($bgMetaMap[$bg]['low_threshold'] ?? 5);
+    $badge = $nowVal === 0
+        ? '<span class="badge bg-danger">Out of Stock</span>'
+        : ($nowVal <= $critThresh ? '<span class="badge bg-danger">Very Low</span>' : ($nowVal <= $lowThresh ? '<span class="badge bg-warning text-dark">Low</span>' : '<span class="badge bg-success-subtle text-success">Available</span>'));
+    $levelCls = $nowVal <= $critThresh ? 'level-critical' : ($nowVal <= $lowThresh ? 'level-low' : '');
+
+    $html = '<div class="col-12 col-md-3 dr-bg-col"><div class="bbms-blood-tile text-center ' . $levelCls . '">';
+    $html .= '<div class="d-flex justify-content-between align-items-center gap-1 mb-1">';
+    $html .= '<span class="fw-bold text-danger text-nowrap" style="font-size:clamp(1.02rem,3.6vw,1.3rem);">' . e(format_blood_group($bg)) . '</span>';
+    $html .= $badge . '</div>';
+    $html .= '<div class="fs-5 fw-bold my-1">' . $nowVal . ' <span class="small fw-normal text-muted">Bag' . ($nowVal === 1 ? '' : 's') . ' Ready</span></div>';
+    $html .= '<div class="d-flex justify-content-between border-top pt-1 mt-1" style="font-size:0.72rem;">';
+    $html .= '<span class="text-muted">Open: <strong class="text-dark">' . $openVal . '</strong></span>';
+    $html .= '<span class="' . ($inVal > 0 ? 'text-primary fw-bold' : 'text-muted') . '">In: ' . ($inVal > 0 ? '+' . $inVal : '0') . '</span>';
+    $html .= '<span class="' . ($outVal > 0 ? 'text-danger fw-bold' : 'text-muted') . '">Out: ' . ($outVal > 0 ? '-' . $outVal : '0') . '</span>';
+    $html .= '</div>';
+
+    if (!$isReadOnlyReport) {
+        $html .= '<div class="d-flex gap-1 mt-2 bbms-no-print">';
+        $html .= '<a href="' . e(url('pages/inventory.php?blood_group=' . urlencode($bg) . '&status=Available')) . '" class="btn btn-sm btn-outline-dark flex-fill py-0 px-1" style="font-size:0.74rem;">Bags</a>';
+        if (has_perm('emergency_finder.view')) {
+            $html .= '<a href="' . e(url('pages/emergency_finder.php?blood_group=' . urlencode($bg))) . '" class="btn btn-sm btn-outline-danger flex-fill py-0 px-1" style="font-size:0.74rem;">Donors</a>';
+        }
+        $html .= '</div>';
+        if (has_perm('inventory.create') || has_perm('issues.view')) {
+            $html .= '<div class="d-flex gap-1 mt-1 bbms-no-print">';
+            if (has_perm('inventory.create')) {
+                $html .= '<a href="' . e(url('pages/stock_purchase.php?blood_group=' . urlencode($bg))) . '" class="btn btn-sm btn-outline-primary flex-fill fw-semibold py-0 px-1" style="font-size:0.74rem;"><i class="bi bi-arrow-down-circle me-1"></i>In</a>';
+            }
+            if (has_perm('issues.view')) {
+                $html .= '<a href="' . e(url('pages/bulk_sale.php?blood_group=' . urlencode($bg))) . '" class="btn btn-sm btn-outline-danger flex-fill fw-semibold py-0 px-1" style="font-size:0.74rem;"><i class="bi bi-arrow-up-circle me-1"></i>Out</a>';
+            }
+            $html .= '</div>';
+        }
+    }
+    $html .= '</div></div>';
+    return $html;
+};
+$ffpM = $summary['group_movement']['FFP'] ?? ['in' => 0, 'out' => 0];
+$ffpOpen = (int)($displayOpeningSnap['ffp'] ?? 0);
+$ffpNow = (int)($effectiveEndStock['ffp'] ?? 0);
+$pendingNow = (int)($effectiveEndStock['pending'] ?? 0);
+?>
+<div class="bbms-card mb-3" id="drStockMatrix">
     <div class="bbms-card-header flex-wrap gap-2">
         <span><i class="bi bi-droplet-half text-danger me-2"></i>Stock Movement &amp; Current Handover Balance (اسٹاک کی مکمل تفصیل)</span>
         <div class="small text-muted fw-normal">
-            <?php if ($awaitingShiftStart): ?>
-            <span class="badge bg-secondary-subtle text-dark border me-1">Shift Not Started (In/Out/Sep = 0)</span>
-            <?php elseif ($useShiftMode): ?>
+            <?php if ($useShiftMode): ?>
             <span class="badge bg-primary-subtle text-primary border border-primary-subtle me-1">Active Shift Only</span>
             <?php else: ?>
             <span class="badge bg-info-subtle text-dark border me-1">Full Date: <?= e(format_date($reportDate)) ?></span>
@@ -455,79 +506,112 @@ include __DIR__ . '/../includes/layout_start.php';
             In: <strong class="text-primary"><?= (int)$totals['bags_in'] ?></strong> &bull;
             Out: <strong class="text-danger"><?= (int)$totals['bags_out'] ?></strong> &bull;
             Ready Now: <strong class="text-success"><?= (int)$effectiveEndStock['total_ready'] ?></strong> &bull;
-            <a href="<?= e(url('pages/pending_stock.php')) ?>" class="text-decoration-none text-warning fw-semibold">Pending: <?= (int)$effectiveEndStock['pending'] ?></a>
+            <a href="<?= e(url('pages/pending_stock.php')) ?>" class="text-decoration-none text-warning fw-semibold">Pending: <?= $pendingNow ?></a>
         </div>
     </div>
-    <div class="table-responsive">
-        <table class="table table-sm table-bordered align-middle mb-0 small text-center" id="drStockMatrix">
-            <thead class="table-light">
-                <tr>
-                    <th class="text-start">Blood Group / Type</th>
-                    <th>Opening Stock</th>
-                    <th class="text-primary">Stock In (+)</th>
-                    <th class="text-danger">Stock Out (-)</th>
-                    <th class="text-success">Ready Stock (Now)</th>
-                </tr>
-            </thead>
-            <tbody>
-                <?php foreach (get_blood_groups() as $bg):
-                    $m = $summary['group_movement'][$bg] ?? ['in' => 0, 'out' => 0];
-                    $openVal = (int)($displayOpeningSnap['groups'][$bg] ?? 0);
-                    $nowVal = (int)($effectiveEndStock['groups'][$bg] ?? 0);
-                ?>
-                <tr>
-                    <td class="text-start fw-bold"><?= blood_group_badge($bg) ?></td>
-                    <td class="fw-semibold text-dark"><?= $openVal ?> Bag<?= $openVal === 1 ? '' : 's' ?></td>
-                    <td class="<?= $m['in'] > 0 ? 'text-primary fw-bold' : 'text-muted' ?>"><?= $m['in'] > 0 ? '+' . $m['in'] : '0' ?></td>
-                    <td class="<?= $m['out'] > 0 ? 'text-danger fw-bold' : 'text-muted' ?>"><?= $m['out'] > 0 ? '-' . $m['out'] : '0' ?></td>
-                    <td class="fw-bold <?= $nowVal === 0 ? 'text-danger' : 'text-success' ?>"><?= $nowVal ?> Bag<?= $nowVal === 1 ? '' : 's' ?></td>
-                </tr>
-                <?php endforeach;
-                $ffpM = $summary['group_movement']['FFP'] ?? ['in' => 0, 'out' => 0];
-                $ffpOpen = (int)($displayOpeningSnap['ffp'] ?? 0);
-                $ffpNow = (int)($effectiveEndStock['ffp'] ?? 0);
-                $pendingNow = (int)($effectiveEndStock['pending'] ?? 0);
-                ?>
-                <tr class="table-info">
-                    <td class="text-start fw-bold"><span class="badge bg-info text-dark">FFP</span> Fresh Frozen Plasma</td>
-                    <td class="fw-semibold text-dark"><?= $ffpOpen ?> Bag<?= $ffpOpen === 1 ? '' : 's' ?></td>
-                    <td class="<?= $ffpM['in'] > 0 ? 'text-primary fw-bold' : 'text-muted' ?>"><?= $ffpM['in'] > 0 ? '+' . $ffpM['in'] : '0' ?></td>
-                    <td class="<?= $ffpM['out'] > 0 ? 'text-danger fw-bold' : 'text-muted' ?>"><?= $ffpM['out'] > 0 ? '-' . $ffpM['out'] : '0' ?></td>
-                    <td class="fw-bold <?= $ffpNow === 0 ? 'text-danger' : 'text-success' ?>"><?= $ffpNow ?> Bag<?= $ffpNow === 1 ? '' : 's' ?></td>
-                </tr>
-                <tr class="table-warning">
-                    <td class="text-start fw-bold">
-                        <a href="<?= e(url('pages/pending_stock.php')) ?>" class="text-dark text-decoration-none d-inline-flex align-items-center gap-1">
-                            <span class="badge bg-warning text-dark"><i class="bi bi-hourglass-split"></i></span>
-                            <span>Pending Stock</span>
-                            <i class="bi bi-box-arrow-up-right small text-muted"></i>
-                        </a>
-                    </td>
-                    <td colspan="4" class="text-start">
-                        <a href="<?= e(url('pages/pending_stock.php')) ?>" class="text-decoration-none fw-bold <?= $pendingNow > 0 ? 'text-danger' : 'text-muted' ?>">
-                            <?= $pendingNow ?> Bag<?= $pendingNow === 1 ? '' : 's' ?> awaiting approval &mdash; Click to check &amp; approve into Available Stock &rarr;
-                        </a>
-                    </td>
-                </tr>
-            </tbody>
-            <tfoot class="table-light fw-bold">
-                <tr>
-                    <td class="text-start">Total Active Stock</td>
-                    <td class="text-dark"><?= (int)($displayOpeningSnap['total_ready'] ?? 0) ?> Bags</td>
-                    <td class="text-primary"><?= $totals['bags_in'] > 0 ? '+' . (int)$totals['bags_in'] : '0' ?></td>
-                    <td class="text-danger"><?= $totals['bags_out'] > 0 ? '-' . (int)$totals['bags_out'] : '0' ?></td>
-                    <td class="text-success"><?= (int)$effectiveEndStock['total_ready'] ?> Bags Ready</td>
-                </tr>
-            </tfoot>
-        </table>
+    <div class="p-3" id="drStockMatrixGrid">
+        <div class="row g-2">
+            <div class="col-6 col-md-12">
+                <div class="row g-2 dr-bg-row">
+                    <?php foreach ($posGroups as $bg): echo $renderShiftBgTile($bg); endforeach; ?>
+                </div>
+            </div>
+            <div class="col-6 col-md-12">
+                <div class="row g-2 dr-bg-row">
+                    <?php foreach ($negGroups as $bg): echo $renderShiftBgTile($bg); endforeach; ?>
+                </div>
+            </div>
+        </div>
+        <div class="row g-2 mt-2">
+            <div class="col-12 col-md-4">
+                <div class="border rounded p-2 bg-info-subtle h-100 d-flex flex-column justify-content-between">
+                    <div class="d-flex justify-content-between align-items-center">
+                        <div>
+                            <span class="badge bg-info text-dark">FFP Stock</span> <span class="small fw-semibold">Plasma</span>
+                            <div class="fs-5 fw-bold <?= $ffpNow === 0 ? 'text-danger' : 'text-dark' ?> lh-sm mt-1"><?= $ffpNow ?> <span class="small fw-normal text-muted">Bags</span></div>
+                        </div>
+                        <div class="text-end small text-muted" style="font-size:0.72rem;">
+                            <div>Open: <strong><?= $ffpOpen ?></strong></div>
+                            <div>In: <strong class="<?= $ffpM['in'] > 0 ? 'text-primary' : '' ?>"><?= $ffpM['in'] > 0 ? '+' . $ffpM['in'] : '0' ?></strong> &bull; Out: <strong class="<?= $ffpM['out'] > 0 ? 'text-danger' : '' ?>"><?= $ffpM['out'] > 0 ? '-' . $ffpM['out'] : '0' ?></strong></div>
+                        </div>
+                    </div>
+                    <?php if (!$isReadOnlyReport && has_perm('inventory.create')): ?>
+                    <a href="<?= e(url('pages/stock_purchase.php?preset=ffp')) ?>" class="btn btn-sm btn-primary py-1 px-2 w-100 mt-2 bbms-no-print"><i class="bi bi-plus-circle me-1"></i>Add FFP</a>
+                    <?php endif; ?>
+                </div>
+            </div>
+            <div class="col-6 col-md-4">
+                <a href="<?= e(url('pages/pending_stock.php')) ?>" class="text-decoration-none d-block h-100">
+                    <div class="border rounded p-2 bg-warning-subtle h-100 d-flex justify-content-between align-items-center">
+                        <div>
+                            <span class="badge bg-warning text-dark"><i class="bi bi-hourglass-split"></i> Pending Stock</span>
+                            <div class="text-muted mt-1" style="font-size:0.72rem;">Click to check &amp; approve &rarr;</div>
+                        </div>
+                        <div class="fs-5 fw-bold <?= $pendingNow > 0 ? 'text-danger' : 'text-muted' ?>"><?= $pendingNow ?> <span class="small fw-normal">Bags</span></div>
+                    </div>
+                </a>
+            </div>
+            <div class="col-6 col-md-4">
+                <div class="border rounded p-2 bg-light h-100 d-flex justify-content-between align-items-center">
+                    <div>
+                        <div class="small fw-bold text-dark">Total Active Stock</div>
+                        <div class="text-muted mt-1" style="font-size:0.72rem;">
+                            Open: <?= (int)($displayOpeningSnap['total_ready'] ?? 0) ?> &bull;
+                            In: <?= $totals['bags_in'] > 0 ? '+' . (int)$totals['bags_in'] : '0' ?> &bull;
+                            Out: <?= $totals['bags_out'] > 0 ? '-' . (int)$totals['bags_out'] : '0' ?>
+                        </div>
+                    </div>
+                    <div class="fs-5 fw-bold text-success"><?= (int)$effectiveEndStock['total_ready'] ?> <span class="small fw-normal">Ready</span></div>
+                </div>
+            </div>
+        </div>
     </div>
 </div>
 
-<!-- 2. Consumable Items Handover Balance (Directly below Blood Stock) -->
+<!-- 2. Separation Only (This Shift Service — Starts at 0 each shift) -->
+<?php $sepShiftOrders = $awaitingShiftStart ? 0 : (int)$totals['separation_count']; ?>
+<div class="bbms-card mb-3" id="drSeparationShift">
+    <div class="bbms-card-header py-2">
+        <span>
+            <i class="bi bi-layers-half text-danger me-2"></i>Separation Only (This Shift):
+            <strong class="<?= $sepShiftOrders > 0 ? 'text-success' : 'text-muted' ?>"><?= $sepShiftOrders ?> Order<?= $sepShiftOrders === 1 ? '' : 's' ?></strong>
+            <?php if (!$awaitingShiftStart && (float)$totals['separation_fees'] > 0): ?>
+            <span class="badge bg-success-subtle text-success ms-1"><?= format_money($totals['separation_fees']) ?></span>
+            <?php endif; ?>
+        </span>
+        <?php if (!$isReadOnlyReport): ?>
+        <a href="<?= e(url('pages/separation_only.php')) ?>" class="btn btn-sm btn-outline-danger py-0 px-2 bbms-no-print">
+            <i class="bi bi-plus-circle me-1"></i>Add Separation
+        </a>
+        <?php endif; ?>
+    </div>
+    <?php if (!empty($summary['separation_rows'])): ?>
+    <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0 small">
+            <thead class="table-light"><tr><th>Code</th><th>Hospital</th><th>Group / Qty</th><th>Issued / Reserved</th><th class="text-end">Charges</th></tr></thead>
+            <tbody>
+                <?php foreach ($summary['separation_rows'] as $sp): ?>
+                <tr>
+                    <td><code><?= e($sp['sep_code']) ?></code></td>
+                    <td class="fw-semibold"><?= e($sp['hospital_name']) ?></td>
+                    <td><?= $sp['blood_group'] ? e(format_blood_group($sp['blood_group'])) : 'General' ?> &times; <?= (int)$sp['quantity'] ?></td>
+                    <td><small>Iss: <?= e($sp['issued_components'] ?: '—') ?> | Res: <?= e($sp['reserved_components'] ?: '—') ?></small></td>
+                    <td class="text-end fw-semibold"><?= format_money($sp['fee_amount']) ?> <small class="text-muted">(<?= e($sp['payment_method']) ?>)</small></td>
+                </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+    </div>
+    <?php endif; ?>
+</div>
+
+<!-- 3. Consumable Items Handover Balance -->
 <div class="bbms-card mb-3" id="drConsumablesHandover">
     <div class="bbms-card-header py-2">
         <span><i class="bi bi-box2-heart text-primary me-2"></i>Consumable Items Handover Stock (سی پی ڈی بیگ اور کٹس اسٹاک)</span>
+        <?php if (!$isReadOnlyReport): ?>
         <a href="<?= e(url('pages/consumables.php')) ?>" class="btn btn-sm btn-outline-primary py-0 px-2 bbms-no-print">Manage / Adjust</a>
+        <?php endif; ?>
     </div>
     <div class="p-2 px-3">
         <div class="row g-2">
@@ -558,41 +642,6 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
 </div>
 
-<!-- 3. Separation Only (This Shift Service — Starts at 0 each shift) -->
-<?php $sepShiftOrders = $awaitingShiftStart ? 0 : (int)$totals['separation_count']; ?>
-<div class="bbms-card mb-3" id="drSeparationShift">
-    <div class="bbms-card-header py-2">
-        <span>
-            <i class="bi bi-layers-half text-danger me-2"></i>Separation Only (This Shift):
-            <strong class="<?= $sepShiftOrders > 0 ? 'text-success' : 'text-muted' ?>"><?= $sepShiftOrders ?> Order<?= $sepShiftOrders === 1 ? '' : 's' ?></strong>
-            <?php if (!$awaitingShiftStart && (float)$totals['separation_fees'] > 0): ?>
-            <span class="badge bg-success-subtle text-success ms-1"><?= format_money($totals['separation_fees']) ?></span>
-            <?php endif; ?>
-        </span>
-        <a href="<?= e(url('pages/separation_only.php')) ?>" class="btn btn-sm btn-outline-danger py-0 px-2 bbms-no-print">
-            <i class="bi bi-plus-circle me-1"></i>Add Separation
-        </a>
-    </div>
-    <?php if (!empty($summary['separation_rows'])): ?>
-    <div class="table-responsive">
-        <table class="table table-sm align-middle mb-0 small">
-            <thead class="table-light"><tr><th>Code</th><th>Hospital</th><th>Group / Qty</th><th>Issued / Reserved</th><th class="text-end">Charges</th></tr></thead>
-            <tbody>
-                <?php foreach ($summary['separation_rows'] as $sp): ?>
-                <tr>
-                    <td><code><?= e($sp['sep_code']) ?></code></td>
-                    <td class="fw-semibold"><?= e($sp['hospital_name']) ?></td>
-                    <td><?= $sp['blood_group'] ? e(format_blood_group($sp['blood_group'])) : 'General' ?> &times; <?= (int)$sp['quantity'] ?></td>
-                    <td><small>Iss: <?= e($sp['issued_components'] ?: '—') ?> | Res: <?= e($sp['reserved_components'] ?: '—') ?></small></td>
-                    <td class="text-end fw-semibold"><?= format_money($sp['fee_amount']) ?> <small class="text-muted">(<?= e($sp['payment_method']) ?>)</small></td>
-                </tr>
-                <?php endforeach; ?>
-            </tbody>
-        </table>
-    </div>
-    <?php endif; ?>
-</div>
-
 <!-- 4. Editable Daily Expense Slot (Deducts from Shift Total Cash) -->
 <div class="bbms-card mb-3" id="drDailyExpense">
     <div class="bbms-card-header py-2">
@@ -600,6 +649,7 @@ include __DIR__ . '/../includes/layout_start.php';
         <span class="badge bg-danger-subtle text-danger"><?= format_money($dailyExpenseTotal) ?></span>
     </div>
     <div class="p-3 dr-exp-body<?= empty($dailyExpenseRows) ? ' dr-exp-empty' : '' ?>">
+        <?php if (!$isReadOnlyReport): ?>
         <form method="post" class="row g-2 align-items-end bbms-no-print">
             <?= csrf_field() ?>
             <input type="hidden" name="action" value="add_daily_expense">
@@ -617,14 +667,14 @@ include __DIR__ . '/../includes/layout_start.php';
                 </button>
             </div>
         </form>
-        <?php if (!$openShift && $awaitingShiftStart): ?>
-        <div class="small text-muted mt-2 bbms-no-print"><i class="bi bi-info-circle me-1"></i>Start your shift above before adding daily expenses so they deduct directly from your shift cash.</div>
+        <?php elseif (empty($dailyExpenseRows)): ?>
+        <div class="small text-muted">No daily expenses recorded in this shift.</div>
         <?php endif; ?>
 
         <?php if (!empty($dailyExpenseRows)): ?>
-        <div class="table-responsive mt-3 border-top pt-2">
+        <div class="table-responsive <?= !$isReadOnlyReport ? 'mt-3 border-top pt-2' : '' ?>">
             <table class="table table-sm align-middle mb-0 small">
-                <thead class="table-light"><tr><th>Time</th><th>Description</th><th>By</th><th class="text-end">Amount</th><th class="bbms-no-print text-end">Remove</th></tr></thead>
+                <thead class="table-light"><tr><th>Time</th><th>Description</th><th>By</th><th class="text-end">Amount</th><?php if (!$isReadOnlyReport): ?><th class="bbms-no-print text-end">Remove</th><?php endif; ?></tr></thead>
                 <tbody>
                     <?php foreach ($dailyExpenseRows as $de): ?>
                     <tr>
@@ -632,6 +682,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         <td class="fw-semibold"><?= e($de['description']) ?></td>
                         <td><?= e($de['staff_name']) ?></td>
                         <td class="text-end fw-bold text-danger">-<?= format_money($de['amount']) ?></td>
+                        <?php if (!$isReadOnlyReport): ?>
                         <td class="text-end bbms-no-print">
                             <form method="post" class="d-inline" onsubmit="return confirm('Remove this daily expense?');">
                                 <?= csrf_field() ?>
@@ -640,12 +691,67 @@ include __DIR__ . '/../includes/layout_start.php';
                                 <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-1" title="Remove"><i class="bi bi-x"></i></button>
                             </form>
                         </td>
+                        <?php endif; ?>
                     </tr>
                     <?php endforeach; ?>
                 </tbody>
             </table>
         </div>
         <?php endif; ?>
+    </div>
+</div>
+
+<!-- 4B. Lab Register & Lab Expense Summary (Linked to Full Lab Sheet) -->
+<?php
+$lt = $labSummary['totals'] ?? [];
+$labSheetUrl = 'pages/lab_register.php?date=' . urlencode($reportDate) . '&scope=' . ($useShiftMode ? 'shift' : 'day') . ($useShiftMode && $selectedShift ? '&shift_id=' . (int)$selectedShift['id'] : '');
+?>
+<div class="bbms-card mb-3" id="drLabRegisterSummary">
+    <div class="bbms-card-header py-2">
+        <span><i class="bi bi-clipboard2-pulse text-primary me-2"></i>Lab Sheet &amp; Expense Summary (لیب رجسٹر اور لیب خرچہ)</span>
+        <a href="<?= e(url($labSheetUrl)) ?>" class="btn btn-sm btn-outline-primary py-0 px-2 bbms-no-print">
+            <?= $isReadOnlyReport ? 'View Lab Sheet' : 'Open / Add Lab Entry' ?>
+        </a>
+    </div>
+    <div class="p-2 px-3">
+        <div class="row g-2 text-center small">
+            <div class="col-4 col-md-2">
+                <div class="border rounded p-2 bg-light-subtle">
+                    <div class="text-muted" style="font-size:0.7rem;">Tests</div>
+                    <div class="fw-bold"><?= (int)($lt['entry_count'] ?? 0) ?></div>
+                </div>
+            </div>
+            <div class="col-4 col-md-2">
+                <div class="border rounded p-2 bg-success-subtle bg-opacity-25">
+                    <div class="text-success" style="font-size:0.7rem;">Received</div>
+                    <div class="fw-bold text-success"><?= format_money($lt['received_amount'] ?? 0) ?></div>
+                </div>
+            </div>
+            <div class="col-4 col-md-2">
+                <div class="border rounded p-2 bg-primary-subtle bg-opacity-25">
+                    <div class="text-primary" style="font-size:0.7rem;">لینے ہیں (Due)</div>
+                    <div class="fw-bold text-primary"><?= format_money($lt['total_lenay_hain'] ?? 0) ?></div>
+                </div>
+            </div>
+            <div class="col-4 col-md-2">
+                <div class="border rounded p-2 bg-danger-subtle bg-opacity-25">
+                    <div class="text-danger" style="font-size:0.7rem;">دینے ہیں (Share/Due)</div>
+                    <div class="fw-bold text-danger"><?= format_money($lt['total_denay_hain'] ?? 0) ?></div>
+                </div>
+            </div>
+            <div class="col-4 col-md-2">
+                <div class="border rounded p-2 bg-warning-subtle bg-opacity-25">
+                    <div class="text-dark" style="font-size:0.7rem;">Lab Expense</div>
+                    <div class="fw-bold text-danger"><?= format_money($lt['expense_paid'] ?? 0) ?></div>
+                </div>
+            </div>
+            <div class="col-4 col-md-2">
+                <div class="border rounded p-2 bg-light border-success">
+                    <div class="text-success fw-semibold" style="font-size:0.7rem;">Final Lab Cash</div>
+                    <div class="fw-bold text-dark"><?= format_money($lt['final_amount'] ?? 0) ?></div>
+                </div>
+            </div>
+        </div>
     </div>
 </div>
 
@@ -687,7 +793,45 @@ $dueDetailUrl = 'pages/simple_reports.php?tab=due';
     </div>
 </div>
 
+<?php if ($openShift && !$isClosedShiftView):
+    $otherStaff = array_values(array_filter($staffUsers, fn($su) => (int)$su['id'] !== $uid));
+    $handoverChoices = !empty($otherStaff) ? $otherStaff : $staffUsers;
+?>
+<!-- Close Shift & Handover Box (At End of Sheet, Logs Out Current Operator) -->
+<div class="bbms-card p-3 mb-3 border border-dark-subtle bg-light-subtle bbms-no-print" id="drCloseShiftBox">
+    <div class="fw-bold text-dark mb-1"><i class="bi bi-box-arrow-right text-danger me-2"></i>Close &amp; Handover Shift (شفٹ بند کریں اور اگلے آپریٹر کو ہینڈ اوور کریں)</div>
+    <div class="small text-muted mb-2">Select the incoming employee receiving handover. Closing this shift saves your handover snapshot and logs you out so the next operator can log in.</div>
+    <form method="post" class="row g-2 align-items-end" onsubmit="return confirm('Close this shift, save handover, and log out?');">
+        <?= csrf_field() ?>
+        <input type="hidden" name="action" value="close_shift">
+        <input type="hidden" name="shift_id" value="<?= (int)$openShift['id'] ?>">
+        <div class="col-12 col-md-4">
+            <label class="form-label small fw-semibold mb-1">Handover To (Next Operator) *</label>
+            <select name="handover_to" class="form-select form-select-sm" data-searchable="1" required>
+                <option value="">-- Select Next Employee --</option>
+                <?php foreach ($handoverChoices as $su): ?>
+                <option value="<?= e($su['full_name']) ?>"><?= e($su['full_name']) ?> (<?= e($su['username']) ?>)</option>
+                <?php endforeach; ?>
+            </select>
+        </div>
+        <div class="col-12 col-md-5">
+            <label class="form-label small fw-semibold mb-1">Shift Note (Optional)</label>
+            <input type="text" name="handover_notes" class="form-control form-control-sm" placeholder="Optional note for next shift">
+        </div>
+        <div class="col-12 col-md-3">
+            <button type="submit" class="btn btn-sm btn-dark w-100 fw-semibold"><i class="bi bi-box-arrow-right me-1"></i>Close &amp; Handover Shift</button>
+        </div>
+    </form>
+</div>
+<?php endif; ?>
+
 <!-- 6. Collapsed Previous Shift Handover & Attendance Log (Heading only until clicked) -->
+<?php else: ?>
+<div class="alert alert-light border small text-center py-2 mb-3 bbms-no-print">
+    <i class="bi bi-lock me-1 text-primary"></i>
+    Click <strong>Start Shift</strong> above to open your live Stock Movement, Consumables, Daily Expense, Lab Summary &amp; Cash Handover Sheet.
+</div>
+<?php endif; ?>
 <details class="bbms-card mb-3 bbms-no-print" id="drShiftHistoryAccordion">
     <summary class="bbms-card-header" style="cursor:pointer;list-style:none;">
         <span><i class="bi bi-journal-check text-primary me-2"></i>Staff Attendance &amp; Previous Shift Handover Log (گزشتہ شفٹ ہینڈ اوور ریکارڈ)</span>
@@ -769,10 +913,12 @@ $dueDetailUrl = 'pages/simple_reports.php?tab=due';
     </div>
 </details>
 
+<?php if (!$awaitingShiftStart): ?>
 <!-- Print-Only Handover Signature Block -->
 <div class="d-none d-print-flex justify-content-between mt-5 pt-4 dr-print-sigs">
     <div class="text-center" style="width:220px;border-top:1px solid #333;padding-top:6px;">Handed Over By (Signature)</div>
     <div class="text-center" style="width:220px;border-top:1px solid #333;padding-top:6px;">Received &amp; Verified By (Signature)</div>
 </div>
+<?php endif; ?>
 
 <?php include __DIR__ . '/../includes/layout_end.php'; ?>

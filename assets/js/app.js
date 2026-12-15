@@ -269,15 +269,23 @@
 
         function positionMenu() {
             const rect = btn.getBoundingClientRect();
-            const spaceBelow = window.innerHeight - rect.bottom;
-            const openUp = (spaceBelow < 280 && rect.top > 280);
+            const vv = window.visualViewport;
+            const vpTop = vv ? vv.offsetTop : 0;
+            const vpLeft = vv ? vv.offsetLeft : 0;
+            const vpH = vv ? vv.height : window.innerHeight;
+            const vpW = vv ? vv.width : window.innerWidth;
+            const spaceBelow = (vpTop + vpH) - rect.bottom - 8;
+            const spaceAbove = rect.top - vpTop - 8;
+            const openUp = (spaceBelow < 180 && spaceAbove > spaceBelow);
             wrap.classList.toggle('open-up', openUp);
 
-            const menuW = Math.min(Math.max(rect.width, 220), window.innerWidth - 16);
-            const left = Math.max(8, Math.min(rect.left, window.innerWidth - menuW - 8));
+            const menuW = Math.min(Math.max(rect.width, 220), vpW - 16);
+            const left = Math.max(vpLeft + 8, Math.min(rect.left, vpLeft + vpW - menuW - 8));
             menu.style.width = menuW + 'px';
             menu.style.left = left + 'px';
             menu.style.right = 'auto';
+            const availH = Math.max(110, Math.min(240, (openUp ? spaceAbove : spaceBelow) - 52));
+            listEl.style.maxHeight = availH + 'px';
             if (openUp) {
                 menu.style.top = 'auto';
                 menu.style.bottom = (window.innerHeight - rect.top + 2) + 'px';
@@ -286,6 +294,14 @@
                 menu.style.top = (rect.bottom + 2) + 'px';
             }
         }
+        wrap._bbmsReposition = positionMenu;
+        wrap._bbmsIsTriggerInView = function () {
+            const rect = btn.getBoundingClientRect();
+            const vv = window.visualViewport;
+            const vpTop = vv ? vv.offsetTop : 0;
+            const vpH = vv ? vv.height : window.innerHeight;
+            return rect.bottom > vpTop && rect.top < (vpTop + vpH);
+        };
 
         function openMenu(initialChar) {
             document.querySelectorAll('.bbms-sselect.open').forEach(function (other) {
@@ -295,12 +311,14 @@
             wrap.classList.add('open');
             searchInp.value = initialChar || '';
             buildOptions(searchInp.value);
-            setTimeout(function () {
+            try {
+                searchInp.focus({ preventScroll: true });
+            } catch (_) {
                 searchInp.focus();
-                if (initialChar) {
-                    searchInp.setSelectionRange(searchInp.value.length, searchInp.value.length);
-                }
-            }, 0);
+            }
+            if (initialChar) {
+                searchInp.setSelectionRange(searchInp.value.length, searchInp.value.length);
+            }
         }
 
         function closeMenu() {
@@ -387,17 +405,33 @@
             });
         }
     });
+    function repositionOpenSelects(isViewportChange) {
+        document.querySelectorAll('.bbms-sselect.open').forEach(function (w) {
+            const activeInside = document.activeElement && w.contains(document.activeElement);
+            if (!isViewportChange && !activeInside && typeof w._bbmsIsTriggerInView === 'function' && !w._bbmsIsTriggerInView()) {
+                w.classList.remove('open', 'open-up');
+                return;
+            }
+            if (typeof w._bbmsReposition === 'function') {
+                w._bbmsReposition();
+            }
+        });
+    }
     window.addEventListener('scroll', function (e) {
         if (e.target && e.target.closest && e.target.closest('.bbms-sselect-menu')) return;
-        document.querySelectorAll('.bbms-sselect.open').forEach(function (w) {
-            w.classList.remove('open', 'open-up');
-        });
+        repositionOpenSelects(false);
     }, true);
     window.addEventListener('resize', function () {
-        document.querySelectorAll('.bbms-sselect.open').forEach(function (w) {
-            w.classList.remove('open', 'open-up');
-        });
+        repositionOpenSelects(true);
     });
+    if (window.visualViewport) {
+        window.visualViewport.addEventListener('resize', function () {
+            repositionOpenSelects(true);
+        });
+        window.visualViewport.addEventListener('scroll', function () {
+            repositionOpenSelects(true);
+        });
+    }
 
     window.initSearchableSelects(document);
 

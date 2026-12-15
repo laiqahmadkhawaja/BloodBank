@@ -1162,4 +1162,49 @@ CREATE TABLE IF NOT EXISTS `separation_only_logs` (
   KEY `idx_sep_hosp` (`hospital_id`, `id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- ---------------------------------------------------------------------------
+-- 12. Lab Test Register & Lab Expense Sheet
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `lab_test_entries` (
+  `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `entry_date` DATE NOT NULL,
+  `entry_datetime` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `shift_id` INT UNSIGNED DEFAULT NULL,
+  `slip_no` VARCHAR(40) NOT NULL,
+  `patient_name` VARCHAR(160) NOT NULL,
+  `age_sex` VARCHAR(40) NOT NULL DEFAULT '',
+  `test_procedure` VARCHAR(200) NOT NULL,
+  `ref_by` VARCHAR(120) NOT NULL DEFAULT '',
+  `dr_name` VARCHAR(120) NOT NULL DEFAULT '',
+  `payment_status` ENUM('Paid','Due','Partial') NOT NULL DEFAULT 'Paid',
+  `total_fee` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  `received_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  `due_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  `share_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  `share_paid` TINYINT(1) NOT NULL DEFAULT 0,
+  `notes` VARCHAR(255) NOT NULL DEFAULT '',
+  `created_by` INT UNSIGNED DEFAULT NULL,
+  `is_deleted` TINYINT(1) NOT NULL DEFAULT 0,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_lab_entry_date` (`entry_date`, `is_deleted`),
+  KEY `idx_lab_entry_shift` (`shift_id`, `is_deleted`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `lab_expenses` (
+  `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `expense_date` DATE NOT NULL,
+  `expense_datetime` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `shift_id` INT UNSIGNED DEFAULT NULL,
+  `description` VARCHAR(220) NOT NULL,
+  `amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  `payment_status` ENUM('Paid','Due') NOT NULL DEFAULT 'Paid',
+  `created_by` INT UNSIGNED DEFAULT NULL,
+  `is_deleted` TINYINT(1) NOT NULL DEFAULT 0,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_lab_exp_date` (`expense_date`, `is_deleted`),
+  KEY `idx_lab_exp_shift` (`shift_id`, `is_deleted`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 SET FOREIGN_KEY_CHECKS = 1;

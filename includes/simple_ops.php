@@ -463,6 +463,7 @@ function bbms_fetch_all_sales_invoices(): array
                 inv.status, inv.notes,
                 h.hospital_code, h.hospital_name,
                 p.patient_code, p.full_name AS patient_name, p.contact_phone, p.blood_group AS patient_bg,
+                COALESCE(p.diagnosis, '') AS patient_diagnosis,
                 bi.issue_code, bi.voucher_number, bi.issue_datetime, bi.received_by,
                 COALESCE((SELECT GROUP_CONCAT(CONCAT(bii.unit_barcode, ' (', bii.blood_group, ')') SEPARATOR ', ')
                           FROM blood_issue_items bii WHERE bii.issue_id = bi.id), '') AS bags_list
@@ -476,14 +477,19 @@ function bbms_fetch_all_sales_invoices(): array
 }
 
 /**
- * Group receivable sales invoices into Party Khatas ('buyer' or 'hospital').
+ * Group receivable sales invoices into Khatas ('patient', 'buyer', or 'hospital').
  */
 function bbms_get_receivable_khatas(string $mode = 'buyer', bool $onlyWithDue = false): array
 {
     $rows = bbms_fetch_all_sales_invoices();
     $groups = [];
+    $pidToGroupKey = [];
     foreach ($rows as $r) {
         $hospId = (int)$r['hospital_id'];
+        $patId = (int)($r['patient_id'] ?? 0);
+        if ($mode === 'patient' && ($patId <= 0 || ($r['patient_diagnosis'] ?? '') === 'Hospital Account')) {
+            continue;
+        }
         if ($mode === 'hospital') {
             $key = (string)$hospId;
             $displayName = (string)$r['hospital_name'];
@@ -505,6 +511,7 @@ function bbms_get_receivable_khatas(string $mode = 'buyer', bool $onlyWithDue = 
                 'phone' => trim((string)($r['contact_phone'] ?? '')),
                 'hospital_id' => $hospId,
                 'hospital_name' => (string)$r['hospital_name'],
+                'blood_group' => (string)($r['patient_bg'] ?? ''),
                 'codes' => [],
                 'patient_ids' => [],
                 'bill_count' => 0,
@@ -520,8 +527,14 @@ function bbms_get_receivable_khatas(string $mode = 'buyer', bool $onlyWithDue = 
         if ($code !== '' && !in_array($code, $g['codes'], true)) {
             $g['codes'][] = $code;
         }
-        if (!empty($r['patient_id']) && !in_array((int)$r['patient_id'], $g['patient_ids'], true)) {
-            $g['patient_ids'][] = (int)$r['patient_id'];
+        if ($patId > 0) {
+            if (!in_array($patId, $g['patient_ids'], true)) {
+                $g['patient_ids'][] = $patId;
+            }
+            $pidToGroupKey[$patId] = $key;
+        }
+        if (($g['blood_group'] ?? '') === '' && !empty($r['patient_bg'])) {
+            $g['blood_group'] = (string)$r['patient_bg'];
         }
         if ($g['phone'] === '' && !empty($r['contact_phone'])) {
             $g['phone'] = trim((string)$r['contact_phone']);
@@ -558,8 +571,55 @@ function bbms_get_receivable_khatas(string $mode = 'buyer', bool $onlyWithDue = 
                     'phone' => trim((string)($hp['contact_phone'] === '—' || $hp['contact_phone'] === '0000-0000000' ? '' : $hp['contact_phone'])),
                     'hospital_id' => (int)$hp['id'],
                     'hospital_name' => (string)$hp['hospital_name'],
+                    'blood_group' => '',
                     'codes' => [(string)$hp['hospital_code']],
                     'patient_ids' => [],
+                    'bill_count' => 0,
+                    'due_bill_count' => 0,
+                    'total_amount' => 0.0,
+                    'paid_amount' => 0.0,
+                    'balance_amount' => 0.0,
+                    'last_date' => '',
+                    'invoices' => [],
+                ];
+            }
+        }
+    } elseif (in_array($mode, ['patient', 'buyer'], true) && !$onlyWithDue) {
+        $allPatients = db_fetch_all(
+            "SELECT p.id, p.patient_code, p.full_name, p.contact_phone, p.blood_group, p.hospital_id,
+                    COALESCE(h.hospital_name, '') AS hospital_name
+             FROM patients p
+             LEFT JOIN hospitals h ON h.id = p.hospital_id
+             WHERE p.is_deleted = 0 AND COALESCE(p.diagnosis, '') != 'Hospital Account'
+             ORDER BY p.id DESC"
+        );
+        foreach ($allPatients as $pt) {
+            $ptId = (int)$pt['id'];
+            $ptHospId = (int)($pt['hospital_id'] ?? 0);
+            $ptCode = (string)($pt['patient_code'] ?? '');
+            $existingKey = $pidToGroupKey[$ptId] ?? bbms_party_key_from_row((string)$pt['full_name'], $pt['contact_phone'] ?? '', $ptHospId);
+            if (isset($groups[$existingKey])) {
+                if ($ptCode !== '' && !in_array($ptCode, $groups[$existingKey]['codes'], true)) {
+                    $groups[$existingKey]['codes'][] = $ptCode;
+                }
+                if (!in_array($ptId, $groups[$existingKey]['patient_ids'], true)) {
+                    $groups[$existingKey]['patient_ids'][] = $ptId;
+                }
+                if (($groups[$existingKey]['blood_group'] ?? '') === '' && !empty($pt['blood_group'])) {
+                    $groups[$existingKey]['blood_group'] = (string)$pt['blood_group'];
+                }
+            } else {
+                $groups[$existingKey] = [
+                    'key' => $existingKey,
+                    'mode' => $mode,
+                    'name' => (string)$pt['full_name'],
+                    'sub_label' => (string)($pt['hospital_name'] ?: 'Walk-In / Direct Counter'),
+                    'phone' => trim((string)($pt['contact_phone'] ?? '')),
+                    'hospital_id' => $ptHospId,
+                    'hospital_name' => (string)$pt['hospital_name'],
+                    'blood_group' => (string)($pt['blood_group'] ?? ''),
+                    'codes' => $ptCode !== '' ? [$ptCode] : [],
+                    'patient_ids' => [$ptId],
                     'bill_count' => 0,
                     'due_bill_count' => 0,
                     'total_amount' => 0.0,
@@ -740,6 +800,7 @@ function bbms_collect_khata_lumpsum(
     }
 }
 
+
 /**
  * Approve one or more Pending Stock ('Testing Pending') bags into Available Stock.
  */
@@ -809,6 +870,7 @@ function bbms_approve_pending_purchase_units(array $unitIds, int $uid): int
         throw $e;
     }
 }
+
 
 /**
  * Count Pending Stock ('Testing Pending') blood bags awaiting verification/approval.
@@ -900,6 +962,7 @@ function bbms_discard_pending_purchase_units(array $unitIds, int $uid): int
         throw $e;
     }
 }
+
 
 /**
  * Safely delete an existing uploaded Blood Bank logo file.
@@ -1174,6 +1237,7 @@ function bbms_add_consumable_item(string $name, string $category, string $unitLa
     }
 }
 
+
 function bbms_adjust_consumable_stock(int $itemId, string $mode, int $qty, string $notes, int $uid): array
 {
     bbms_consumables_ensure();
@@ -1220,6 +1284,7 @@ function bbms_adjust_consumable_stock(int $itemId, string $mode, int $qty, strin
         throw $e;
     }
 }
+
 
 /**
  * Ensure separation_only_logs table exists (zero manual migration needed).
@@ -1541,6 +1606,7 @@ function bbms_process_separation_only(array $input, int $uid): array
         throw $e;
     }
 }
+
 
 function bbms_ensure_issue_donor_overrides_table(): void
 {
@@ -2029,6 +2095,7 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
         throw $e;
     }
 }
+
 
 /**
  * Ensure daily_shift_handovers table exists for Zero-Cash Shift Start & Handover tracking.
@@ -2681,10 +2748,10 @@ function bbms_get_supplier_khatas(): array
     return $list;
 }
 
-function bbms_get_unified_party_directory(): array
+function bbms_get_unified_party_directory(bool $includeBuyers = true): array
 {
     $hospitalKhatas = bbms_get_receivable_khatas('hospital', false);
-    $buyerKhatas = bbms_get_receivable_khatas('buyer', false);
+    $buyerKhatas = $includeBuyers ? bbms_get_receivable_khatas('buyer', false) : [];
     $supplierKhatas = bbms_get_supplier_khatas();
 
     $norm = fn(string $s): string => strtolower(trim(preg_replace('/\s+/', ' ', $s)));
@@ -2865,6 +2932,90 @@ function bbms_add_manual_party_khata_entry(string $partyName, string $phone, str
     }
 }
 
+
+/**
+ * Add or update a registered patient in Patient Khata with optional opening receivable balance.
+ */
+function bbms_add_manual_patient_khata_entry(
+    string $patientName,
+    string $phone,
+    string $bloodGroup,
+    int $hospitalId,
+    float $amount,
+    string $description,
+    int $uid
+): array {
+    $patientName = trim(preg_replace('/\s+/', ' ', $patientName));
+    $phone = trim($phone);
+    $description = trim($description);
+    if ($patientName === '') {
+        throw new RuntimeException('Please enter Patient Name.');
+    }
+    $validBgs = get_blood_groups();
+    if (!in_array($bloodGroup, $validBgs, true)) {
+        $bloodGroup = 'O+';
+    }
+    if ($hospitalId <= 0) {
+        $walkIn = db_fetch_one("SELECT id FROM hospitals WHERE is_deleted = 0 AND hospital_name = 'Walk-In / Direct Counter' ORDER BY id ASC LIMIT 1");
+        $hospitalId = (int)($walkIn['id'] ?? 1);
+    }
+
+    db_begin();
+    try {
+        $existing = bbms_find_matching_party_patient($patientName, $phone, $hospitalId, true);
+        if ($existing) {
+            $patId = (int)$existing['id'];
+            $patCode = (string)$existing['patient_code'];
+            $patName = (string)$existing['full_name'];
+            $patPhone = trim((string)($existing['contact_phone'] ?? ''));
+            $patHospId = (int)($existing['hospital_id'] ?? $hospitalId);
+            if ($patPhone === '' && $phone !== '') {
+                db_exec("UPDATE patients SET contact_phone = ? WHERE id = ?", [$phone, $patId], 'si');
+                $patPhone = $phone;
+            }
+        } else {
+            $patCode = next_document_number('patient');
+            $patId = db_insert(
+                "INSERT INTO patients (patient_code, full_name, gender, age_years, hospital_id, blood_group, contact_phone, status, created_by)
+                 VALUES (?, ?, 'Male', 0, ?, ?, ?, 'Active', ?)",
+                [$patCode, $patientName, $hospitalId, $bloodGroup, $phone, $uid]
+            );
+            $patName = $patientName;
+            $patPhone = $phone;
+            $patHospId = $hospitalId;
+            audit_log('PATIENT_CREATED', 'patients', $patId, $patCode, null, ['name' => $patName, 'source' => 'Patient Khata']);
+        }
+
+        if ($amount > 0) {
+            $invNo = next_document_number('invoice');
+            $desc = $description !== '' ? $description : 'Manual Patient Khata Receivable (مریض کھاتہ)';
+            $invId = db_insert(
+                "INSERT INTO invoices (invoice_number, invoice_date, hospital_id, patient_id, subtotal, discount_amount, tax_amount, total_amount, paid_amount, balance_amount, status, notes, created_by)
+                 VALUES (?, CURDATE(), ?, ?, ?, 0, 0, ?, 0.00, ?, 'Unpaid', ?, ?)",
+                [$invNo, $patHospId ?: $hospitalId, $patId, $amount, $amount, $amount, '[Manual Patient Khata] ' . $desc, $uid]
+            );
+            db_insert(
+                "INSERT INTO invoice_items (invoice_id, item_type, description, quantity, unit_price, line_total)
+                 VALUES (?, 'Khata Entry', ?, 1, ?, ?)",
+                [$invId, $desc, $amount, $amount]
+            );
+            audit_log('MANUAL_PATIENT_KHATA', 'finance', $invId, $invNo, null, ['patient_id' => $patId, 'amount' => $amount]);
+        }
+
+        db_commit();
+        return [
+            'patient_id' => $patId,
+            'patient_code' => $patCode,
+            'name' => $patName,
+            'key' => bbms_party_key_from_row($patName, $patPhone, $patHospId),
+        ];
+    } catch (Throwable $e) {
+        db_rollback();
+        throw $e;
+    }
+}
+
+
 /**
  * Cancel / Return an issued blood transaction (Patient Issue, Bulk Sale, or Separation Only):
  * - Restores issued blood unit(s) back to Available stock (or Expired if past expiry date)
@@ -3023,6 +3174,7 @@ function bbms_cancel_or_return_issue(int $issueId, string $reason, int $uid): ar
         throw $e;
     }
 }
+
 
 /**
  * Format standard flash success message after bbms_cancel_or_return_issue().
@@ -3668,6 +3820,173 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
         db_rollback();
         throw $e;
     }
+}
+
+/**
+ * Ensure Lab Register tables exist (lab_test_entries & lab_expenses).
+ */
+function bbms_lab_register_ensure(): void
+{
+    static $done = false;
+    if ($done) {
+        return;
+    }
+    $done = true;
+
+    db_exec(
+        "CREATE TABLE IF NOT EXISTS `lab_test_entries` (
+            `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            `entry_date` DATE NOT NULL,
+            `entry_datetime` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            `shift_id` INT UNSIGNED DEFAULT NULL,
+            `slip_no` VARCHAR(40) NOT NULL,
+            `patient_name` VARCHAR(160) NOT NULL,
+            `age_sex` VARCHAR(40) NOT NULL DEFAULT '',
+            `test_procedure` VARCHAR(200) NOT NULL,
+            `ref_by` VARCHAR(120) NOT NULL DEFAULT '',
+            `dr_name` VARCHAR(120) NOT NULL DEFAULT '',
+            `payment_status` ENUM('Paid','Due','Partial') NOT NULL DEFAULT 'Paid',
+            `total_fee` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+            `received_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+            `due_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+            `share_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+            `share_paid` TINYINT(1) NOT NULL DEFAULT 0,
+            `notes` VARCHAR(255) NOT NULL DEFAULT '',
+            `created_by` INT UNSIGNED DEFAULT NULL,
+            `is_deleted` TINYINT(1) NOT NULL DEFAULT 0,
+            `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (`id`),
+            KEY `idx_lab_entry_date` (`entry_date`, `is_deleted`),
+            KEY `idx_lab_entry_shift` (`shift_id`, `is_deleted`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+    );
+
+    db_exec(
+        "CREATE TABLE IF NOT EXISTS `lab_expenses` (
+            `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            `expense_date` DATE NOT NULL,
+            `expense_datetime` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            `shift_id` INT UNSIGNED DEFAULT NULL,
+            `description` VARCHAR(220) NOT NULL,
+            `amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+            `payment_status` ENUM('Paid','Due') NOT NULL DEFAULT 'Paid',
+            `created_by` INT UNSIGNED DEFAULT NULL,
+            `is_deleted` TINYINT(1) NOT NULL DEFAULT 0,
+            `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (`id`),
+            KEY `idx_lab_exp_date` (`expense_date`, `is_deleted`),
+            KEY `idx_lab_exp_shift` (`shift_id`, `is_deleted`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+    );
+}
+
+/**
+ * Fetch Lab Register test entries, expenses, and calculated totals for a date or shift window.
+ */
+function bbms_lab_get_summary(string $dateYmd, ?string $sinceDt = null, ?string $untilDt = null, ?int $shiftId = null): array
+{
+    bbms_lab_register_ensure();
+
+    $buildWhere = function (string $alias, string $dateCol, string $dtCol) use ($dateYmd, $sinceDt, $untilDt, $shiftId): array {
+        if ($shiftId !== null && $shiftId > 0 && $sinceDt !== null && $sinceDt !== '') {
+            if ($untilDt !== null && $untilDt !== '') {
+                return [
+                    "({$alias}.shift_id = ? OR ({$alias}.{$dtCol} >= ? AND {$alias}.{$dtCol} <= ?))",
+                    [$shiftId, $sinceDt, $untilDt],
+                ];
+            }
+            return [
+                "({$alias}.shift_id = ? OR {$alias}.{$dtCol} >= ?)",
+                [$shiftId, $sinceDt],
+            ];
+        }
+        if ($sinceDt !== null && $sinceDt !== '') {
+            if ($untilDt !== null && $untilDt !== '') {
+                return ["{$alias}.{$dtCol} >= ? AND {$alias}.{$dtCol} <= ?", [$sinceDt, $untilDt]];
+            }
+            return ["{$alias}.{$dtCol} >= ?", [$sinceDt]];
+        }
+        return ["{$alias}.{$dateCol} = ?", [$dateYmd]];
+    };
+
+    [$entWhere, $entParams] = $buildWhere('l', 'entry_date', 'entry_datetime');
+    $entries = db_fetch_all(
+        "SELECT l.*, COALESCE(u.full_name, 'Staff') AS staff_name
+         FROM lab_test_entries l
+         LEFT JOIN users u ON u.id = l.created_by
+         WHERE l.is_deleted = 0 AND {$entWhere}
+         ORDER BY l.id ASC",
+        $entParams
+    );
+
+    [$expWhere, $expParams] = $buildWhere('le', 'expense_date', 'expense_datetime');
+    $expenses = db_fetch_all(
+        "SELECT le.*, COALESCE(u.full_name, 'Staff') AS staff_name
+         FROM lab_expenses le
+         LEFT JOIN users u ON u.id = le.created_by
+         WHERE le.is_deleted = 0 AND {$expWhere}
+         ORDER BY le.id ASC",
+        $expParams
+    );
+
+    $totals = [
+        'entry_count' => count($entries),
+        'total_fee' => 0.0,
+        'received_amount' => 0.0,
+        'due_amount' => 0.0,
+        'share_total' => 0.0,
+        'share_paid' => 0.0,
+        'share_due' => 0.0,
+        'expense_paid' => 0.0,
+        'expense_due' => 0.0,
+        'expense_total' => 0.0,
+        'total_lenay_hain' => 0.0,
+        'total_denay_hain' => 0.0,
+        'final_amount' => 0.0,
+    ];
+
+    foreach ($entries as $e) {
+        $totals['total_fee'] += (float)$e['total_fee'];
+        $totals['received_amount'] += (float)$e['received_amount'];
+        $totals['due_amount'] += (float)$e['due_amount'];
+        $sh = (float)$e['share_amount'];
+        $totals['share_total'] += $sh;
+        if (!empty($e['share_paid'])) {
+            $totals['share_paid'] += $sh;
+        } else {
+            $totals['share_due'] += $sh;
+        }
+    }
+
+    foreach ($expenses as $ex) {
+        $amt = (float)$ex['amount'];
+        $totals['expense_total'] += $amt;
+        if (($ex['payment_status'] ?? 'Paid') === 'Due') {
+            $totals['expense_due'] += $amt;
+        } else {
+            $totals['expense_paid'] += $amt;
+        }
+    }
+
+    $totals['total_lenay_hain'] = round($totals['due_amount'], 2);
+    $totals['total_denay_hain'] = round($totals['share_due'] + $totals['expense_due'], 2);
+    $totals['final_amount'] = round($totals['received_amount'] - $totals['expense_paid'] - $totals['share_paid'], 2);
+
+    $todayMax = db_fetch_one(
+        "SELECT MAX(CAST(slip_no AS UNSIGNED)) AS max_num
+         FROM lab_test_entries
+         WHERE is_deleted = 0 AND entry_date = ?",
+        [$dateYmd],
+        's'
+    );
+    $nextSlip = (string)(((int)($todayMax['max_num'] ?? 0)) + 1);
+
+    return [
+        'entries' => $entries,
+        'expenses' => $expenses,
+        'totals' => $totals,
+        'next_slip_no' => $nextSlip,
+    ];
 }
 
 

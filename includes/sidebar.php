@@ -1,6 +1,9 @@
 <?php
 require_once __DIR__ . '/simple_ops.php';
 $currentPage = basename($_SERVER['PHP_SELF'] ?? '');
+$ledgerMode = (string)($_GET['mode'] ?? (isset($_GET['party']) ? 'all' : 'party'));
+$isPatientKhataNav = ($currentPage === 'party_ledger.php' && in_array($ledgerMode, ['patient', 'buyer'], true));
+$isPartyKhataNav = ($currentPage === 'party_ledger.php' && !$isPatientKhataNav);
 $simpleMode = is_simple_mode();
 $sidebarPendingCount = has_perm('inventory.view') ? bbms_get_pending_stock_count() : 0;
 $navItem = function (string $file, string $icon, string $label, ?string $perm = null, int $badgeCount = 0) use ($currentPage): string {
@@ -44,13 +47,19 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?= $navItem('separation_only.php', 'bi-layers-half', 'Separation Only', 'inventory.create') ?>
             <?= $navItem('consumables.php', 'bi-box2-heart', 'Consumable Items', 'inventory.view') ?>
             <?= $navItem('inventory.php', 'bi-droplet-half', 'Blood Stock & Expiry', 'inventory.view') ?>
+            <?= $navItem('lab_register.php', 'bi-clipboard2-pulse', 'Lab Sheet (لیب رجسٹر)', 'dashboard.view') ?>
             <?= $navItem('daily_report.php', 'bi-clipboard2-data', 'Daily Stock Report', 'dashboard.view') ?>
             <?= $navItem('simple_reports.php', 'bi-bar-chart-line', 'Sales & Reports', 'reports.view') ?>
             <?php if (has_perm('reports.view')): ?>
             <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" class="bbms-nav-link<?= ($currentPage === 'simple_reports.php' && ($_GET['tab'] ?? '') === 'due') ? ' active' : '' ?>">
                 <i class="bi bi-exclamation-circle text-warning"></i><span>Due Payments (Udhar)</span>
             </a>
-            <?= $navItem('party_ledger.php', 'bi-journal-text', 'Party Khata (کھاتہ)', 'reports.view') ?>
+            <a href="<?= e(url('pages/party_ledger.php?mode=patient')) ?>" class="bbms-nav-link<?= $isPatientKhataNav ? ' active' : '' ?>">
+                <i class="bi bi-person-lines-fill"></i><span>Patient Khata (مریض کھاتہ)</span>
+            </a>
+            <a href="<?= e(url('pages/party_ledger.php?mode=party')) ?>" class="bbms-nav-link<?= $isPartyKhataNav ? ' active' : '' ?>">
+                <i class="bi bi-journal-text"></i><span>Party Khata (پارٹی کھاتہ)</span>
+            </a>
             <?php endif; ?>
             <?= $navItem('donors.php', 'bi-people', 'Donors List', 'donors.view') ?>
             <?= $navItem('patients.php', 'bi-person-vcard', 'Patients List', 'patients.view') ?>
@@ -86,6 +95,7 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?php if (has_any_perm(['laboratory.view', 'components.view'])): ?>
             <div class="bbms-nav-section">Laboratory</div>
             <?= $navItem('laboratory.php', 'bi-virus', 'Screening & Grouping', 'laboratory.view') ?>
+            <?= $navItem('lab_register.php', 'bi-clipboard2-pulse', 'Lab Register & Cash Sheet', 'laboratory.view') ?>
             <?= $navItem('components.php', 'bi-layers', 'Component Processing', 'components.view') ?>
             <?= $navItem('separation_only.php', 'bi-layers-half', 'Separation Only', 'components.view') ?>
             <?php endif; ?>
@@ -124,7 +134,14 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?php if (setting('billing_enabled', true)): ?>
                 <?= $navItem('finance.php', 'bi-cash-stack', 'Finance & Billing', 'finance.view') ?>
             <?php endif; ?>
-            <?= $navItem('party_ledger.php', 'bi-journal-text', 'Party Khata (Ledger)', 'reports.view') ?>
+            <?php if (has_perm('reports.view')): ?>
+            <a href="<?= e(url('pages/party_ledger.php?mode=patient')) ?>" class="bbms-nav-link<?= $isPatientKhataNav ? ' active' : '' ?>">
+                <i class="bi bi-person-lines-fill"></i><span>Patient Khata (مریض کھاتہ)</span>
+            </a>
+            <a href="<?= e(url('pages/party_ledger.php?mode=party')) ?>" class="bbms-nav-link<?= $isPartyKhataNav ? ' active' : '' ?>">
+                <i class="bi bi-journal-text"></i><span>Party Khata (پارٹی کھاتہ)</span>
+            </a>
+            <?php endif; ?>
             <?= $navItem('notifications.php', 'bi-chat-dots', 'Notifications Log', 'notifications.view') ?>
             <?= $navItem('daily_report.php', 'bi-clipboard2-data', 'Daily Stock Report', 'dashboard.view') ?>
             <?= $navItem('reports.php', 'bi-bar-chart-line', 'Reports & Analytics', 'reports.view') ?>

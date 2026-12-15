@@ -335,6 +335,11 @@ html, body {
     align-items: center;
     gap: 0.4rem;
 }
+@media (max-width: 767.98px) {
+    .bbms-sselect-search-wrap input {
+        font-size: 16px;
+    }
+}
 .bbms-sselect-count {
     font-size: 0.7rem;
     color: #64748b;

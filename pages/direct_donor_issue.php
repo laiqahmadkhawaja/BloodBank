@@ -258,9 +258,6 @@ include __DIR__ . '/../includes/layout_start.php';
                         <label class="fw-bold small text-primary mb-0"><i class="bi bi-heart-pulse me-1"></i>2. Donor &amp; Bleed Bag Details (ڈونر اور بیگ کی تفصیل)</label>
                         <span class="badge bg-primary-subtle text-primary ms-1">Outside Existing Stock</span>
                     </div>
-                    <button type="button" class="btn btn-sm btn-primary fw-semibold" id="btnAddDonorRow">
-                        <i class="bi bi-person-plus me-1"></i>+ Add Another Donor (مزید ڈونر)
-                    </button>
                 </div>
                 <div id="donorCardsContainer" class="d-flex flex-column gap-2">
                     <div class="donor-entry-card border rounded p-2 bg-light-subtle" data-donor-idx="0">
@@ -338,7 +335,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     </div>
                 </div>
                 <div class="mt-2 d-flex justify-content-end">
-                    <button type="button" class="btn btn-sm btn-outline-primary fw-semibold btn-add-donor-alt">
+                    <button type="button" class="btn btn-sm btn-primary fw-semibold" id="btnAddDonorRow" style="max-width:100%;white-space:normal;">
                         <i class="bi bi-person-plus me-1"></i>+ Add Another Donor (مزید ڈونر شامل کریں)
                     </button>
                 </div>
@@ -826,9 +823,9 @@ document.addEventListener("DOMContentLoaded", function(){
     }
 
     wireDonorCard(donorContainer.querySelector(".donor-entry-card"));
-    document.querySelectorAll("#btnAddDonorRow, .btn-add-donor-alt").forEach(btn => {
-        btn.addEventListener("click", addAnotherDonorCard);
-    });
+    if (btnAddDonor) {
+        btnAddDonor.addEventListener("click", addAnotherDonorCard);
+    }
     function addAnotherDonorCard() {
             const tpl = donorContainer.querySelector(".donor-entry-card");
             const clone = tpl.cloneNode(true);
