@@ -522,6 +522,10 @@ include __DIR__ . '/../includes/layout_start.php';
                 <div class="fw-bold small mb-2">5. Billing &amp; Payment (چارجز اور وصولی)</div>
                 <div class="d-flex justify-content-between small mb-1"><span>Selected Bags:</span><strong id="sumCount">0</strong></div>
                 <div class="d-flex justify-content-between small mb-2"><span>Estimated Rate:</span><strong id="sumSubtotal">0.00</strong></div>
+                <div class="d-flex justify-content-between align-items-center border-top pt-2 mb-2">
+                    <span class="fw-bold">Net / Bill Total (<?= e(setting('currency_symbol', 'PKR')) ?>):</span>
+                    <input type="number" step="0.01" min="0" name="custom_total_amount" id="sumNet" class="form-control form-control-sm fw-bold text-end" style="width:130px;font-size:1.05rem;" value="0.00">
+                </div>
                 <div class="row g-2 mb-2">
                     <div class="col-6">
                         <label class="form-label small mb-0">Discount</label>
@@ -536,10 +540,6 @@ include __DIR__ . '/../includes/layout_start.php';
                             ?><option value="<?= e($pmLabel) ?>"><?= e($pmText) ?></option><?php endforeach; ?>
                         </select>
                     </div>
-                </div>
-                <div class="d-flex justify-content-between align-items-center border-top pt-2 mb-2">
-                    <span class="fw-bold">Net / Bill Total (<?= e(setting('currency_symbol', 'PKR')) ?>):</span>
-                    <input type="number" step="0.01" min="0" name="custom_total_amount" id="sumNet" class="form-control form-control-sm fw-bold text-end" style="width:130px;font-size:1.05rem;" value="0.00">
                 </div>
                 <div class="row g-2 mb-3">
                     <div class="col-6">
@@ -933,18 +933,26 @@ document.addEventListener("DOMContentLoaded", function(){
     const payMethodEl = document.getElementById("inPayMethod");
     let paidEdited = false;
     let netEdited = false;
+    function getPayableTotal() {
+        const bill = Math.max(0, parseFloat(netEl.value || "0"));
+        const disc = Math.max(0, parseFloat(discEl.value || "0"));
+        return Math.max(0, bill - disc);
+    }
     paidEl.addEventListener("input", function(){ paidEdited = true; updateDue(); });
-    netEl.addEventListener("input", function(){
-        netEdited = true;
-        const net = Math.max(0, parseFloat(netEl.value || "0"));
+    function syncPayableFromInputs() {
+        const payable = getPayableTotal();
         const isDue = payMethodEl.value.toLowerCase().indexOf("due") !== -1;
         if (isDue) paidEl.value = "0.00";
-        else if (!paidEdited) paidEl.value = net.toFixed(2);
+        else if (!paidEdited) paidEl.value = payable.toFixed(2);
         updateDue();
+    }
+    netEl.addEventListener("input", function(){
+        netEdited = true;
+        syncPayableFromInputs();
     });
 
     function updateDue() {
-        const net = Math.max(0, parseFloat(netEl.value || "0"));
+        const net = getPayableTotal();
         const paid = Math.max(0, Math.min(net, parseFloat(paidEl.value || "0")));
         dueEl.value = Math.max(0, net - paid).toFixed(2);
     }
@@ -955,19 +963,17 @@ document.addEventListener("DOMContentLoaded", function(){
             count++;
             sub += parseFloat(cb.getAttribute("data-price") || "0");
         });
-        const disc = Math.max(0, parseFloat(discEl.value || "0"));
-        const calcNet = Math.max(0, sub - disc);
         document.getElementById("sumCount").textContent = count;
         document.getElementById("sumSubtotal").textContent = sub.toFixed(2);
-        if (!netEdited) netEl.value = calcNet.toFixed(2);
-        const net = Math.max(0, parseFloat(netEl.value || "0"));
+        if (!netEdited) netEl.value = sub.toFixed(2);
+        const payable = getPayableTotal();
         const isDue = payMethodEl.value.toLowerCase().indexOf("due") !== -1;
         if (isDue) {
             paidEl.value = "0.00";
             paidEl.readOnly = true;
         } else {
             paidEl.readOnly = false;
-            if (!paidEdited) paidEl.value = net.toFixed(2);
+            if (!paidEdited) paidEl.value = payable.toFixed(2);
         }
         updateDue();
     }
@@ -1141,7 +1147,7 @@ document.addEventListener("DOMContentLoaded", function(){
             syncSelectedBagsDetails();
         }
     });
-    discEl.addEventListener("input", function(){ netEdited = false; recalcTotals(); });
+    discEl.addEventListener("input", syncPayableFromInputs);
 
     document.getElementById("availBagsTable").addEventListener("click", function(e){
         const tr = e.target.closest("tr.bag-row");

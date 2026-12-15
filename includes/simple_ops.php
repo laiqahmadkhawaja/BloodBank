@@ -1966,9 +1966,47 @@ function bbms_load_issue_form_data(): array
     ];
 }
 
+/**
+ * Compute invoice subtotal, discount, net total, paid, and due balance cleanly.
+ * Supports Bill Total before Discount (gross bill entered in custom_total_amount minus discount_amount)
+ * while preserving backwards compatibility when custom_total_amount overrides subtotal directly.
+ */
+function bbms_compute_issue_billing(float $subtotal, array $post, string $paymentMethod, float $paidAmount): array
+{
+    $discount = max(0.0, round((float)($post['discount_amount'] ?? 0), 2));
+    $customTotalRaw = trim((string)($post['custom_total_amount'] ?? ''));
+    $grossTotal = ($customTotalRaw !== '' && is_numeric($customTotalRaw)) ? max(0.0, round((float)$customTotalRaw, 2)) : round($subtotal, 2);
+
+    if ($discount > 0.0) {
+        $invSubtotal = $grossTotal;
+        $invDiscount = min($grossTotal, $discount);
+        $netTotal = max(0.0, round($grossTotal - $invDiscount, 2));
+    } else {
+        $netTotal = $grossTotal;
+        $invSubtotal = ($netTotal > $subtotal) ? $netTotal : round($subtotal, 2);
+        $invDiscount = ($netTotal < $invSubtotal) ? round($invSubtotal - $netTotal, 2) : 0.0;
+    }
+
+    $isDueMode = (stripos($paymentMethod, 'Due') !== false);
+    $actualPaid = $isDueMode ? 0.0 : min($netTotal, max(0.0, round($paidAmount, 2)));
+    $balance = max(0.0, round($netTotal - $actualPaid, 2));
+    $invStatus = $balance <= 0.009 ? 'Paid' : ($actualPaid > 0 ? 'Partially Paid' : 'Unpaid');
+
+    return [
+        'inv_subtotal' => $invSubtotal,
+        'inv_discount' => $invDiscount,
+        'net_total' => $netTotal,
+        'is_due' => $isDueMode,
+        'actual_paid' => $actualPaid,
+        'balance' => $balance,
+        'status' => $invStatus,
+    ];
+}
+
 function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): array
 {
     bbms_ensure_issue_donor_overrides_table();
+    bbms_ensure_receiver_relation_column();
 
     $patientMode = $post['patient_mode'] ?? 'new'; // new | existing | bulk_sale
     $linkedReqId = max(0, (int)($post['linked_request_id'] ?? 0));
@@ -2259,15 +2297,14 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
         }
         unset($u);
 
-        $calcNet = max(0, $subtotal - $discount);
-        $customTotalRaw = trim((string)($post['custom_total_amount'] ?? ''));
-        $netTotal = ($customTotalRaw !== '' && is_numeric($customTotalRaw)) ? max(0, (float)$customTotalRaw) : $calcNet;
-        $invSubtotal = ($netTotal > $subtotal) ? $netTotal : $subtotal;
-        $invDiscount = ($netTotal < $invSubtotal) ? round($invSubtotal - $netTotal, 2) : 0.0;
-        $isDueMode = (stripos($paymentMethod, 'Due') !== false);
-        $actualPaid = $isDueMode ? 0.0 : min($netTotal, $paidAmount);
-        $balance = max(0, $netTotal - $actualPaid);
-        $invStatus = $balance <= 0.009 ? 'Paid' : ($actualPaid > 0 ? 'Partially Paid' : 'Unpaid');
+        $billCalc = bbms_compute_issue_billing($subtotal, $post, $paymentMethod, $paidAmount);
+        $invSubtotal = $billCalc['inv_subtotal'];
+        $invDiscount = $billCalc['inv_discount'];
+        $netTotal = $billCalc['net_total'];
+        $isDueMode = $billCalc['is_due'];
+        $actualPaid = $billCalc['actual_paid'];
+        $balance = $billCalc['balance'];
+        $invStatus = $billCalc['status'];
         $invNotes = trim(($isDueMode ? '[Payment: Due] ' : "[Payment: {$paymentMethod}] ") . $notes);
 
         $invNo = next_document_number('invoice');
@@ -3945,15 +3982,14 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
         $consUsedList = bbms_deduct_consumables_for_issue($post['consumable_qty'] ?? [], "Direct Bleed & Issue ({$issueCode}) for {$patientName}", $uid);
 
         // Billing & Payment
-        $calcNet = max(0.0, $subtotal - $discount);
-        $customTotalRaw = trim((string)($post['custom_total_amount'] ?? ''));
-        $netTotal = ($customTotalRaw !== '' && is_numeric($customTotalRaw)) ? max(0.0, (float)$customTotalRaw) : $calcNet;
-        $invSubtotal = ($netTotal > $subtotal) ? $netTotal : $subtotal;
-        $invDiscount = ($netTotal < $invSubtotal) ? round($invSubtotal - $netTotal, 2) : 0.0;
-        $isDueMode = (stripos($paymentMethod, 'Due') !== false);
-        $actualPaid = $isDueMode ? 0.0 : min($netTotal, $paidAmount);
-        $balance = max(0.0, round($netTotal - $actualPaid, 2));
-        $invStatus = $balance <= 0.009 ? 'Paid' : ($actualPaid > 0 ? 'Partially Paid' : 'Unpaid');
+        $billCalc = bbms_compute_issue_billing($subtotal, $post, $paymentMethod, $paidAmount);
+        $invSubtotal = $billCalc['inv_subtotal'];
+        $invDiscount = $billCalc['inv_discount'];
+        $netTotal = $billCalc['net_total'];
+        $isDueMode = $billCalc['is_due'];
+        $actualPaid = $billCalc['actual_paid'];
+        $balance = $billCalc['balance'];
+        $invStatus = $billCalc['status'];
         $allDonorNames = implode(', ', array_values(array_unique(array_column($donorSpecs, 'donor_name'))));
         $invNotes = trim(($isDueMode ? '[Payment: Due] ' : "[Payment: {$paymentMethod}] ") . "Direct Bleed ({$allDonorNames}) " . $notes);
 
