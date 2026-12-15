@@ -2056,8 +2056,29 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
                     throw new RuntimeException('Please select a valid Regular Party / Existing Patient.');
                 }
                 $patientId = (int)$pat['id'];
-                $patientName = $pat['full_name'];
-                $patientBg = $pat['blood_group'];
+                $editedName = trim((string)($post['new_patient_name'] ?? ''));
+                $editedAgeRaw = trim((string)($post['new_patient_age'] ?? ''));
+                $editedGender = trim((string)($post['new_patient_gender'] ?? ''));
+                $editedBg = trim((string)($post['new_patient_blood_group'] ?? ''));
+                $editedDiag = trim((string)($post['new_diagnosis'] ?? ''));
+                $editedPhone = trim((string)($post['receiver_phone'] ?? ''));
+
+                $patientName = $editedName !== '' ? $editedName : (string)$pat['full_name'];
+                $patientAge = $editedAgeRaw !== '' ? max(0, min(120, (int)$editedAgeRaw)) : (int)($pat['age_years'] ?? 0);
+                $patientGender = in_array($editedGender, ['Male', 'Female', 'Other'], true) ? $editedGender : (string)($pat['gender'] ?? 'Male');
+                $patientBg = (in_array($editedBg, $bloodGroups, true) || $editedBg === 'FFP')
+                    ? $editedBg
+                    : ((string)$pat['blood_group'] ?: $firstBg);
+                $diagnosis = $editedDiag !== '' ? $editedDiag : (string)($pat['diagnosis'] ?? '');
+                $updDoctor = $doctorName !== '' ? $doctorName : (string)($pat['consultant_name'] ?? '');
+
+                db_exec(
+                    "UPDATE patients
+                     SET full_name = ?, gender = ?, age_years = ?, hospital_id = ?, consultant_name = ?, blood_group = ?, diagnosis = ?, contact_phone = IF(? != '' AND (contact_phone IS NULL OR contact_phone = ''), ?, contact_phone)
+                     WHERE id = ?",
+                    [$patientName, $patientGender, $patientAge, $hospitalId, $updDoctor, $patientBg, $diagnosis, $editedPhone, $editedPhone, $patientId],
+                    'ssiisssssi'
+                );
                 $receiverName = trim((string)($post['received_by'] ?? '')) ?: $patientName;
             }
         } else {

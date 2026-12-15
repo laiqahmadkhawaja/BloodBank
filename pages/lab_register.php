@@ -41,7 +41,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($action === 'add_lab_entry') {
             $slipNo = trim((string)($_POST['slip_no'] ?? ''));
             $ptName = trim((string)($_POST['patient_name'] ?? ''));
-            $ageSex = trim((string)($_POST['age_sex'] ?? ''));
+            $ptAge = trim((string)($_POST['patient_age'] ?? ''));
+            $ptSex = trim((string)($_POST['patient_sex'] ?? ''));
+            $ageSexLegacy = trim((string)($_POST['age_sex'] ?? ''));
+            if ($ageSexLegacy !== '' && $ptAge === '' && $ptSex === '') {
+                $ageSex = $ageSexLegacy;
+            } else {
+                $ageDisplay = ($ptAge !== '' && is_numeric($ptAge)) ? ($ptAge . ' Y') : $ptAge;
+                $sexShort = match (strtolower($ptSex)) {
+                    'male', 'm' => 'M',
+                    'female', 'f' => 'F',
+                    'other' => 'Other',
+                    default => $ptSex,
+                };
+                if ($ageDisplay !== '' && $sexShort !== '') {
+                    $ageSex = $ageDisplay . ' ' . $sexShort;
+                } elseif ($ageDisplay !== '') {
+                    $ageSex = $ageDisplay;
+                } else {
+                    $ageSex = $sexShort;
+                }
+            }
             $testProc = trim((string)($_POST['test_procedure'] ?? ''));
             $refBy = trim((string)($_POST['ref_by'] ?? ''));
             $drName = trim((string)($_POST['dr_name'] ?? ''));
@@ -214,8 +234,26 @@ if ($useShiftScope && $scopeShiftId > 0) {
 $page_title = 'Lab Register & Cash Sheet (لیب رجسٹر)';
 $page_subtitle = 'Slip No, Pt Name, Age/Sex, Test/Procedure, Ref By, DR Name, Paid/Due/Online, Share, Received Amount, Lab Expense & Final Amount';
 $breadcrumbs = [['label' => 'Laboratory', 'url' => url('pages/laboratory.php')], ['label' => 'Lab Register & Cash Sheet']];
+$labFileSafe = preg_replace('/[^A-Za-z0-9_-]+/', '_', $viewDate);
+$waLabLines = [
+    '*' . setting('report_center_title', setting('blood_bank_name', 'LIFE LINE BLOOD BANK')) . '*',
+    'LAB REGISTER & CASH SHEET (' . format_date($viewDate) . ')',
+    'Entries: ' . count($entries) . ' | Cash Received: ' . format_money($lt['cash_received']) . (($lt['online_received'] ?? 0) > 0 ? ' | Online: ' . format_money($lt['online_received']) : ''),
+    'Lab Expense: ' . format_money($lt['expense_total']) . ' | Share: ' . format_money($lt['share_total']) . ' | Due: ' . format_money($lt['due_amount']),
+    'Final Amount (Cash in Hand): ' . format_money($lt['final_amount']),
+];
+if (!empty($entries)) {
+    $waLabLines[] = '--- Recent Entries ---';
+    foreach (array_slice($entries, 0, 8) as $er) {
+        $waLabLines[] = '#' . $er['slip_no'] . ' ' . $er['patient_name'] . ' (' . $er['test_procedure'] . ') - ' . $er['payment_status'] . ' ' . format_money($er['received_amount']);
+    }
+}
+$waLabMsg = implode("\n", $waLabLines);
+$waLabHref = 'https://wa.me/?text=' . rawurlencode($waLabMsg);
+
 $page_actions = '<div class="d-flex gap-2 flex-wrap bbms-no-print">'
     . '<a href="' . e(url($mainSheetUrl)) . '" class="btn btn-sm btn-outline-dark"><i class="bi bi-arrow-left-circle me-1"></i>Main Shift Sheet</a>'
+    . '<a href="' . e(url('pages/lab_history.php')) . '" class="btn btn-sm btn-outline-primary fw-semibold" id="btnLabHistoryTop"><i class="bi bi-clock-history me-1"></i>History / Search</a>'
     . '<a href="' . e(url('pages/lab_register.php?date=' . urlencode($viewDate) . '&scope=' . ($useShiftScope ? 'shift' : 'day') . ($scopeShiftId ? '&shift_id=' . $scopeShiftId : '') . '&export=csv')) . '" class="btn btn-sm btn-outline-success"><i class="bi bi-file-earmark-spreadsheet me-1"></i>CSV</a>'
     . '<button type="button" onclick="window.print()" class="btn btn-sm btn-dark"><i class="bi bi-printer me-1"></i>Print Lab Sheet</button>'
     . '</div>';
@@ -257,7 +295,7 @@ include __DIR__ . '/../includes/layout_start.php';
 </div>
 
 <!-- Print Header -->
-<div class="d-none d-print-block mb-2 border-bottom pb-1">
+<div class="d-none d-print-block mb-2 border-bottom pb-1" id="lrPrintHeader">
     <div class="d-flex justify-content-between align-items-end">
         <div>
             <h5 class="mb-0 fw-bold"><?= e(setting('report_center_title', setting('blood_bank_name', 'PRBC Blood Bank'))) ?> — Daily Lab Register Sheet</h5>
@@ -289,9 +327,18 @@ include __DIR__ . '/../includes/layout_start.php';
             <label class="form-label small fw-semibold mb-1">Pt Name *</label>
             <input type="text" name="patient_name" class="form-control form-control-sm" placeholder="Patient Full Name *" required>
         </div>
-        <div class="col-5 col-md-2">
-            <label class="form-label small fw-semibold mb-1">Age / Sex</label>
-            <input type="text" name="age_sex" class="form-control form-control-sm" placeholder="e.g. 28 / M">
+        <div class="col-5 col-md-1">
+            <label class="form-label small fw-semibold mb-1" for="lrPtAge">Age</label>
+            <input type="text" inputmode="numeric" name="patient_age" id="lrPtAge" class="form-control form-control-sm" value="" placeholder="Age">
+        </div>
+        <div class="col-7 col-md-2">
+            <label class="form-label small fw-semibold mb-1" for="lrPtSex">Sex</label>
+            <select name="patient_sex" id="lrPtSex" class="form-select form-select-sm" data-no-search="1">
+                <option value="">-- Select --</option>
+                <option value="Male">Male</option>
+                <option value="Female">Female</option>
+                <option value="Other">Other</option>
+            </select>
         </div>
         <div class="col-7 col-md-3">
             <label class="form-label small fw-semibold mb-1">Test / Procedure *</label>
@@ -300,7 +347,7 @@ include __DIR__ . '/../includes/layout_start.php';
                 <?php foreach ($testPresets as $tp): ?><option value="<?= e($tp) ?>"><?php endforeach; ?>
             </datalist>
         </div>
-        <div class="col-6 col-md-3">
+        <div class="col-5 col-md-2">
             <label class="form-label small fw-semibold mb-1">Ref By</label>
             <input type="text" name="ref_by" class="form-control form-control-sm" placeholder="Self / Referral">
         </div>
@@ -338,10 +385,13 @@ include __DIR__ . '/../includes/layout_start.php';
 <?php endif; ?>
 
 <!-- Main Lab Sheet Table (Mirrors Handwritten Register Columns) -->
-<div class="bbms-card mb-3">
+<div class="bbms-card mb-3" id="lrMainSheetCard">
     <div class="bbms-card-header bg-light fw-bold">
         <span><i class="bi bi-table text-primary me-2"></i>Lab Tests &amp; Procedures Sheet (<?= count($entries) ?> Entries)</span>
-        <span class="badge bg-primary-subtle text-primary">Received: <?= format_money($lt['received_amount']) ?></span>
+        <div class="d-flex align-items-center gap-2">
+            <a href="<?= e(url('pages/lab_history.php')) ?>" class="btn btn-sm btn-outline-primary py-0 px-2 bbms-no-print" id="btnLabHistoryCard"><i class="bi bi-clock-history me-1"></i>History</a>
+            <span class="badge bg-primary-subtle text-primary">Received: <?= format_money($lt['received_amount']) ?></span>
+        </div>
     </div>
     <div class="table-responsive">
         <table class="table table-sm table-bordered table-hover align-middle mb-0 small" id="lrSheetTable">
@@ -443,7 +493,7 @@ include __DIR__ . '/../includes/layout_start.php';
 </div>
 
 <!-- Bottom Section: Lab Expense + Paid/Due (دینے ہیں / لینے ہیں) + Final Amount -->
-<div class="row g-3">
+<div class="row g-3" id="lrBottomSummaryRow">
     <div class="col-lg-7">
         <div class="bbms-card h-100">
             <div class="bbms-card-header py-2">
@@ -604,14 +654,32 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
 </div>
 
-<!-- One-Click Return to Main Daily Stock & Shift Sheet -->
+<!-- One-Click Return to Main Daily Stock & Shift Sheet + Download / WhatsApp / Share / Print -->
 <div class="mt-3 d-flex justify-content-between align-items-center flex-wrap gap-2 bbms-no-print" id="lrBackMainFooter">
     <a href="<?= e(url($mainSheetUrl)) ?>" class="btn btn-dark fw-semibold">
         <i class="bi bi-arrow-left-circle me-1"></i>Go to Main Sheet (Daily Stock &amp; Shift Report)
     </a>
-    <button type="button" onclick="window.print()" class="btn btn-outline-dark">
-        <i class="bi bi-printer me-1"></i>Print Lab Sheet
-    </button>
+    <div class="d-flex gap-2 flex-wrap">
+        <button type="button" class="btn btn-sm btn-outline-primary fw-semibold" id="btnDownloadLab"
+                data-doc-download="1"
+                data-doc-selector="#lrPrintHeader, #lrMainSheetCard, #lrBottomSummaryRow"
+                data-doc-filename="<?= e('Lab_Sheet_' . $labFileSafe . '.html') ?>"
+                data-doc-title="<?= e('Lab Register & Cash Sheet - ' . format_date($viewDate)) ?>">
+            <i class="bi bi-download me-1"></i>Download
+        </button>
+        <a href="<?= e($waLabHref) ?>" target="_blank" rel="noopener" class="btn btn-sm btn-success fw-semibold" id="btnWaLab">
+            <i class="bi bi-whatsapp me-1"></i>WhatsApp
+        </a>
+        <button type="button" class="btn btn-sm btn-outline-secondary fw-semibold" id="btnShareLab"
+                data-doc-share="1"
+                data-share-title="<?= e('Lab Register & Cash Sheet - ' . format_date($viewDate)) ?>"
+                data-share-text="<?= e($waLabMsg) ?>">
+            <i class="bi bi-share me-1"></i>Share
+        </button>
+        <button type="button" onclick="window.print()" class="btn btn-sm btn-outline-dark fw-semibold">
+            <i class="bi bi-printer me-1"></i>Print Lab Sheet
+        </button>
+    </div>
 </div>
 
 <?php

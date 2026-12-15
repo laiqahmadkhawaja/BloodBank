@@ -50,7 +50,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     $supplierName = trim((string)($_POST['supplier_name'] ?? 'External Blood Bank'));
     $purchaseDate = bbms_parse_date((string)($_POST['purchase_date'] ?? ''), date('Y-m-d'));
-    $bleedingDate = bbms_parse_date((string)($_POST['bleeding_date'] ?? ''), $purchaseDate);
+    $fallbackColDate = bbms_parse_date((string)($_POST['bleeding_date'] ?? ''), $purchaseDate);
     $invoiceRef = trim((string)($_POST['supplier_ref'] ?? ''));
     $paymentMethod = trim((string)($_POST['payment_method'] ?? 'Cash'));
     $isDuePurchase = (stripos($paymentMethod, 'Due') !== false);
@@ -61,6 +61,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $rowComps = $_POST['row_component_id'] ?? [];
     $rowQtys = $_POST['row_qty'] ?? [];
     $rowBags = $_POST['row_bag_numbers'] ?? [];
+    $rowColDates = $_POST['row_collection_date'] ?? [];
     $rowExps = $_POST['row_expiry'] ?? [];
     $rowMethods = $_POST['row_screening'] ?? [];
     $rowRates = $_POST['row_rate'] ?? [];
@@ -93,6 +94,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ?: db_fetch_one("SELECT * FROM blood_components WHERE code = 'WB' AND is_deleted = 0 LIMIT 1");
             }
             $shelfDays = (int)($comp['default_shelf_life_days'] ?? 35);
+            $bleedingDate = bbms_parse_date((string)($rowColDates[$idx] ?? ''), $fallbackColDate);
             $expDate = bbms_parse_date((string)($rowExps[$idx] ?? ''), date('Y-m-d', strtotime($bleedingDate . " +{$shelfDays} days")));
             $methodKey = (($rowMethods[$idx] ?? 'simple') === 'elisa') ? 'elisa' : 'simple';
             $unitRate = max(0, (float)($rowRates[$idx] ?? 0));
@@ -241,13 +243,9 @@ include __DIR__ . '/../includes/layout_start.php';
                 <input type="hidden" name="sub_token" value="<?= e(issue_submission_token('stock_purchase')) ?>">
 
                 <div class="row g-2 mb-3">
-                    <div class="col-md-6">
+                    <div class="col-md-9">
                         <label class="form-label small fw-semibold">Supplier / External Blood Bank *</label>
                         <input type="text" name="supplier_name" class="form-control form-control-sm" value="" placeholder="Enter supplier / blood bank name..." required>
-                    </div>
-                    <div class="col-md-3">
-                        <label class="form-label small fw-semibold">Collection Date</label>
-                        <input type="text" name="bleeding_date" id="spBleedingDate" data-pk-date="1" class="form-control form-control-sm" value="<?= e(date('d/m/Y')) ?>" required>
                     </div>
                     <div class="col-md-3">
                         <label class="form-label small fw-semibold">Purchase Date</label>
@@ -266,11 +264,12 @@ include __DIR__ . '/../includes/layout_start.php';
                             <tr>
                                 <th style="width:105px;">Blood Group</th>
                                 <th style="width:88px;">Component</th>
-                                <th style="width:86px;">Qty</th>
-                                <th style="width:140px;">Bag #s (Optional)</th>
-                                <th style="width:112px;">Screening</th>
-                                <th style="width:168px;">Expiry Date</th>
-                                <th style="width:102px;">Unit Cost</th>
+                                <th style="width:80px;">Qty</th>
+                                <th style="width:135px;">Bag #s (Optional)</th>
+                                <th style="width:105px;">Screening</th>
+                                <th style="width:155px;">Collection Date</th>
+                                <th style="width:155px;">Expiry Date</th>
+                                <th style="width:98px;">Unit Cost</th>
                                 <th style="width:42px;"></th>
                             </tr>
                         </thead>
@@ -311,12 +310,13 @@ include __DIR__ . '/../includes/layout_start.php';
                                 <td><input type="number" name="row_qty[]" class="form-control form-control-sm qty-in" style="min-width:76px;" value="1" min="1" max="50" required></td>
                                 <td><input type="text" name="row_bag_numbers[]" class="form-control form-control-sm" style="min-width:115px;" placeholder="Blank = No Bag #"></td>
                                 <td>
-                                    <select name="row_screening[]" class="form-select form-select-sm" style="min-width:98px;">
+                                    <select name="row_screening[]" class="form-select form-select-sm" style="min-width:95px;">
                                         <option value="simple">Simple</option>
                                         <option value="elisa">ELISA</option>
                                     </select>
                                 </td>
-                                <td><input type="text" name="row_expiry[]" data-pk-date="1" class="form-control form-control-sm exp-in" style="min-width:110px;" value="<?= e(date('d/m/Y', strtotime("+{$initShelfDays} days"))) ?>" required></td>
+                                <td style="min-width:142px;"><input type="text" name="row_collection_date[]" data-pk-date="1" class="form-control form-control-sm col-in" style="min-width:96px;" value="<?= e(date('d/m/Y')) ?>" required></td>
+                                <td style="min-width:142px;"><input type="text" name="row_expiry[]" data-pk-date="1" class="form-control form-control-sm exp-in" style="min-width:96px;" value="<?= e(date('d/m/Y', strtotime("+{$initShelfDays} days"))) ?>" required></td>
                                 <td><input type="number" step="0.01" name="row_rate[]" class="form-control form-control-sm rate-in" style="min-width:86px;" value="2500" min="0"></td>
                                 <td class="text-center"><button type="button" class="btn btn-sm btn-outline-danger remove-row"><i class="bi bi-x"></i></button></td>
                             </tr>
@@ -481,7 +481,6 @@ $extra_scripts = '<script>
 document.addEventListener("DOMContentLoaded", function(){
     const tbody = document.getElementById("purchaseTbody");
     const totalEl = document.getElementById("purchaseGrandTotal");
-    const bleedInp = document.getElementById("spBleedingDate");
 
     function parseDmy(val) {
         const m = (val || "").trim().match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
@@ -496,19 +495,15 @@ document.addEventListener("DOMContentLoaded", function(){
     }
     function syncRowExpiry(tr, force) {
         const expInp = tr ? tr.querySelector(".exp-in") : null;
+        const colInp = tr ? tr.querySelector(".col-in") : null;
         const compSel = tr ? tr.querySelector(".sp-comp-sel") : null;
         if (!expInp || (!force && expInp.dataset.manual === "1")) return;
-        const base = parseDmy(bleedInp ? bleedInp.value : "") || new Date();
+        const base = parseDmy(colInp ? colInp.value : "") || new Date();
         const opt = compSel ? compSel.options[compSel.selectedIndex] : null;
         const shelf = Math.max(1, parseInt((opt && opt.getAttribute("data-shelf")) || "35", 10));
         const exp = new Date(base.getTime());
         exp.setDate(exp.getDate() + shelf);
         expInp.value = formatDmy(exp);
-    }
-    if (bleedInp) {
-        const syncAllExpiries = () => tbody.querySelectorAll("tr.purchase-row").forEach(tr => syncRowExpiry(tr, false));
-        bleedInp.addEventListener("change", syncAllExpiries);
-        bleedInp.addEventListener("blur", syncAllExpiries);
     }
 
     function recalc() {
@@ -526,10 +521,9 @@ document.addEventListener("DOMContentLoaded", function(){
         clone.querySelector("input[name=\"row_bag_numbers[]\"]").value = "";
         const expEl = clone.querySelector(".exp-in");
         if (expEl) delete expEl.dataset.manual;
-        const dInp = clone.querySelector("input[data-pk-date=\"1\"]");
-        if (dInp) {
+        clone.querySelectorAll("input[data-pk-date=\"1\"]").forEach(function(dInp){
             delete dInp.dataset.pkWired;
-        }
+        });
         tbody.appendChild(clone);
         syncRowExpiry(clone, true);
         if (window.initPkDates) window.initPkDates(clone);
@@ -550,6 +544,11 @@ document.addEventListener("DOMContentLoaded", function(){
         }
     });
     tbody.addEventListener("change", function(e){
+        const colIn = e.target.closest(".col-in");
+        if (colIn) {
+            syncRowExpiry(colIn.closest("tr"), false);
+            return;
+        }
         const expIn = e.target.closest(".exp-in");
         if (expIn) expIn.dataset.manual = "1";
         const bgSel = e.target.closest(".sp-bg-sel");

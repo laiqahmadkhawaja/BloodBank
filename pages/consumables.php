@@ -65,7 +65,11 @@ $movements = db_fetch_all(
 $page_title = 'Consumable Items Stock (CPD Bags & Kits)';
 $page_subtitle = 'کنزیومیبل آئٹمز اسٹاک — Track CPD bags, screening kits (HBsAg, HCV, HIV, Malaria, Syphilis), and lab supplies';
 $breadcrumbs = [['label' => 'Consumable Items']];
-$page_actions = '<a href="' . e(url('pages/dashboard.php')) . '" class="btn btn-sm btn-outline-secondary"><i class="bi bi-house-heart me-1"></i>Home</a>';
+$page_actions = '<div class="d-flex gap-2 flex-wrap">'
+    . '<a href="' . e(url('pages/daily_report.php')) . '" class="btn btn-sm btn-outline-success fw-semibold" id="btnConsBackDaily"><i class="bi bi-clipboard2-data me-1"></i>Back to Daily Sheet</a>'
+    . '<a href="' . e(url('pages/consumables_history.php')) . '" class="btn btn-sm btn-outline-primary fw-semibold"><i class="bi bi-clock-history me-1"></i>History Chart</a>'
+    . '<a href="' . e(url('pages/dashboard.php')) . '" class="btn btn-sm btn-outline-secondary"><i class="bi bi-house-heart me-1"></i>Home</a>'
+    . '</div>';
 
 include __DIR__ . '/../includes/layout_start.php';
 ?>
@@ -168,7 +172,12 @@ include __DIR__ . '/../includes/layout_start.php';
 
     <div class="col-lg-4">
         <div class="bbms-card">
-            <div class="bbms-card-header"><span><i class="bi bi-clock-history text-primary me-2"></i>Recent Consumable Log</span></div>
+            <div class="bbms-card-header d-flex justify-content-between align-items-center">
+                <span><i class="bi bi-clock-history text-primary me-2"></i>Recent Consumable Log</span>
+                <a href="<?= e(url('pages/consumables_history.php')) ?>" id="btnConsHistory" class="btn btn-sm btn-outline-primary py-0 px-2 fw-semibold">
+                    <i class="bi bi-table me-1"></i>History
+                </a>
+            </div>
             <div class="table-responsive">
                 <table class="table table-sm align-middle mb-0 small">
                     <thead class="table-light"><tr><th>Date</th><th>Item</th><th>Qty</th><th>Bal</th></tr></thead>

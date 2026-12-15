@@ -76,10 +76,51 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 
+    $postUnitIds = array_values(array_unique(array_filter(array_map('intval', $_POST['unit_ids'] ?? []))));
+    $errParams = [];
+    if (!empty($postUnitIds)) {
+        $errParams['unit_ids'] = implode(',', $postUnitIds);
+    }
+    if (($_POST['patient_mode'] ?? 'new') === 'existing') {
+        $errParams['mode'] = 'existing';
+        if (!empty($_POST['existing_patient_id'])) {
+            $errParams['party'] = (string)$_POST['existing_patient_id'];
+        }
+    }
+    $errRedirect = 'pages/quick_issue.php' . ($errParams ? ('?' . http_build_query($errParams)) : '');
+
+    if (empty($postUnitIds)) {
+        set_flash('danger', 'Please select at least one available blood bag to issue.');
+        redirect($errRedirect);
+    }
+    $donorNamesOv = is_array($_POST['donor_name_override'] ?? null) ? $_POST['donor_name_override'] : [];
+    $donorBgsOv = is_array($_POST['donor_bg_override'] ?? null) ? $_POST['donor_bg_override'] : [];
+    $compOv = is_array($_POST['component_override'] ?? null) ? $_POST['component_override'] : [];
+    $bagNoOv = is_array($_POST['bag_no_override'] ?? null) ? $_POST['bag_no_override'] : [];
+    foreach ($postUnitIds as $idx => $pUid) {
+        $bagLabel = 'Donor / Bag #' . ($idx + 1);
+        if (trim((string)($donorNamesOv[$pUid] ?? '')) === '') {
+            set_flash('danger', "$bagLabel: Donor Name is required.");
+            redirect($errRedirect);
+        }
+        if (trim((string)($donorBgsOv[$pUid] ?? '')) === '') {
+            set_flash('danger', "$bagLabel: Blood Group is required.");
+            redirect($errRedirect);
+        }
+        if (trim((string)($compOv[$pUid] ?? '')) === '') {
+            set_flash('danger', "$bagLabel: Type / Component is required.");
+            redirect($errRedirect);
+        }
+        if (trim((string)($bagNoOv[$pUid] ?? '')) === '') {
+            set_flash('danger', "$bagLabel: Blood Bag # is required.");
+            redirect($errRedirect);
+        }
+    }
+
     $subToken = $_POST['sub_token'] ?? '';
     if (!consume_submission_token('quick_issue', $subToken)) {
         set_flash('warning', 'Duplicate issue submission blocked.');
-        redirect('pages/quick_issue.php');
+        redirect($errRedirect);
     }
 
     try {
@@ -97,7 +138,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         redirect('pages/quick_issue.php?issued_id=' . $res['issue_id']);
     } catch (Throwable $e) {
         set_flash('danger', $e->getMessage());
-        redirect('pages/quick_issue.php');
+        redirect($errRedirect);
     }
 }
 
@@ -624,8 +665,14 @@ document.addEventListener("DOMContentLoaded", function(){
 
     function fillExistingPatientPreview() {
         const banner = document.getElementById("qiPartyKhataBanner");
+        const isEx = pmEx && pmEx.checked;
         if (!existingPatSel || !existingPatSel.value) {
             if (banner) banner.classList.add("d-none");
+            if (isEx) {
+                if (newBox) newBox.classList.add("d-none");
+                if (newDiagWrap) newDiagWrap.classList.add("d-none");
+                if (newPatName) newPatName.required = false;
+            }
             return;
         }
         const opt = existingPatSel.options[existingPatSel.selectedIndex];
@@ -647,38 +694,53 @@ document.addEventListener("DOMContentLoaded", function(){
         }
         const hospId = opt.getAttribute("data-hosp") || "";
         const hospName = opt.getAttribute("data-hosp-name") || "";
-        if (hospId && parseInt(hospId, 10) > 0) setHospitalByIdOrName(hospId, hospName);
+        if (hospId && parseInt(hospId, 10) > 0) {
+            setHospitalByIdOrName(hospId, hospName);
+        } else {
+            setHospitalByIdOrName("0", "Pvt Hospital");
+        }
         if (pType === "patient") {
-            if (newPatName) newPatName.value = opt.getAttribute("data-name") || "";
+            if (newBox) newBox.classList.remove("d-none");
+            if (newDiagWrap) newDiagWrap.classList.remove("d-none");
+            if (newPatName) {
+                newPatName.value = opt.getAttribute("data-name") || "";
+                newPatName.required = true;
+            }
             if (newPatAge) newPatAge.value = opt.getAttribute("data-age") || "";
             if (newPatGender) newPatGender.value = opt.getAttribute("data-gender") || "Male";
-            if (patBg && bg) patBg.value = bg;
-            if (docInput && opt.getAttribute("data-doctor")) docInput.value = opt.getAttribute("data-doctor");
-            if (newDiag && opt.getAttribute("data-diag")) newDiag.value = opt.getAttribute("data-diag");
+            if (patBg) patBg.value = bg || "";
+            if (docInput) docInput.value = opt.getAttribute("data-doctor") || "Attending Physician";
+            if (newDiag) newDiag.value = opt.getAttribute("data-diag") || "";
             if (recvPhone && !recvPhone.value && opt.getAttribute("data-phone")) recvPhone.value = opt.getAttribute("data-phone");
             wasAutoFilled = true;
+        } else {
+            if (newBox) newBox.classList.add("d-none");
+            if (newDiagWrap) newDiagWrap.classList.add("d-none");
+            if (newPatName) newPatName.required = false;
         }
     }
 
     function syncPatMode() {
         const isEx = pmEx && pmEx.checked;
         if (exBox) exBox.classList.toggle("d-none", !isEx);
-        if (newBox) newBox.classList.toggle("d-none", isEx);
         if (newKhataWrap) newKhataWrap.classList.toggle("d-none", isEx);
-        if (newDiagWrap) newDiagWrap.classList.toggle("d-none", isEx);
-        if (newPatName) newPatName.required = !isEx;
         if (existingPatSel) existingPatSel.required = isEx;
         if (isEx) {
             fillExistingPatientPreview();
-        } else if (wasAutoFilled) {
-            if (newPatName) newPatName.value = "";
-            if (newPatAge) newPatAge.value = "";
-            if (newPatGender) newPatGender.value = "Male";
-            if (patBg) patBg.value = "";
-            if (newDiag) newDiag.value = "";
-            setHospitalByIdOrName("0", "Pvt Hospital");
-            if (docInput) docInput.value = "Attending Physician";
-            wasAutoFilled = false;
+        } else {
+            if (newBox) newBox.classList.remove("d-none");
+            if (newDiagWrap) newDiagWrap.classList.remove("d-none");
+            if (newPatName) newPatName.required = true;
+            if (wasAutoFilled) {
+                if (newPatName) newPatName.value = "";
+                if (newPatAge) newPatAge.value = "";
+                if (newPatGender) newPatGender.value = "Male";
+                if (patBg) patBg.value = "";
+                if (newDiag) newDiag.value = "";
+                setHospitalByIdOrName("0", "Pvt Hospital");
+                if (docInput) docInput.value = "Attending Physician";
+                wasAutoFilled = false;
+            }
         }
     }
     [pmNew, pmEx].forEach(el => { if (el) el.addEventListener("change", syncPatMode); });
@@ -996,13 +1058,22 @@ document.addEventListener("DOMContentLoaded", function(){
             const row = document.createElement("div");
             row.className = "row g-2";
 
-            function mkInput(colCls, lbl, name, cls, val, ph, inputType) {
-                const col = document.createElement("div");
-                col.className = colCls;
+            function mkLabel(lbl, isReq) {
                 const l = document.createElement("label");
                 l.className = "form-label small mb-0 text-muted";
                 l.style.fontSize = "0.72rem";
                 l.textContent = lbl;
+                if (isReq) {
+                    const star = document.createElement("span");
+                    star.className = "text-danger fw-bold ms-1";
+                    star.textContent = "*";
+                    l.appendChild(star);
+                }
+                return l;
+            }
+            function mkInput(colCls, lbl, name, cls, val, ph, inputType, isReq) {
+                const col = document.createElement("div");
+                col.className = colCls;
                 const inp = document.createElement("input");
                 inp.type = inputType || "text";
                 if (inputType === "number") { inp.min = "0"; inp.max = "1000"; }
@@ -1010,21 +1081,27 @@ document.addEventListener("DOMContentLoaded", function(){
                 inp.className = "form-control form-control-sm " + cls;
                 inp.value = val;
                 inp.placeholder = ph;
-                col.appendChild(l);
+                if (isReq) inp.required = true;
+                col.appendChild(mkLabel(lbl, isReq));
                 col.appendChild(inp);
                 return col;
             }
-            function mkSelect(colCls, lbl, name, cls, choices, curVal, noSearch) {
+            function mkSelect(colCls, lbl, name, cls, choices, curVal, noSearch, isReq) {
                 const col = document.createElement("div");
                 col.className = colCls;
-                const l = document.createElement("label");
-                l.className = "form-label small mb-0 text-muted";
-                l.style.fontSize = "0.72rem";
-                l.textContent = lbl;
                 const sel = document.createElement("select");
                 sel.name = name;
                 sel.className = "form-select form-select-sm " + cls;
                 if (noSearch) sel.setAttribute("data-no-search", "1");
+                if (isReq) sel.required = true;
+                const hasMatch = choices.some(function(o){ return o.val === curVal; });
+                if (isReq && !hasMatch) {
+                    const blank = document.createElement("option");
+                    blank.value = "";
+                    blank.textContent = "-- Select --";
+                    blank.selected = true;
+                    sel.appendChild(blank);
+                }
                 choices.forEach(function(optData){
                     const opt = document.createElement("option");
                     opt.value = optData.val;
@@ -1032,19 +1109,19 @@ document.addEventListener("DOMContentLoaded", function(){
                     if (optData.val === curVal) opt.selected = true;
                     sel.appendChild(opt);
                 });
-                col.appendChild(l);
+                col.appendChild(mkLabel(lbl, isReq));
                 col.appendChild(sel);
                 return col;
             }
 
-            row.appendChild(mkInput("col-12 col-md-5", "Donor Name", "donor_name_override[" + uid + "]", "ov-donor-name", dName, "Enter donor name", "text"));
-            row.appendChild(mkInput("col-4 col-md-2", "Age (Years)", "donor_age_override[" + uid + "]", "ov-donor-age", dAge, "28", "number"));
-            row.appendChild(mkSelect("col-4 col-md-2", "Sex", "donor_sex_override[" + uid + "]", "ov-donor-sex", sexChoices, dSex, true));
-            row.appendChild(mkSelect("col-4 col-md-3", "Blood Group", "donor_bg_override[" + uid + "]", "ov-donor-bg", bgChoices, dBg, false));
+            row.appendChild(mkInput("col-12 col-md-5", "Donor Name", "donor_name_override[" + uid + "]", "ov-donor-name", dName, "Enter donor name", "text", true));
+            row.appendChild(mkInput("col-4 col-md-2", "Age (Years)", "donor_age_override[" + uid + "]", "ov-donor-age", dAge, "28", "number", false));
+            row.appendChild(mkSelect("col-4 col-md-2", "Sex", "donor_sex_override[" + uid + "]", "ov-donor-sex", sexChoices, dSex, true, false));
+            row.appendChild(mkSelect("col-4 col-md-3", "Blood Group", "donor_bg_override[" + uid + "]", "ov-donor-bg", bgChoices, dBg, false, true));
 
-            row.appendChild(mkSelect("col-12 col-md-5", "Type / Component", "component_override[" + uid + "]", "ov-comp-code", compChoices, dComp, true));
-            row.appendChild(mkInput("col-6 col-md-3", "Issue Qty (mL)", "volume_ml_override[" + uid + "]", "ov-vol-ml", dVol, "Blank = 1 Pint", "number"));
-            row.appendChild(mkInput("col-6 col-md-4", "Blood Bag #", "bag_no_override[" + uid + "]", "ov-bag-no", dBag, "Enter bag #", "text"));
+            row.appendChild(mkSelect("col-12 col-md-5", "Type / Component", "component_override[" + uid + "]", "ov-comp-code", compChoices, dComp, true, true));
+            row.appendChild(mkInput("col-6 col-md-3", "Issue Qty (mL)", "volume_ml_override[" + uid + "]", "ov-vol-ml", dVol, "Blank = 1 Pint", "number", false));
+            row.appendChild(mkInput("col-6 col-md-4", "Blood Bag #", "bag_no_override[" + uid + "]", "ov-bag-no", dBag, "Enter bag #", "text", true));
 
             card.appendChild(row);
             detailList.appendChild(card);

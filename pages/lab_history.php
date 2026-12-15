@@ -1,0 +1,229 @@
+<?php
+require_once __DIR__ . '/../includes/init.php';
+require_once __DIR__ . '/../includes/simple_ops.php';
+require_any_perm(['laboratory.view', 'dashboard.view', 'reports.view']);
+
+bbms_simple_defaults_ensure();
+bbms_lab_register_ensure();
+
+$fromInput = trim((string)($_GET['from'] ?? ''));
+$toInput = trim((string)($_GET['to'] ?? ''));
+$fromDate = $fromInput !== '' ? (bbms_parse_date($fromInput) ?? '') : '';
+$toDate = $toInput !== '' ? (bbms_parse_date($toInput) ?? '') : '';
+$slipFilter = trim((string)($_GET['slip_no'] ?? ''));
+$qFilter = trim((string)($_GET['q'] ?? ''));
+$statusFilter = trim((string)($_GET['status'] ?? ''));
+if (!in_array($statusFilter, ['', 'Paid', 'Due', 'Online', 'Partial'], true)) {
+    $statusFilter = '';
+}
+
+$where = ["lte.is_deleted = 0"];
+$params = [];
+if ($fromDate !== '') {
+    $where[] = "lte.entry_date >= ?";
+    $params[] = $fromDate;
+}
+if ($toDate !== '') {
+    $where[] = "lte.entry_date >= '1970-01-01' AND lte.entry_date <= ?";
+    $params[] = $toDate;
+}
+if ($slipFilter !== '') {
+    $where[] = "lte.slip_no LIKE ?";
+    $params[] = '%' . $slipFilter . '%';
+}
+if ($statusFilter !== '') {
+    $where[] = "lte.payment_status = ?";
+    $params[] = $statusFilter;
+}
+if ($qFilter !== '') {
+    $like = '%' . $qFilter . '%';
+    $where[] = "(lte.patient_name LIKE ? OR lte.test_procedure LIKE ? OR COALESCE(lte.ref_by, '') LIKE ? OR COALESCE(lte.dr_name, '') LIKE ? OR lte.slip_no LIKE ?)";
+    array_push($params, $like, $like, $like, $like, $like);
+}
+$whereSql = implode(' AND ', $where);
+
+$entries = db_fetch_all(
+    "SELECT lte.*, COALESCE(u.full_name, 'Staff') AS staff_name
+     FROM lab_test_entries lte
+     LEFT JOIN users u ON u.id = lte.created_by
+     WHERE {$whereSql}
+     ORDER BY lte.entry_date DESC, lte.id DESC
+     LIMIT 400",
+    $params
+);
+
+$sumReceived = 0.0;
+$sumDue = 0.0;
+$sumShare = 0.0;
+foreach ($entries as $r) {
+    $sumReceived += (float)$r['received_amount'];
+    $sumDue += (float)$r['due_amount'];
+    $sumShare += (float)$r['share_amount'];
+}
+
+$page_title = 'Lab History & Search (' . count($entries) . ' Entries)';
+$page_subtitle = 'لیب ہسٹری اور سرچ — Search previous Lab entries by Date range, Patient Name, or Slip No';
+$breadcrumbs = [
+    ['label' => 'Daily Stock Report', 'url' => url('pages/daily_report.php')],
+    ['label' => 'Lab Register', 'url' => url('pages/lab_register.php')],
+    ['label' => 'Lab History & Search'],
+];
+$page_actions = '<div class="d-flex gap-2 flex-wrap bbms-no-print">'
+    . '<a href="' . e(url('pages/daily_report.php')) . '" class="btn btn-sm btn-outline-success fw-semibold" id="btnLabHistMainSheet"><i class="bi bi-clipboard2-data me-1"></i>Back to Main Sheet</a>'
+    . '<a href="' . e(url('pages/lab_register.php')) . '" class="btn btn-sm btn-outline-secondary" id="btnLabHistBackSheet"><i class="bi bi-arrow-left me-1"></i>Back to Lab Sheet</a>'
+    . '<button type="button" onclick="window.print()" class="btn btn-sm btn-dark fw-semibold"><i class="bi bi-printer me-1"></i>Print History</button>'
+    . '</div>';
+
+include __DIR__ . '/../includes/layout_start.php';
+?>
+<style>
+@page { size: A4 landscape; margin: 7mm 8mm; }
+@media print {
+    html, body { font-size: 10px !important; background: #fff !important; }
+    .bbms-shell, .bbms-main, .bbms-content { display: block !important; margin: 0 !important; padding: 0 !important; animation: none !important; opacity: 1 !important; transform: none !important; }
+    #labHistoryTable th, #labHistoryTable td { padding: 3px 5px !important; font-size: 9.5px !important; }
+}
+</style>
+
+<!-- Filter Card -->
+<div class="bbms-card p-3 mb-3 bbms-no-print">
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+        <span class="small fw-bold text-primary"><i class="bi bi-search me-1"></i>Search Lab History (تاریخ، مریض یا سلپ نمبر سے تلاش کریں)</span>
+        <div class="d-flex gap-1 flex-wrap">
+            <a href="<?= e(url('pages/lab_history.php?from=' . urlencode(date('d/m/Y')) . '&to=' . urlencode(date('d/m/Y')))) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" style="font-size:0.75rem;">Today</a>
+            <a href="<?= e(url('pages/lab_history.php?from=' . urlencode(date('d/m/Y', strtotime('-4 days'))) . '&to=' . urlencode(date('d/m/Y')))) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" style="font-size:0.75rem;">Last 5 Days</a>
+            <a href="<?= e(url('pages/lab_history.php?from=' . urlencode(date('d/m/Y', strtotime('-6 days'))) . '&to=' . urlencode(date('d/m/Y')))) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" style="font-size:0.75rem;">Last 7 Days</a>
+            <a href="<?= e(url('pages/lab_history.php?from=' . urlencode(date('d/m/Y', strtotime('-29 days'))) . '&to=' . urlencode(date('d/m/Y')))) ?>" class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:0.75rem;">Last 30 Days</a>
+        </div>
+    </div>
+    <form method="get" class="row g-2 align-items-end">
+        <div class="col-6 col-md-2">
+            <label class="form-label small fw-semibold mb-1">From Date</label>
+            <input type="text" name="from" data-pk-date="1" class="form-control form-control-sm" value="<?= e($fromDate !== '' ? date('d/m/Y', strtotime($fromDate)) : '') ?>" placeholder="DD/MM/YYYY">
+        </div>
+        <div class="col-6 col-md-2">
+            <label class="form-label small fw-semibold mb-1">To Date</label>
+            <input type="text" name="to" data-pk-date="1" class="form-control form-control-sm" value="<?= e($toDate !== '' ? date('d/m/Y', strtotime($toDate)) : '') ?>" placeholder="DD/MM/YYYY">
+        </div>
+        <div class="col-6 col-md-3">
+            <label class="form-label small fw-semibold mb-1">Patient / Test / Ref / Dr</label>
+            <input type="text" name="q" class="form-control form-control-sm" value="<?= e($qFilter) ?>" placeholder="e.g. Aqeel Hussain, CBC...">
+        </div>
+        <div class="col-6 col-md-1">
+            <label class="form-label small fw-semibold mb-1">Slip #</label>
+            <input type="text" name="slip_no" class="form-control form-control-sm" value="<?= e($slipFilter) ?>" placeholder="No.">
+        </div>
+        <div class="col-6 col-md-2">
+            <label class="form-label small fw-semibold mb-1">Status</label>
+            <select name="status" class="form-select form-select-sm" data-no-search="1">
+                <option value="" <?= $statusFilter === '' ? 'selected' : '' ?>>All Statuses</option>
+                <option value="Paid" <?= $statusFilter === 'Paid' ? 'selected' : '' ?>>Paid</option>
+                <option value="Online" <?= $statusFilter === 'Online' ? 'selected' : '' ?>>Online</option>
+                <option value="Due" <?= $statusFilter === 'Due' ? 'selected' : '' ?>>Due</option>
+                <option value="Partial" <?= $statusFilter === 'Partial' ? 'selected' : '' ?>>Partial</option>
+            </select>
+        </div>
+        <div class="col-6 col-md-2 d-flex gap-1">
+            <button type="submit" class="btn btn-sm btn-primary flex-fill fw-semibold"><i class="bi bi-search me-1"></i>Search</button>
+            <a href="<?= e(url('pages/lab_history.php')) ?>" class="btn btn-sm btn-outline-secondary">Reset</a>
+        </div>
+    </form>
+</div>
+
+<!-- Summary Strip -->
+<div class="row g-2 mb-3">
+    <div class="col-6 col-md-3">
+        <div class="bbms-stat-card p-2 px-3">
+            <div class="small text-muted">Matching Entries</div>
+            <div class="fs-5 fw-bold text-dark"><?= count($entries) ?></div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="bbms-stat-card p-2 px-3 border-success-subtle">
+            <div class="small text-muted">Received Amount</div>
+            <div class="fs-5 fw-bold text-success"><?= format_money($sumReceived) ?></div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="bbms-stat-card p-2 px-3 border-primary-subtle">
+            <div class="small text-muted">Due (لینے ہیں)</div>
+            <div class="fs-5 fw-bold text-primary"><?= format_money($sumDue) ?></div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="bbms-stat-card p-2 px-3 border-danger-subtle">
+            <div class="small text-muted">Share (دینے ہیں)</div>
+            <div class="fs-5 fw-bold text-danger"><?= format_money($sumShare) ?></div>
+        </div>
+    </div>
+</div>
+
+<!-- Lab History Table -->
+<div class="bbms-card">
+    <div class="bbms-card-header py-2 px-3">
+        <span class="fw-bold"><i class="bi bi-clock-history text-primary me-2"></i>Lab Entries History</span>
+        <span class="badge bg-dark"><?= count($entries) ?> <?= count($entries) === 1 ? 'Entry' : 'Entries' ?></span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm table-bordered table-hover align-middle mb-0 small" id="labHistoryTable">
+            <thead class="table-light">
+                <tr>
+                    <th style="width:36px;">#</th>
+                    <th>Date</th>
+                    <th>Slip No</th>
+                    <th>Pt Name</th>
+                    <th>Age / Sex</th>
+                    <th>Test / Procedure</th>
+                    <th>Ref By / DR</th>
+                    <th class="text-center">Status</th>
+                    <th class="text-end">Due</th>
+                    <th class="text-end">Share</th>
+                    <th class="text-end">Received</th>
+                    <th class="bbms-no-print text-center">Day Sheet</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php foreach ($entries as $idx => $r):
+                    $hasUnpaidShare = (float)$r['share_amount'] > 0.009 && empty($r['share_paid']);
+                ?>
+                <tr>
+                    <td class="text-muted"><?= $idx + 1 ?></td>
+                    <td class="text-nowrap"><?= e(format_date($r['entry_date'])) ?></td>
+                    <td><code><?= e($r['slip_no']) ?></code></td>
+                    <td class="fw-semibold"><?= e($r['patient_name']) ?></td>
+                    <td class="text-muted"><?= e($r['age_sex'] ?: '—') ?></td>
+                    <td><?= e($r['test_procedure']) ?></td>
+                    <td>
+                        <?= e($r['ref_by'] ?: '—') ?>
+                        <?= !empty($r['dr_name']) ? '<div class="text-muted" style="font-size:0.72rem;">Dr: ' . e($r['dr_name']) . '</div>' : '' ?>
+                    </td>
+                    <td class="text-center">
+                        <?php if ($r['payment_status'] === 'Paid'): ?>
+                            <span class="badge bg-success-subtle text-success">Paid</span>
+                        <?php elseif ($r['payment_status'] === 'Online'): ?>
+                            <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">Online</span>
+                        <?php else: ?>
+                            <span class="badge bg-warning-subtle text-dark"><?= e($r['payment_status']) ?></span>
+                        <?php endif; ?>
+                    </td>
+                    <td class="text-end <?= (float)$r['due_amount'] > 0 ? 'text-primary fw-semibold' : 'text-muted' ?>">
+                        <?= (float)$r['due_amount'] > 0 ? format_money($r['due_amount']) : '—' ?>
+                    </td>
+                    <td class="text-end <?= $hasUnpaidShare ? 'text-danger fw-semibold' : 'text-muted' ?>">
+                        <?= (float)$r['share_amount'] > 0 ? format_money($r['share_amount']) . (!empty($r['share_paid']) ? ' ✓' : '') : '—' ?>
+                    </td>
+                    <td class="text-end fw-bold text-success"><?= format_money($r['received_amount']) ?></td>
+                    <td class="bbms-no-print text-center">
+                        <a href="<?= e(url('pages/lab_register.php?scope=day&date=' . urlencode($r['entry_date']))) ?>" class="btn btn-sm btn-outline-primary py-0 px-2">Open</a>
+                    </td>
+                </tr>
+                <?php endforeach; ?>
+                <?php if (empty($entries)): ?>
+                <tr><td colspan="12" class="text-center text-muted py-4">No lab entries match these search filters.</td></tr>
+                <?php endif; ?>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<?php include __DIR__ . '/../includes/layout_end.php'; ?>

@@ -516,7 +516,7 @@
             let btn, picker;
             if (!wrap) {
                 wrap = document.createElement('div');
-                wrap.className = 'input-group input-group-sm pk-date-wrap';
+                wrap.className = 'input-group input-group-sm flex-nowrap pk-date-wrap';
                 inp.parentNode.insertBefore(wrap, inp);
                 wrap.appendChild(inp);
 
@@ -721,7 +721,7 @@
             inlineImages(wrap);
             const htmlDoc = '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
                 + '<title>' + title.replace(/</g, '&lt;') + '</title>'
-                + '<style>' + collectDocumentCss() + '\nbody{background:#fff;padding:14px;margin:0;}\n.no-print,.bbms-no-print{display:none!important;}</style>'
+                + '<style>' + collectDocumentCss() + '\nbody{background:#fff;padding:14px;margin:0;}\n.no-print,.bbms-no-print{display:none!important;}\n.d-none.d-print-block{display:block!important;}\n.d-none.d-print-flex{display:flex!important;}</style>'
                 + '</head><body>' + wrap.innerHTML + '</body></html>';
             const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8' });
             const urlObj = URL.createObjectURL(blob);
