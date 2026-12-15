@@ -135,21 +135,21 @@ $hasExplicitDate = !empty($_GET['date']);
 $reportDate = bbms_parse_date((string)($_GET['date'] ?? ''), $todayStr) ?: $todayStr;
 $staffFilter = (int)($_GET['staff_id'] ?? 0);
 $scopeParam = trim((string)($_GET['scope'] ?? ''));
+$shiftFilterParam = in_array($_GET['shift_filter'] ?? '', ['full_day', 'morning', 'night'], true) ? $_GET['shift_filter'] : '';
 $requestedShiftId = (int)($_GET['shift_id'] ?? 0);
 
 $openShift = bbms_get_open_shift();
 $selectedShift = null;
 $awaitingShiftStart = false;
+$resolvedScope = null;
 
 if ($requestedShiftId > 0) {
     $selectedShift = db_fetch_one("SELECT * FROM daily_shift_handovers WHERE id = ?", [$requestedShiftId], 'i') ?: null;
-    if ($selectedShift) {
-        $scope = 'shift';
-    } else {
-        $scope = $openShift ? 'shift' : 'idle';
-    }
-} elseif ($scopeParam === 'day' || ($hasExplicitDate && $reportDate !== $todayStr)) {
+    $scope = $selectedShift ? 'shift' : ($openShift ? 'shift' : 'idle');
+} elseif ($shiftFilterParam !== '' || $scopeParam === 'day' || ($hasExplicitDate && $reportDate !== $todayStr)) {
     $scope = 'day';
+    $effectiveFilter = $shiftFilterParam !== '' ? $shiftFilterParam : 'full_day';
+    $resolvedScope = bbms_resolve_shift_report_scope($reportDate, $effectiveFilter, 0);
 } elseif ($openShift !== null) {
     $scope = 'shift';
     $selectedShift = $openShift;
@@ -160,10 +160,10 @@ if ($requestedShiftId > 0) {
 
 $useShiftMode = ($scope === 'shift' && $selectedShift !== null);
 $isClosedShiftView = ($useShiftMode && ($selectedShift['status'] ?? '') === 'Closed');
-$isReadOnlyReport = $isClosedShiftView;
-$sinceDt = $useShiftMode ? $selectedShift['started_at'] : null;
-$untilDt = $useShiftMode ? ($selectedShift['ended_at'] ?: null) : null;
-$openingCash = $useShiftMode ? (float)$selectedShift['opening_cash'] : 0.0;
+$isReadOnlyReport = $isClosedShiftView || ($scope === 'day');
+$sinceDt = $useShiftMode ? $selectedShift['started_at'] : ($resolvedScope ? $resolvedScope['since_dt'] : null);
+$untilDt = $useShiftMode ? ($selectedShift['ended_at'] ?: null) : ($resolvedScope ? $resolvedScope['until_dt'] : null);
+$openingCash = $useShiftMode ? (float)$selectedShift['opening_cash'] : ($resolvedScope ? (float)$resolvedScope['opening_cash'] : 0.0);
 
 if ($awaitingShiftStart) {
     $zeroGroups = [];
@@ -220,12 +220,10 @@ if ($awaitingShiftStart) {
 
 $totals = $summary['totals'];
 $stockNow = bbms_get_current_stock_snapshot();
-$openingStockSnap = ($useShiftMode && !empty($selectedShift['opening_stock_json']))
-    ? (json_decode((string)$selectedShift['opening_stock_json'], true) ?: null)
-    : null;
-$closingStockSnap = ($useShiftMode && !empty($selectedShift['closing_stock_json']))
-    ? (json_decode((string)$selectedShift['closing_stock_json'], true) ?: null)
-    : null;
+$openSnapJson = $useShiftMode ? ($selectedShift['opening_stock_json'] ?? '') : ($resolvedScope['opening_stock_json'] ?? '');
+$closeSnapJson = $useShiftMode ? ($selectedShift['closing_stock_json'] ?? '') : ($resolvedScope['closing_stock_json'] ?? '');
+$openingStockSnap = $openSnapJson !== '' ? (json_decode((string)$openSnapJson, true) ?: null) : null;
+$closingStockSnap = $closeSnapJson !== '' ? (json_decode((string)$closeSnapJson, true) ?: null) : null;
 $effectiveEndStock = $closingStockSnap ?: $stockNow;
 
 // When waiting to start shift, Opening Stock displays live ready stock so incoming staff see what they start with
@@ -289,10 +287,14 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
 $page_title = 'Daily Stock & Shift Handover Report';
 $page_subtitle = 'اسٹاک ہینڈ اوور، حاضری اور روزمرہ خرچہ — Opening Stock -> In / Out -> Ready Stock, Consumables, Separation, Daily Expense, Cash & Due';
 $breadcrumbs = [['label' => 'Daily Stock Report']];
+$activeSheetUrl = $useShiftMode && $selectedShift
+    ? url('pages/shift_sheet.php?shift_id=' . (int)$selectedShift['id'])
+    : url('pages/shift_sheet.php?date=' . urlencode($reportDate) . '&shift_filter=' . urlencode($shiftFilterParam ?: 'full_day'));
 $page_actions = '<div class="d-flex gap-2 flex-wrap bbms-no-print">'
+    . '<a href="' . e($activeSheetUrl) . '" class="btn btn-sm btn-primary fw-semibold" id="btnOpenShiftSheetTop"><i class="bi bi-file-earmark-text me-1"></i>Printable Register Sheet</a>'
     . '<button type="button" id="btnRefreshDailyReport" class="btn btn-sm btn-outline-success fw-semibold" onclick="window.location.reload()"><i class="bi bi-arrow-clockwise me-1"></i>Refresh Stock</button>'
     . '<a href="' . e(url('pages/simple_reports.php?tab=due')) . '" class="btn btn-sm btn-outline-primary"><i class="bi bi-exclamation-circle me-1"></i>Due &amp; Sales Reports</a>'
-    . ($awaitingShiftStart ? '' : '<button type="button" onclick="window.print()" class="btn btn-sm btn-dark"><i class="bi bi-printer me-1"></i>Print Handover Sheet</button>')
+    . ($awaitingShiftStart ? '' : '<button type="button" onclick="window.print()" class="btn btn-sm btn-dark"><i class="bi bi-printer me-1"></i>Print</button>')
     . '</div>';
 
 header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
@@ -397,6 +399,45 @@ include __DIR__ . '/../includes/layout_start.php';
     </form>
     <?php endif; ?>
 
+    <!-- Search By Date & Shift (Morning 8AM-8PM / Night 8PM-8AM / Full Day) -->
+    <div class="mt-2 pt-2 border-top bbms-no-print">
+        <form method="get" class="row g-2 align-items-end">
+            <input type="hidden" name="scope" value="day">
+            <div class="col-6 col-md-2">
+                <label class="form-label small fw-semibold mb-1">Search Date (DD/MM/YYYY)</label>
+                <input type="text" name="date" data-pk-date="1" class="form-control form-control-sm" value="<?= e(date('d/m/Y', strtotime($reportDate))) ?>" placeholder="DD/MM/YYYY">
+            </div>
+            <div class="col-6 col-md-3">
+                <label class="form-label small fw-semibold mb-1">Search By Shift (شفٹ منتخب کریں)</label>
+                <select name="shift_filter" class="form-select form-select-sm" data-no-search="1">
+                    <option value="full_day" <?= ($shiftFilterParam === 'full_day' || $shiftFilterParam === '') ? 'selected' : '' ?>>Full Day (Morning + Night Combined)</option>
+                    <option value="morning" <?= $shiftFilterParam === 'morning' ? 'selected' : '' ?>>Morning Shift (08:00 AM - 08:00 PM)</option>
+                    <option value="night" <?= $shiftFilterParam === 'night' ? 'selected' : '' ?>>Night Shift (08:00 PM - 08:00 AM)</option>
+                </select>
+            </div>
+            <div class="col-6 col-md-2">
+                <button type="submit" class="btn btn-sm btn-blood w-100 fw-semibold"><i class="bi bi-search me-1"></i>View Shift</button>
+            </div>
+            <div class="col-6 col-md-3">
+                <a href="<?= e($activeSheetUrl) ?>" class="btn btn-sm btn-dark w-100 fw-semibold"><i class="bi bi-file-earmark-richtext me-1"></i>Printable Sheet (پرنٹ شیٹ)</a>
+            </div>
+            <div class="col-12 col-md-2 text-md-end">
+                <?php if ($openShift && $scope !== 'shift'): ?>
+                <a href="<?= e(url('pages/daily_report.php')) ?>" class="btn btn-sm btn-outline-primary w-100">Active Shift</a>
+                <?php endif; ?>
+            </div>
+        </form>
+        <?php if ($resolvedScope !== null): ?>
+        <div class="alert alert-info py-1 px-2 small mt-2 mb-0 d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <div>
+                <strong><?= e($resolvedScope['label']) ?></strong> (<?= e(format_date($reportDate)) ?>) &bull;
+                <strong>Staff On Duty:</strong> <?= e($resolvedScope['staff_summary']) ?>
+            </div>
+            <a href="<?= e(url('pages/shift_sheet.php?date=' . urlencode($reportDate) . '&shift_filter=' . urlencode($resolvedScope['filter']))) ?>" class="btn btn-sm btn-primary py-0 px-2">Open Register Sheet &rarr;</a>
+        </div>
+        <?php endif; ?>
+    </div>
+
     <?php if ($canManageShifts && !$isClosedShiftView): ?>
     <details class="mt-2 pt-2 border-top bbms-no-print">
         <summary class="small fw-semibold text-primary" style="cursor:pointer;">
@@ -406,7 +447,7 @@ include __DIR__ . '/../includes/layout_start.php';
             <?= csrf_field() ?>
             <input type="hidden" name="action" value="save_shift_timings">
             <?php foreach ($shiftSchedules as $sk => $sv): ?>
-            <div class="col-12 col-md-4">
+            <div class="col-12 col-md-6">
                 <div class="border rounded p-2 bg-light-subtle">
                     <label class="form-label small fw-bold mb-1"><?= e($sv['label']) ?></label>
                     <input type="hidden" name="sched[<?= e($sk) ?>][label]" value="<?= e($sv['label']) ?>">
@@ -432,7 +473,7 @@ include __DIR__ . '/../includes/layout_start.php';
     <h5 class="mb-0 fw-bold"><?= e(setting('report_center_title', setting('blood_bank_name', 'PRBC Blood Bank'))) ?> — Daily Stock &amp; Shift Handover Sheet</h5>
     <div class="small text-muted">
         Report Date: <strong><?= e(format_date($reportDate)) ?></strong> &bull;
-        Scope: <strong><?= $useShiftMode ? ('Shift ' . e($selectedShift['shift_code']) . ' — ' . e($selectedShift['staff_name']) . ' (' . e($selectedShift['attendance_status'] ?: 'Present') . ')') : ($awaitingShiftStart ? 'Ready for Shift Start (0/0/0)' : 'Full Date Summary') ?></strong> &bull;
+        Scope: <strong><?= $useShiftMode ? ('Shift ' . e($selectedShift['shift_code']) . ' — ' . e($selectedShift['staff_name']) . ' (' . e($selectedShift['attendance_status'] ?: 'Present') . ')') : ($resolvedScope ? (e($resolvedScope['label']) . ' — ' . e($resolvedScope['staff_summary'])) : 'Full Date Summary') ?></strong> &bull;
         Opening Cash: <strong><?= format_money($totals['opening_cash']) ?></strong> &bull;
         Printed: <?= e(date('d/m/Y h:i A')) ?>
     </div>
@@ -511,7 +552,7 @@ $pendingNow = (int)($effectiveEndStock['pending'] ?? 0);
             <?php if ($useShiftMode): ?>
             <span class="badge bg-primary-subtle text-primary border border-primary-subtle me-1">Active Shift Only</span>
             <?php else: ?>
-            <span class="badge bg-info-subtle text-dark border me-1">Full Date: <?= e(format_date($reportDate)) ?></span>
+            <span class="badge bg-info-subtle text-dark border me-1"><?= $resolvedScope ? e($resolvedScope['label']) : 'Full Date' ?>: <?= e(format_date($reportDate)) ?></span>
             <?php endif; ?>
             Opening: <strong><?= (int)($displayOpeningSnap['total_ready'] ?? 0) ?></strong> &bull;
             In: <strong class="text-primary"><?= (int)$totals['bags_in'] ?></strong> &bull;
@@ -784,11 +825,11 @@ if ($useShiftMode && $selectedShift) {
 $dueDetailUrl = 'pages/simple_reports.php?tab=due';
 ?>
 <div class="row g-2 g-md-3 mb-3" id="drBottomCashDue">
-    <div class="col-6">
+    <div class="col-6 col-md-4">
         <a href="<?= e(url($cashDetailUrl)) ?>" class="text-decoration-none">
             <div class="bbms-stat-card h-100 border-start border-4 border-success p-3">
                 <div class="d-flex justify-content-between align-items-center mb-1">
-                    <span class="small fw-bold text-success"><i class="bi bi-wallet2 me-1"></i>Total Cash</span>
+                    <span class="small fw-bold text-success"><i class="bi bi-wallet2 me-1"></i>Net Cash in Hand</span>
                     <i class="bi bi-box-arrow-up-right text-muted small"></i>
                 </div>
                 <div class="fs-3 fw-bold text-dark lh-sm"><?= format_money($totals['net_cash_hand']) ?></div>
@@ -796,15 +837,27 @@ $dueDetailUrl = 'pages/simple_reports.php?tab=due';
             </div>
         </a>
     </div>
-    <div class="col-6">
+    <div class="col-6 col-md-4">
+        <a href="<?= e(url($cashDetailUrl)) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card h-100 border-start border-4 border-info p-3">
+                <div class="d-flex justify-content-between align-items-center mb-1">
+                    <span class="small fw-bold text-info-emphasis"><i class="bi bi-bank me-1"></i>Online / Bank</span>
+                    <i class="bi bi-box-arrow-up-right text-muted small"></i>
+                </div>
+                <div class="fs-3 fw-bold text-info-emphasis lh-sm"><?= format_money($totals['bank_in']) ?></div>
+                <div class="text-muted mt-1" style="font-size:0.75rem;">Net Bank: <?= format_money((float)$totals['bank_in'] - (float)$totals['bank_refund'] - (float)$totals['bank_out']) ?></div>
+            </div>
+        </a>
+    </div>
+    <div class="col-12 col-md-4">
         <a href="<?= e(url($dueDetailUrl)) ?>" class="text-decoration-none">
             <div class="bbms-stat-card h-100 border-start border-4 border-danger p-3">
                 <div class="d-flex justify-content-between align-items-center mb-1">
-                    <span class="small fw-bold text-danger"><i class="bi bi-exclamation-circle me-1"></i>Total Due</span>
+                    <span class="small fw-bold text-danger"><i class="bi bi-exclamation-circle me-1"></i>Receivable Due (لینے ہیں)</span>
                     <i class="bi bi-box-arrow-up-right text-muted small"></i>
                 </div>
                 <div class="fs-3 fw-bold text-danger lh-sm"><?= format_money($totals['receivable_due']) ?></div>
-                <div class="text-muted mt-1" style="font-size:0.75rem;">View due / party details &rarr;</div>
+                <div class="text-muted mt-1" style="font-size:0.75rem;">Payable Due: <?= format_money($totals['payable_due']) ?> &rarr;</div>
             </div>
         </a>
     </div>
@@ -885,7 +938,10 @@ $dueDetailUrl = 'pages/simple_reports.php?tab=due';
                     <td><?= $sh['handover_to'] ? e($sh['handover_to']) : '<span class="text-muted">—</span>' ?></td>
                     <td><?= $sh['status'] === 'Open' ? '<span class="badge bg-primary">Open</span>' : '<span class="badge bg-success-subtle text-success">Closed</span>' ?></td>
                     <td>
-                        <a href="<?= e(url('pages/daily_report.php?scope=shift&shift_id=' . (int)$sh['id'])) ?>" class="btn btn-sm btn-outline-dark py-0 px-2">Open</a>
+                        <div class="d-flex gap-1">
+                            <a href="<?= e(url('pages/daily_report.php?scope=shift&shift_id=' . (int)$sh['id'])) ?>" class="btn btn-sm btn-outline-dark py-0 px-2">Open</a>
+                            <a href="<?= e(url('pages/shift_sheet.php?shift_id=' . (int)$sh['id'])) ?>" class="btn btn-sm btn-primary py-0 px-2 text-nowrap">Print Sheet</a>
+                        </div>
                     </td>
                 </tr>
                 <?php endforeach; ?>

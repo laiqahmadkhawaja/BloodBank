@@ -1353,12 +1353,14 @@ function bbms_consumables_ensure(): void
 
     if ((int)db_fetch_val("SELECT COUNT(*) FROM consumable_items") === 0) {
         $defaults = [
-            ['CPD Bag',      'Blood Bag',     'Bags', 0, 10, 1],
-            ['HBsAg Kit',    'Screening Kit', 'Kits', 0, 10, 2],
-            ['HCV Kit',      'Screening Kit', 'Kits', 0, 10, 3],
-            ['HIV Kit',      'Screening Kit', 'Kits', 0, 10, 4],
-            ['Malaria Kit',  'Screening Kit', 'Kits', 0, 10, 5],
-            ['Syphilis Kit', 'Screening Kit', 'Kits', 0, 10, 6],
+            ['CPD Bag 250 mL', 'Blood Bag',     'Bags', 0, 10, 1],
+            ['CPD Bag 500 mL', 'Blood Bag',     'Bags', 0, 10, 2],
+            ['Tota Bag',       'Blood Bag',     'Bags', 0, 10, 3],
+            ['HBsAg Kit',      'Screening Kit', 'Kits', 0, 10, 4],
+            ['HCV Kit',        'Screening Kit', 'Kits', 0, 10, 5],
+            ['HIV Kit',        'Screening Kit', 'Kits', 0, 10, 6],
+            ['Malaria Kit',    'Screening Kit', 'Kits', 0, 10, 7],
+            ['Syphilis Kit',   'Screening Kit', 'Kits', 0, 10, 8],
         ];
         foreach ($defaults as $d) {
             db_insert(
@@ -1366,6 +1368,28 @@ function bbms_consumables_ensure(): void
                  VALUES (?, ?, ?, ?, ?, ?)",
                 $d
             );
+        }
+    } else {
+        // Non-destructive upgrade on existing DBs: classify CPD Bag into 250 mL, 500 mL & Tota Bag
+        $oldCpd = db_fetch_one("SELECT id FROM consumable_items WHERE is_deleted = 0 AND LOWER(TRIM(item_name)) = 'cpd bag' LIMIT 1");
+        $has500 = db_fetch_one("SELECT id FROM consumable_items WHERE is_deleted = 0 AND LOWER(TRIM(item_name)) = 'cpd bag 500 ml' LIMIT 1");
+        if ($oldCpd && !$has500) {
+            db_exec("UPDATE consumable_items SET item_name = 'CPD Bag 500 mL', sort_order = 2 WHERE id = ?", [(int)$oldCpd['id']], 'i');
+        }
+        $bagClasses = [
+            ['CPD Bag 250 mL', 1],
+            ['CPD Bag 500 mL', 2],
+            ['Tota Bag', 3],
+        ];
+        foreach ($bagClasses as [$bName, $bOrder]) {
+            $existsBag = db_fetch_one("SELECT id FROM consumable_items WHERE is_deleted = 0 AND LOWER(TRIM(item_name)) = LOWER(?) LIMIT 1", [$bName]);
+            if (!$existsBag) {
+                db_insert(
+                    "INSERT INTO consumable_items (item_name, category, unit_label, quantity, low_threshold, sort_order)
+                     VALUES (?, 'Blood Bag', 'Bags', 0, 10, ?)",
+                    [$bName, $bOrder]
+                );
+            }
         }
     }
 }
@@ -2401,9 +2425,8 @@ function bbms_daily_report_ensure(): void
 function bbms_get_shift_schedules(): array
 {
     $defaults = [
-        'morning' => ['key' => 'morning', 'label' => 'Morning Shift', 'start' => '08:00', 'end' => '16:00'],
-        'evening' => ['key' => 'evening', 'label' => 'Evening Shift', 'start' => '16:00', 'end' => '00:00'],
-        'night'   => ['key' => 'night',   'label' => 'Night Shift',   'start' => '00:00', 'end' => '08:00'],
+        'morning' => ['key' => 'morning', 'label' => 'Morning Shift', 'start' => '08:00', 'end' => '20:00'],
+        'night'   => ['key' => 'night',   'label' => 'Night Shift',   'start' => '20:00', 'end' => '08:00'],
     ];
     $raw = db_fetch_val("SELECT setting_value FROM system_settings WHERE setting_key = 'shift_schedules_json' LIMIT 1");
     if ($raw) {
@@ -2749,7 +2772,7 @@ function bbms_get_daily_working_summary(
 
     // 3. Payments Collected (Cash, Bank, Refunds - includes Sales, Separation Fees & Due/Khata collections)
     [$payWhere, $payParams] = $buildTimeWhere('py.payment_date', 'py.created_at');
-    $paySql = "SELECT py.*, inv.invoice_number, h.hospital_name, p.full_name AS patient_name,
+    $paySql = "SELECT py.*, inv.invoice_number, inv.issue_id, h.hospital_name, p.full_name AS patient_name,
                       COALESCE(u.full_name, 'Staff') AS staff_name
                FROM payments py
                LEFT JOIN invoices inv ON inv.id = py.invoice_id
@@ -2948,6 +2971,337 @@ function bbms_get_daily_working_summary(
         'separation_rows' => $separationRows,
         'consumable_movements' => $consumableMovRows,
     ];
+}
+
+/**
+ * Resolve date + shift filter ('morning', 'night', 'full_day', or explicit shift_id)
+ * into exact window, matched shift rows, staff on duty display, and opening/closing snapshots.
+ */
+function bbms_resolve_shift_report_scope(string $dateYmd, string $shiftFilter = 'full_day', int $explicitShiftId = 0): array
+{
+    bbms_daily_report_ensure();
+    $schedules = bbms_get_shift_schedules();
+    $mStart = $schedules['morning']['start'] ?? '08:00';
+    $mEnd = $schedules['morning']['end'] ?? '20:00';
+    $nStart = $schedules['night']['start'] ?? '20:00';
+    $nEnd = $schedules['night']['end'] ?? '08:00';
+    $nextDate = date('Y-m-d', strtotime($dateYmd . ' +1 day'));
+
+    if ($explicitShiftId > 0) {
+        $sh = db_fetch_one("SELECT * FROM daily_shift_handovers WHERE id = ?", [$explicitShiftId], 'i');
+        if ($sh) {
+            return [
+                'date' => $sh['shift_date'],
+                'filter' => (stripos((string)$sh['shift_slot'], 'Night') !== false) ? 'night' : 'morning',
+                'label' => ($sh['shift_slot'] ?: 'Shift') . ' (' . $sh['shift_code'] . ')',
+                'use_window' => true,
+                'since_dt' => $sh['started_at'],
+                'until_dt' => $sh['ended_at'] ?: null,
+                'opening_cash' => (float)$sh['opening_cash'],
+                'opening_stock_json' => $sh['opening_stock_json'] ?: null,
+                'closing_stock_json' => $sh['closing_stock_json'] ?: null,
+                'matched_shifts' => [$sh],
+                'staff_summary' => $sh['staff_name'] . ' (' . ($sh['attendance_status'] ?: 'Present') . ')',
+                'shift_id' => (int)$sh['id'],
+            ];
+        }
+    }
+
+    if ($shiftFilter === 'morning') {
+        $shifts = db_fetch_all(
+            "SELECT * FROM daily_shift_handovers
+             WHERE shift_date = ?
+               AND (shift_slot LIKE '%Morning%' OR (TIME(started_at) >= '05:00:00' AND TIME(started_at) < ?))
+             ORDER BY started_at ASC, id ASC",
+            [$dateYmd, $mEnd . ':00']
+        );
+        $sinceDt = $dateYmd . ' ' . $mStart . ':00';
+        $untilDt = $dateYmd . ' ' . $mEnd . ':00';
+        $label = 'Morning Shift (' . date('h:i A', strtotime($mStart)) . ' - ' . date('h:i A', strtotime($mEnd)) . ')';
+    } elseif ($shiftFilter === 'night') {
+        $shifts = db_fetch_all(
+            "SELECT * FROM daily_shift_handovers
+             WHERE (shift_date = ? AND (shift_slot LIKE '%Night%' OR TIME(started_at) >= ?))
+                OR (shift_date = ? AND TIME(started_at) < ?)
+             ORDER BY started_at ASC, id ASC",
+            [$dateYmd, $nStart . ':00', $nextDate, $nEnd . ':00']
+        );
+        $sinceDt = $dateYmd . ' ' . $nStart . ':00';
+        $untilDt = $nextDate . ' ' . $nEnd . ':00';
+        $label = 'Night Shift (' . date('h:i A', strtotime($nStart)) . ' - ' . date('h:i A', strtotime($nEnd)) . ')';
+    } else {
+        $shiftFilter = 'full_day';
+        $shifts = db_fetch_all(
+            "SELECT * FROM daily_shift_handovers
+             WHERE (shift_date = ? AND TIME(started_at) >= '05:00:00')
+                OR (shift_date = ? AND TIME(started_at) < ?)
+             ORDER BY started_at ASC, id ASC",
+            [$dateYmd, $nextDate, $nEnd . ':00']
+        );
+        if (empty($shifts)) {
+            // Fallback to same-date shifts or full calendar date
+            $shifts = db_fetch_all("SELECT * FROM daily_shift_handovers WHERE shift_date = ? ORDER BY started_at ASC, id ASC", [$dateYmd]);
+        }
+        $sinceDt = $dateYmd . ' 00:00:00';
+        $untilDt = $dateYmd . ' 23:59:59';
+        $label = 'Full Day (Morning + Night Shifts)';
+    }
+
+    if (!empty($shifts)) {
+        $first = $shifts[0];
+        $last = $shifts[count($shifts) - 1];
+        $sinceDt = (string)$first['started_at'];
+        $untilDt = !empty($last['ended_at']) ? (string)$last['ended_at'] : null;
+        $openingCash = (float)$first['opening_cash'];
+        $openingJson = $first['opening_stock_json'] ?: null;
+        $closingJson = !empty($last['closing_stock_json']) ? $last['closing_stock_json'] : null;
+        $staffParts = [];
+        foreach ($shifts as $s) {
+            $slotShort = stripos((string)$s['shift_slot'], 'Night') !== false ? 'Night' : 'Morning';
+            $timeRange = date('h:i A', strtotime($s['started_at'])) . ' - ' . ($s['ended_at'] ? date('h:i A', strtotime($s['ended_at'])) : 'On Duty');
+            $staffParts[] = "{$slotShort}: {$s['staff_name']} ({$timeRange})";
+        }
+        $staffSummary = implode(' | ', $staffParts);
+        $shiftId = count($shifts) === 1 ? (int)$first['id'] : 0;
+    } else {
+        $openingCash = 0.0;
+        $openingJson = null;
+        $closingJson = null;
+        $staffSummary = 'Time Window Only (No Shift Log Recorded)';
+        $shiftId = 0;
+    }
+
+    return [
+        'date' => $dateYmd,
+        'filter' => $shiftFilter,
+        'label' => $label,
+        'use_window' => true,
+        'since_dt' => $sinceDt,
+        'until_dt' => $untilDt,
+        'opening_cash' => $openingCash,
+        'opening_stock_json' => $openingJson,
+        'closing_stock_json' => $closingJson,
+        'matched_shifts' => $shifts,
+        'staff_summary' => $staffSummary,
+        'shift_id' => $shiftId,
+    ];
+}
+
+/**
+ * Build chronological activity rows combining Stock Out, Direct Bleed, Stock In,
+ * Separations, Consumables attached to transactions, Expenses, and standalone Khata Receipts.
+ */
+function bbms_build_shift_chronological_log(array $summary): array
+{
+    $rows = [];
+    $allConsMovs = $summary['consumable_movements'] ?? [];
+    $consumedConsIds = [];
+
+    $matchConsForCode = function (string $code) use (&$allConsMovs, &$consumedConsIds): string {
+        if ($code === '') {
+            return '';
+        }
+        $parts = [];
+        foreach ($allConsMovs as $cm) {
+            $cmId = (int)$cm['id'];
+            if (strpos((string)($cm['notes'] ?? ''), $code) !== false) {
+                $consumedConsIds[$cmId] = true;
+                $q = abs((int)$cm['qty_change']);
+                $parts[] = $cm['item_name'] . ' x' . $q;
+            }
+        }
+        return implode(', ', $parts);
+    };
+
+    // Map receipts by invoice/issue if needed, and collect invoice_ids issued in this period
+    $issuedIssueIds = [];
+    $paymentMethodByIssue = [];
+    foreach ($summary['stock_out_rows'] ?? [] as $so) {
+        $issuedIssueIds[(int)$so['issue_id']] = true;
+    }
+    foreach ($summary['direct_bleed_rows'] ?? [] as $dbRow) {
+        $issuedIssueIds[(int)$dbRow['issue_id']] = true;
+    }
+
+    foreach ($summary['stock_out_rows'] ?? [] as $so) {
+        $code = (string)$so['issue_code'];
+        $consTxt = $matchConsForCode($code);
+        $tot = (float)$so['total_amount'];
+        $paid = (float)$so['paid_amount'];
+        $due = (float)$so['balance_amount'];
+        $rows[] = [
+            'sort_dt' => $so['issue_datetime'],
+            'type' => 'OUT',
+            'badge_cls' => 'bg-danger-subtle text-danger border border-danger-subtle',
+            'type_label' => 'Stock Out',
+            'ref' => $so['voucher_number'] ?: $code,
+            'sub_ref' => $code,
+            'party' => $so['patient_name'],
+            'party_sub' => $so['hospital_name'] . ($so['received_by'] ? ' • Recv: ' . $so['received_by'] : ''),
+            'bag_detail' => bbms_format_bags_list($so['bags_list'] ?? ''),
+            'donor' => $so['donor_names'] ?: '—',
+            'consumables' => $consTxt !== '' ? $consTxt : '—',
+            'amount_total' => $tot,
+            'amount_paid' => $paid,
+            'amount_due' => $due,
+            'pay_mode' => $so['inv_status'] ?? 'Paid',
+            'staff' => $so['staff_name'] ?? 'Staff',
+        ];
+    }
+
+    foreach ($summary['direct_bleed_rows'] ?? [] as $dbRow) {
+        $code = (string)$dbRow['issue_code'];
+        $consTxt = $matchConsForCode($code);
+        $tot = (float)$dbRow['total_amount'];
+        $paid = (float)$dbRow['paid_amount'];
+        $due = (float)$dbRow['balance_amount'];
+        $rows[] = [
+            'sort_dt' => $dbRow['issue_datetime'],
+            'type' => 'BLEED',
+            'badge_cls' => 'bg-warning-subtle text-dark border border-warning-subtle',
+            'type_label' => 'Direct Bleed',
+            'ref' => $dbRow['voucher_number'] ?: $code,
+            'sub_ref' => $code,
+            'party' => $dbRow['patient_name'],
+            'party_sub' => $dbRow['hospital_name'],
+            'bag_detail' => bbms_format_bags_list($dbRow['bags_list'] ?? ''),
+            'donor' => $dbRow['donor_names'] ?: '—',
+            'consumables' => $consTxt !== '' ? $consTxt : '—',
+            'amount_total' => $tot,
+            'amount_paid' => $paid,
+            'amount_due' => $due,
+            'pay_mode' => $dbRow['inv_status'] ?? 'Paid',
+            'staff' => $dbRow['staff_name'] ?? 'Staff',
+        ];
+    }
+
+    foreach ($summary['stock_in_rows'] ?? [] as $si) {
+        $bg = $si['confirmed_blood_group'] ?: $si['initial_blood_group'];
+        $bag = bbms_display_bag_no($si['barcode']) ?: '—';
+        $isSep = (($si['donation_type'] ?? '') === 'Separation Only' || stripos((string)$si['notes'], 'Separation Only') !== false);
+        $isPurch = ($si['donor_type'] === 'External Purchase');
+        $lbl = $isSep ? 'Sep In' : ($isPurch ? 'Purchase In' : 'Donation In');
+        $rows[] = [
+            'sort_dt' => $si['created_at'] ?: $si['collection_datetime'],
+            'type' => 'IN',
+            'badge_cls' => 'bg-primary-subtle text-primary border border-primary-subtle',
+            'type_label' => $lbl,
+            'ref' => $bag,
+            'sub_ref' => $si['comp_short'] ?? 'WB',
+            'party' => $si['source_name'],
+            'party_sub' => $isPurch ? 'Supplier Purchase' : ($si['linked_patient_name'] ? 'For: ' . $si['linked_patient_name'] : 'Donor Collection'),
+            'bag_detail' => format_blood_group($bg) . ' (' . ($si['comp_short'] ?? 'WB') . ') • Exp ' . format_date($si['expiry_date']),
+            'donor' => $isPurch ? $si['source_name'] : $si['source_name'],
+            'consumables' => '—',
+            'amount_total' => 0.0,
+            'amount_paid' => 0.0,
+            'amount_due' => 0.0,
+            'pay_mode' => $si['inventory_status'],
+            'staff' => $si['staff_name'] ?? 'Staff',
+        ];
+    }
+
+    foreach ($summary['separation_rows'] ?? [] as $sp) {
+        if (!empty($sp['issue_id']) && isset($issuedIssueIds[(int)$sp['issue_id']])) {
+            continue; // Already included cleanly in OUT row
+        }
+        $rows[] = [
+            'sort_dt' => $sp['created_at'],
+            'type' => 'SEP',
+            'badge_cls' => 'bg-info-subtle text-dark border border-info-subtle',
+            'type_label' => 'Separation',
+            'ref' => $sp['sep_code'],
+            'sub_ref' => '',
+            'party' => $sp['hospital_name'],
+            'party_sub' => 'Qty: ' . (int)$sp['quantity'],
+            'bag_detail' => ($sp['blood_group'] ? format_blood_group($sp['blood_group']) : 'General') . ' | Res: ' . ($sp['reserved_components'] ?: '—'),
+            'donor' => '—',
+            'consumables' => '—',
+            'amount_total' => (float)$sp['fee_amount'],
+            'amount_paid' => (stripos((string)$sp['payment_method'], 'Due') === false) ? (float)$sp['fee_amount'] : 0.0,
+            'amount_due' => (stripos((string)$sp['payment_method'], 'Due') !== false) ? (float)$sp['fee_amount'] : 0.0,
+            'pay_mode' => $sp['payment_method'],
+            'staff' => $sp['staff_name'] ?? 'Staff',
+        ];
+    }
+
+    foreach ($summary['expense_rows'] ?? [] as $ex) {
+        $pm = (string)$ex['payment_method'];
+        $isDue = stripos($pm, 'Due') !== false;
+        $rows[] = [
+            'sort_dt' => $ex['created_at'],
+            'type' => 'EXP',
+            'badge_cls' => 'bg-secondary-subtle text-dark border',
+            'type_label' => $ex['category'] === 'Daily Expense' ? 'Daily Exp' : 'Expense',
+            'ref' => $ex['expense_code'],
+            'sub_ref' => $ex['category'],
+            'party' => $ex['vendor_name'] ?: $ex['category'],
+            'party_sub' => $ex['description'],
+            'bag_detail' => $ex['description'],
+            'donor' => '—',
+            'consumables' => '—',
+            'amount_total' => (float)$ex['amount'],
+            'amount_paid' => $isDue ? 0.0 : (float)$ex['amount'],
+            'amount_due' => $isDue ? (float)$ex['amount'] : 0.0,
+            'pay_mode' => $pm,
+            'staff' => $ex['staff_name'] ?? 'Staff',
+        ];
+    }
+
+    foreach ($allConsMovs as $cm) {
+        if (!empty($consumedConsIds[(int)$cm['id']])) {
+            continue;
+        }
+        $chg = (int)$cm['qty_change'];
+        $rows[] = [
+            'sort_dt' => $cm['created_at'],
+            'type' => 'CONS',
+            'badge_cls' => 'bg-light text-dark border',
+            'type_label' => 'Consumable',
+            'ref' => $cm['movement_type'],
+            'sub_ref' => '',
+            'party' => $cm['item_name'],
+            'party_sub' => (string)($cm['notes'] ?: ''),
+            'bag_detail' => ($chg >= 0 ? '+' : '') . $chg . ' ' . $cm['unit_label'] . ' (After: ' . (int)$cm['qty_after'] . ')',
+            'donor' => '—',
+            'consumables' => $cm['item_name'] . ' ' . ($chg >= 0 ? '+' : '') . $chg,
+            'amount_total' => 0.0,
+            'amount_paid' => 0.0,
+            'amount_due' => 0.0,
+            'pay_mode' => $cm['movement_type'],
+            'staff' => $cm['staff_name'] ?? 'Staff',
+        ];
+    }
+
+    foreach ($summary['payment_rows'] ?? [] as $py) {
+        $pyIssueId = (int)($py['issue_id'] ?? 0);
+        if ($pyIssueId > 0 && isset($issuedIssueIds[$pyIssueId])) {
+            continue;
+        }
+        $amt = (float)$py['amount'];
+        $isRef = !empty($py['is_refund']);
+        $rows[] = [
+            'sort_dt' => $py['created_at'],
+            'type' => 'RCPT',
+            'badge_cls' => $isRef ? 'bg-danger-subtle text-danger border border-danger-subtle' : 'bg-success-subtle text-success border border-success-subtle',
+            'type_label' => $isRef ? 'Refund' : 'Due / Rcpt',
+            'ref' => $py['receipt_number'],
+            'sub_ref' => (string)($py['invoice_number'] ?? ''),
+            'party' => (string)($py['patient_name'] ?: ($py['hospital_name'] ?: 'Party')),
+            'party_sub' => (string)($py['hospital_name'] ?: '') . (!empty($py['notes']) ? ' • ' . $py['notes'] : ''),
+            'bag_detail' => $py['payment_type'] . ' (' . $py['payment_method'] . ')',
+            'donor' => '—',
+            'consumables' => '—',
+            'amount_total' => $amt,
+            'amount_paid' => $isRef ? -$amt : $amt,
+            'amount_due' => 0.0,
+            'pay_mode' => $py['payment_method'],
+            'staff' => $py['staff_name'] ?? 'Staff',
+        ];
+    }
+
+    usort($rows, fn($a, $b) => strcmp((string)$a['sort_dt'], (string)$b['sort_dt']));
+    return $rows;
 }
 
 function bbms_get_supplier_khatas(): array
