@@ -246,7 +246,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         <input type="text" name="supplier_name" class="form-control form-control-sm" value="" placeholder="Enter supplier / blood bank name..." required>
                     </div>
                     <div class="col-md-3">
-                        <label class="form-label small fw-semibold">Bleeding Date (Collection Date)</label>
+                        <label class="form-label small fw-semibold">Collection Date</label>
                         <input type="text" name="bleeding_date" id="spBleedingDate" data-pk-date="1" class="form-control form-control-sm" value="<?= e(date('d/m/Y')) ?>" required>
                     </div>
                     <div class="col-md-3">
@@ -448,7 +448,7 @@ include __DIR__ . '/../includes/layout_start.php';
                             <th>Bag #</th>
                             <th>Group / Comp</th>
                             <th>Supplier</th>
-                            <th>Bleeding Date</th>
+                            <th>Collection Date</th>
                             <th>Purchase Date</th>
                             <th>Expiry Date</th>
                             <th>Status</th>

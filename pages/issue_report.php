@@ -531,6 +531,29 @@ $patAgeSexPrint = (!empty($issue['age_years']) && (int)$issue['age_years'] > 0)
     : (string)$issue['gender'];
 $consentPhone = trim((string)($issue['receiver_id_no'] ?: $issue['contact_phone']));
 $totalSheets = count($reportSheets);
+$repFileSafe = preg_replace('/[^A-Za-z0-9_-]+/', '_', (string)($issue['voucher_number'] ?: $issue['issue_code']));
+$waRepDigits = preg_replace('/\D/', '', $consentPhone);
+if (str_starts_with($waRepDigits, '0')) {
+    $waRepDigits = '92' . substr($waRepDigits, 1);
+}
+$waRepLines = [
+    '*' . $centerTitle . '*',
+    $reportTitle . ' (' . $issue['issue_code'] . ')',
+    'Date: ' . format_datetime($issue['issue_datetime']),
+    'Patient: ' . $issue['patient_name'] . ' (' . $patAgeSexPrint . ') | Group: ' . $formatShortBg($issue['patient_bg']),
+    'Hospital: ' . $issue['hospital_name'],
+    'Cross Match: ' . ($issue['special_requirements'] ?: 'Cross Match Compatible'),
+    '--- Units Issued (' . count($items) . ') ---',
+];
+foreach ($items as $idx => $it) {
+    $bDisp = bbms_display_bag_no($it['unit_barcode']) ?: '—';
+    $cDisp = !empty($it['_ov_comp']) ? $it['_ov_comp'] : $it['comp_code'];
+    $waRepLines[] = ($idx + 1) . '. Bag: ' . $bDisp . ' | ' . format_blood_group($it['blood_group']) . ' (' . $cDisp . ') | Screening: ' . $it['_method'] . ' (Non-Reactive)';
+}
+$waRepMsg = implode("\n", $waRepLines);
+$waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
+    ? ('https://wa.me/' . $waRepDigits . '?text=' . rawurlencode($waRepMsg))
+    : ('https://wa.me/?text=' . rawurlencode($waRepMsg));
 ?>
 <div class="d-flex justify-content-between align-items-center mb-3 no-print mx-auto flex-wrap gap-2" style="max-width:790px;">
     <div class="d-flex align-items-center gap-2 flex-wrap">
@@ -549,7 +572,23 @@ $totalSheets = count($reportSheets);
             <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" class="badge bg-danger text-decoration-none py-2 px-2">Payment Due: <?= format_money($invoice['balance_amount']) ?></a>
         <?php endif; ?>
     </div>
-    <div class="d-flex gap-2">
+    <div class="d-flex gap-2 flex-wrap">
+        <button type="button" class="btn btn-sm btn-outline-primary fw-semibold" id="btnDownloadReport"
+                data-doc-download="1"
+                data-doc-selector=".a4-sheet"
+                data-doc-filename="<?= e('Report_' . $repFileSafe . '.html') ?>"
+                data-doc-title="<?= e('Cross Match Report - ' . ($issue['voucher_number'] ?: $issue['issue_code'])) ?>">
+            <i class="bi bi-download me-1"></i>Download
+        </button>
+        <a href="<?= e($waRepHref) ?>" target="_blank" rel="noopener" class="btn btn-sm btn-success fw-semibold" id="btnWaReport">
+            <i class="bi bi-whatsapp me-1"></i>WhatsApp
+        </a>
+        <button type="button" class="btn btn-sm btn-outline-secondary fw-semibold" id="btnShareReport"
+                data-doc-share="1"
+                data-share-title="<?= e('Cross Match Report - ' . ($issue['voucher_number'] ?: $issue['issue_code'])) ?>"
+                data-share-text="<?= e($waRepMsg) ?>">
+            <i class="bi bi-share me-1"></i>Share
+        </button>
         <a href="<?= e(url('pages/issue_bill.php?id=' . $issueId)) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-receipt me-1"></i>Print Bill</a>
         <a href="<?= e(url('pages/rates_settings.php')) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-sliders me-1"></i>Edit Header / Consent Text</a>
         <button type="button" onclick="window.print()" class="btn btn-blood"><i class="bi bi-printer me-1"></i>Print <?= $totalSheets > 1 ? "All {$totalSheets} Reports" : 'Report &amp; Consent Form' ?></button>

@@ -290,10 +290,13 @@ $page_title = 'Daily Stock & Shift Handover Report';
 $page_subtitle = 'اسٹاک ہینڈ اوور، حاضری اور روزمرہ خرچہ — Opening Stock -> In / Out -> Ready Stock, Consumables, Separation, Daily Expense, Cash & Due';
 $breadcrumbs = [['label' => 'Daily Stock Report']];
 $page_actions = '<div class="d-flex gap-2 flex-wrap bbms-no-print">'
+    . '<button type="button" id="btnRefreshDailyReport" class="btn btn-sm btn-outline-success fw-semibold" onclick="window.location.reload()"><i class="bi bi-arrow-clockwise me-1"></i>Refresh Stock</button>'
     . '<a href="' . e(url('pages/simple_reports.php?tab=due')) . '" class="btn btn-sm btn-outline-primary"><i class="bi bi-exclamation-circle me-1"></i>Due &amp; Sales Reports</a>'
     . ($awaitingShiftStart ? '' : '<button type="button" onclick="window.print()" class="btn btn-sm btn-dark"><i class="bi bi-printer me-1"></i>Print Handover Sheet</button>')
     . '</div>';
 
+header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+header('Pragma: no-cache');
 include __DIR__ . '/../includes/layout_start.php';
 ?>
 <style>
@@ -966,6 +969,9 @@ $dueDetailUrl = 'pages/simple_reports.php?tab=due';
 
 <?php
 $extra_scripts = '<script>
+window.addEventListener("pageshow", function(e){
+    if (e.persisted) window.location.reload();
+});
 document.addEventListener("DOMContentLoaded", function(){
     const bgLbl = document.getElementById("drDonorModalBgLabel");
     const goFind = document.getElementById("drDonorGoFind");

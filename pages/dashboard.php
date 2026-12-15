@@ -131,7 +131,10 @@ $progTotals = $dailyProgress['totals'] ?? [];
 $page_title = $simpleMode ? 'Welcome to ' . setting('blood_bank_short_name', 'Blood Bank') : 'Operational Dashboard';
 $page_subtitle = $simpleMode ? 'آسان بلڈ بینک سسٹم — Quick blood availability, donor help, and requests' : 'Real-time blood unit traceability, stock thresholds, and clinical demand';
 $breadcrumbs = [['label' => $simpleMode ? 'Home' : 'Dashboard']];
+$page_actions = '<button type="button" id="btnRefreshDashStock" class="btn btn-sm btn-outline-success fw-semibold" onclick="window.location.reload()"><i class="bi bi-arrow-clockwise me-1"></i>Refresh</button>';
 
+header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+header('Pragma: no-cache');
 include __DIR__ . '/../includes/layout_start.php';
 ?>
 
@@ -321,7 +324,10 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
 <div class="bbms-card mb-3">
     <div class="bbms-card-header">
         <span><i class="bi bi-droplet-fill text-danger me-2"></i>Blood Available Right Now (دستیاب بلڈ گروپس)</span>
-        <a href="<?= e(url('pages/inventory.php?status=Available')) ?>" class="btn btn-sm btn-outline-secondary">View All Bags</a>
+        <div class="d-flex gap-2 align-items-center">
+            <button type="button" id="btnRefreshDashGrid" class="btn btn-sm btn-outline-success py-0 px-2 fw-semibold" onclick="window.location.reload()"><i class="bi bi-arrow-clockwise me-1"></i>Refresh</button>
+            <a href="<?= e(url('pages/inventory.php?status=Available')) ?>" class="btn btn-sm btn-outline-secondary">View All Bags</a>
+        </div>
     </div>
     <div class="p-3">
         <div class="row g-2">
@@ -423,30 +429,46 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
     <div class="p-3">
         <div class="row g-2 mb-3">
             <div class="col-6 col-md-3">
-                <div class="border rounded p-2 bg-light-subtle h-100">
-                    <div class="small text-muted">Stock In</div>
-                    <div class="fs-4 fw-bold text-primary"><?= (int)($progTotals['bags_in'] ?? 0) ?> <span class="small fw-normal">Bags</span></div>
+                <div class="border border-primary-subtle rounded p-2 bg-light-subtle h-100 d-flex flex-column justify-content-between">
+                    <div>
+                        <div class="mb-1"><span class="badge bg-primary text-white fw-bold px-2 py-1">Stock In</span></div>
+                        <button type="button" class="btn btn-sm btn-outline-primary fw-bold fs-5 px-3 py-1 my-1 dash-prog-filter-btn" id="dashCardStockInBtn" data-act-jump="in" title="Show Stock In bags below">
+                            <?= (int)($progTotals['bags_in'] ?? 0) ?> <span class="small fw-semibold">Bags</span>
+                        </button>
+                    </div>
                     <div class="text-muted" style="font-size:0.72rem;">Buy: <?= (int)($progTotals['bags_in_purchased'] ?? 0) ?> &bull; Donor: <?= max(0, (int)($progTotals['bags_in_donated'] ?? 0) - (int)($progTotals['bags_in_separation'] ?? 0)) ?> &bull; Sep: <?= (int)($progTotals['bags_in_separation'] ?? 0) ?></div>
                 </div>
             </div>
             <div class="col-6 col-md-3">
-                <div class="border rounded p-2 bg-light-subtle h-100">
-                    <div class="small text-muted">Stock Out / Issued</div>
-                    <div class="fs-4 fw-bold text-danger"><?= (int)($progTotals['bags_out'] ?? 0) ?> <span class="small fw-normal">Bags</span></div>
+                <div class="border border-danger-subtle rounded p-2 bg-light-subtle h-100 d-flex flex-column justify-content-between">
+                    <div>
+                        <div class="mb-1"><span class="badge bg-danger text-white fw-bold px-2 py-1">Stock Out / Issued</span></div>
+                        <button type="button" class="btn btn-sm btn-outline-danger fw-bold fs-5 px-3 py-1 my-1 dash-prog-filter-btn" id="dashCardStockOutBtn" data-act-jump="out" title="Show Stock Out / Issued bags below">
+                            <?= (int)($progTotals['bags_out'] ?? 0) ?> <span class="small fw-semibold">Bags</span>
+                        </button>
+                    </div>
                     <div class="text-muted" style="font-size:0.72rem;"><?= (int)($progTotals['out_tx_count'] ?? 0) ?> Issue / Sale Bills</div>
                 </div>
             </div>
             <div class="col-6 col-md-3">
-                <div class="border rounded p-2 bg-light-subtle h-100">
-                    <div class="small text-muted">Cash &amp; Bank In</div>
-                    <div class="fs-5 fw-bold text-success"><?= format_money((float)($progTotals['cash_in'] ?? 0) + (float)($progTotals['bank_in'] ?? 0)) ?></div>
+                <div class="border border-success-subtle rounded p-2 bg-light-subtle h-100 d-flex flex-column justify-content-between">
+                    <div>
+                        <div class="mb-1"><span class="badge bg-success text-white fw-bold px-2 py-1">Cash &amp; Bank In</span></div>
+                        <a href="<?= e(url('pages/simple_reports.php?tab=cash&from=' . urlencode($progressDate) . '&to=' . urlencode($progressDate))) ?>" id="dashCardCashInBtn" class="btn btn-sm btn-outline-success fw-bold fs-6 px-3 py-1 my-1" title="View Cash &amp; Bank Receipts">
+                            <?= format_money((float)($progTotals['cash_in'] ?? 0) + (float)($progTotals['bank_in'] ?? 0)) ?>
+                        </a>
+                    </div>
                     <div class="text-muted" style="font-size:0.72rem;">Cash: <?= format_money($progTotals['cash_in'] ?? 0) ?> &bull; Bank: <?= format_money($progTotals['bank_in'] ?? 0) ?></div>
                 </div>
             </div>
             <div class="col-6 col-md-3">
-                <div class="border rounded p-2 bg-light-subtle h-100">
-                    <div class="small text-muted">Due &amp; Cash Handover</div>
-                    <div class="fs-5 fw-bold text-dark"><?= format_money($progTotals['net_cash_hand'] ?? 0) ?></div>
+                <div class="border border-dark-subtle rounded p-2 bg-light-subtle h-100 d-flex flex-column justify-content-between">
+                    <div>
+                        <div class="mb-1"><span class="badge bg-dark text-white fw-bold px-2 py-1">Due &amp; Cash Handover</span></div>
+                        <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" id="dashCardDueHandoverBtn" class="btn btn-sm btn-outline-dark fw-bold fs-6 px-3 py-1 my-1" title="View Due &amp; Handover Details">
+                            <?= format_money($progTotals['net_cash_hand'] ?? 0) ?>
+                        </a>
+                    </div>
                     <div class="text-muted" style="font-size:0.72rem;">Recv Due: <?= format_money($progTotals['receivable_due'] ?? 0) ?> &bull; Pay Due: <?= format_money($progTotals['payable_due'] ?? 0) ?></div>
                 </div>
             </div>
@@ -680,6 +702,9 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
 </div>
 <?php
 $extra_scripts = '<script>
+window.addEventListener("pageshow", function(e){
+    if (e.persisted) window.location.reload();
+});
 document.addEventListener("DOMContentLoaded", function(){
     const donorBgLabelEl = document.getElementById("dashDonorModalBgLabel");
     const donorFindEl = document.getElementById("dashDonorGoFind");
@@ -716,6 +741,15 @@ document.addEventListener("DOMContentLoaded", function(){
             });
         });
     }
+    document.querySelectorAll(".dash-prog-filter-btn").forEach(function(cardBtn){
+        cardBtn.addEventListener("click", function(){
+            const target = cardBtn.getAttribute("data-act-jump") || "all";
+            const tabBtn = btnsWrap ? btnsWrap.querySelector("[data-act-filter=\"" + target + "\"]") : null;
+            if (tabBtn) tabBtn.click();
+            const tbl = document.getElementById("dashActivityTable");
+            if (tbl) tbl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        });
+    });
     if (searchInp) searchInp.addEventListener("input", applyActFilter);
 });
 </script>';

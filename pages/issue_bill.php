@@ -99,9 +99,51 @@ include __DIR__ . '/../includes/layout_start.php';
 }
 </style>
 
+<?php
+$billNo = (string)($invoice['invoice_number'] ?? $issue['voucher_number']);
+$billFileSafe = preg_replace('/[^A-Za-z0-9_-]+/', '_', $billNo);
+$waPhoneDigits = preg_replace('/\D/', '', (string)($issue['receiver_id_no'] ?: $issue['contact_phone']));
+if (str_starts_with($waPhoneDigits, '0')) {
+    $waPhoneDigits = '92' . substr($waPhoneDigits, 1);
+}
+$waLines = [
+    '*' . $centerTitle . '*',
+    'BLOOD ISSUE BILL (' . $billNo . ')',
+    'Issue #: ' . $issue['issue_code'] . ' | Date: ' . format_datetime($issue['issue_datetime']),
+    'Hospital: ' . $issue['hospital_name'],
+    'Buyer / Patient: ' . $issue['patient_name'],
+    'Cross Match: ' . ($issue['special_requirements'] ?: 'Cross Match Compatible'),
+    '--- Bags (' . count($items) . ') ---',
+];
+foreach ($items as $idx => $it) {
+    $bDisp = bbms_display_bag_no($it['unit_barcode']) ?: '—';
+    $waLines[] = ($idx + 1) . '. Bag: ' . $bDisp . ' | ' . format_blood_group($it['blood_group']) . ' (' . $it['comp_code'] . ') - ' . $cur . ' ' . number_format($invItemByUnit[(int)$it['blood_unit_id']] ?? (float)$it['default_price'], 0);
+}
+$waLines[] = 'Total: ' . format_money($invoice['total_amount'] ?? 0) . ' | Paid: ' . format_money($invoice['paid_amount'] ?? 0) . ' | Due: ' . format_money($invoice['balance_amount'] ?? 0) . ' (' . $statusLabel . ')';
+$waBillMsg = implode("\n", $waLines);
+$waBillHref = ($waPhoneDigits !== '' && strlen($waPhoneDigits) >= 10)
+    ? ('https://wa.me/' . $waPhoneDigits . '?text=' . rawurlencode($waBillMsg))
+    : ('https://wa.me/?text=' . rawurlencode($waBillMsg));
+?>
 <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3 no-print mx-auto" style="max-width:760px;">
     <a href="<?= e(url('pages/quick_issue.php')) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Back to Issue / Sale</a>
-    <div class="d-flex gap-2">
+    <div class="d-flex gap-2 flex-wrap">
+        <button type="button" class="btn btn-sm btn-outline-primary fw-semibold" id="btnDownloadBill"
+                data-doc-download="1"
+                data-doc-selector=".bill-sheet"
+                data-doc-filename="<?= e('Bill_' . $billFileSafe . '.html') ?>"
+                data-doc-title="<?= e('Blood Issue Bill - ' . $billNo) ?>">
+            <i class="bi bi-download me-1"></i>Download
+        </button>
+        <a href="<?= e($waBillHref) ?>" target="_blank" rel="noopener" class="btn btn-sm btn-success fw-semibold" id="btnWaBill">
+            <i class="bi bi-whatsapp me-1"></i>WhatsApp
+        </a>
+        <button type="button" class="btn btn-sm btn-outline-secondary fw-semibold" id="btnShareBill"
+                data-doc-share="1"
+                data-share-title="<?= e('Blood Issue Bill - ' . $billNo) ?>"
+                data-share-text="<?= e($waBillMsg) ?>">
+            <i class="bi bi-share me-1"></i>Share
+        </button>
         <a href="<?= e(url('pages/issue_report.php?id=' . $issueId)) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-file-earmark-medical me-1"></i>Cross Match Report + Consent</a>
         <button type="button" onclick="window.print()" class="btn btn-blood"><i class="bi bi-printer me-1"></i>Print Bill</button>
     </div>

@@ -677,4 +677,90 @@
         });
     };
     window.initSortableTables(document);
+
+    // Downloadable Standalone Document & Share / WhatsApp Helpers (Bills & Reports)
+    function collectDocumentCss() {
+        const parts = [];
+        Array.from(document.styleSheets || []).forEach(function (sheet) {
+            try {
+                const rules = sheet.cssRules || sheet.rules;
+                if (!rules) return;
+                Array.from(rules).forEach(function (r) { parts.push(r.cssText); });
+            } catch (_) {
+                // Skip cross-origin stylesheets
+            }
+        });
+        return parts.join('\n');
+    }
+
+    function inlineImages(container) {
+        container.querySelectorAll('img').forEach(function (img) {
+            if (!img.complete || img.naturalWidth === 0) return;
+            try {
+                const c = document.createElement('canvas');
+                c.width = img.naturalWidth;
+                c.height = img.naturalHeight;
+                c.getContext('2d').drawImage(img, 0, 0);
+                img.src = c.toDataURL('image/png');
+            } catch (_) {
+                // Keep original URL fallback if tainted
+            }
+        });
+    }
+
+    document.addEventListener('click', function (e) {
+        const dlBtn = e.target.closest('[data-doc-download]');
+        if (dlBtn) {
+            const selector = dlBtn.getAttribute('data-doc-selector') || '.bill-sheet, .a4-sheet';
+            const filename = dlBtn.getAttribute('data-doc-filename') || 'document.html';
+            const title = dlBtn.getAttribute('data-doc-title') || document.title;
+            const nodes = Array.from(document.querySelectorAll(selector));
+            if (!nodes.length) return;
+            const wrap = document.createElement('div');
+            nodes.forEach(function (n) { wrap.appendChild(n.cloneNode(true)); });
+            inlineImages(wrap);
+            const htmlDoc = '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+                + '<title>' + title.replace(/</g, '&lt;') + '</title>'
+                + '<style>' + collectDocumentCss() + '\nbody{background:#fff;padding:14px;margin:0;}\n.no-print,.bbms-no-print{display:none!important;}</style>'
+                + '</head><body>' + wrap.innerHTML + '</body></html>';
+            const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8' });
+            const urlObj = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = urlObj;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(function () { URL.revokeObjectURL(urlObj); }, 1500);
+            if (window.bbmsToast) window.bbmsToast('success', 'Downloaded ' + filename + ' (Open in browser or Print -> Save as PDF).');
+            return;
+        }
+
+        const shareBtn = e.target.closest('[data-doc-share]');
+        if (shareBtn) {
+            const title = shareBtn.getAttribute('data-share-title') || document.title;
+            const text = shareBtn.getAttribute('data-share-text') || '';
+            if (navigator.share) {
+                navigator.share({ title: title, text: text }).catch(function () {});
+                return;
+            }
+            const copyFallback = function () {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                ta.style.cssText = 'position:fixed;left:-9999px;';
+                document.body.appendChild(ta);
+                ta.select();
+                try { document.execCommand('copy'); } catch (_) {}
+                ta.remove();
+                if (window.bbmsToast) window.bbmsToast('success', 'Summary copied to clipboard — ready to share!');
+            };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).then(function () {
+                    if (window.bbmsToast) window.bbmsToast('success', 'Summary copied to clipboard — ready to share!');
+                }).catch(copyFallback);
+            } else {
+                copyFallback();
+            }
+        }
+    });
 })();

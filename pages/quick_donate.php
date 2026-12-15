@@ -262,7 +262,15 @@ include __DIR__ . '/../includes/layout_start.php';
                             </div>
                             <div class="col-md-4">
                                 <label class="form-label small fw-semibold">City</label>
-                                <input type="text" name="new_city" class="form-control" value="Gujranwala" placeholder="e.g. Gujranwala">
+                                <input type="text" name="new_city" list="qdCityList" class="form-control" value="Gujranwala" placeholder="e.g. Gujranwala">
+                                <datalist id="qdCityList">
+                                    <option value="Gujranwala">
+                                    <option value="Wazirabad">
+                                    <option value="Sialkot">
+                                    <option value="Lahore">
+                                    <option value="Islamabad">
+                                    <option value="Rawalpindi">
+                                </datalist>
                             </div>
                             <div class="col-12">
                                 <label class="form-label small fw-semibold">Address</label>

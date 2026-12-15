@@ -34,9 +34,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } else {
         set_flash('danger', 'Donor not found or has not granted contact permission.');
     }
-    redirect('pages/emergency_finder.php?' . http_build_query(['blood_group' => $bg, 'request_id' => $reqId]));
+    redirect('pages/emergency_finder.php?' . http_build_query(array_filter([
+        'q' => trim((string)($_POST['filter_q'] ?? '')),
+        'blood_group' => $bg,
+        'request_id' => $reqId,
+    ], fn($v) => $v !== '' && $v !== null && $v !== 0)));
 }
 
+$qFilter = trim((string)($_GET['q'] ?? ''));
 $bgFilter = trim((string)($_GET['blood_group'] ?? ''));
 $includeCompat = isset($_GET['compatible']) && $_GET['compatible'] === '1';
 $cityFilter = trim((string)($_GET['city'] ?? ''));
@@ -47,6 +52,12 @@ $reqId = (int)($_GET['request_id'] ?? 0);
 // Strictly exclude deferred donors, non-consenting donors, and NEVER expose CNIC or medical history!
 $where = ["d.is_deleted = 0", "d.status = 'Active'", "d.contact_permission = 1", "(d.next_eligible_date IS NULL OR d.next_eligible_date <= CURDATE())"];
 $params = [];
+
+if ($qFilter !== '') {
+    $likeQ = '%' . $qFilter . '%';
+    $where[] = "(d.full_name LIKE ? OR d.donor_code LIKE ? OR d.mobile LIKE ?)";
+    array_push($params, $likeQ, $likeQ, $likeQ);
+}
 
 if ($bgFilter !== '') {
     if ($includeCompat) {
@@ -107,59 +118,75 @@ include __DIR__ . '/../includes/layout_start.php';
 <div class="bbms-card p-3 mb-3">
     <div class="d-flex flex-wrap gap-1 mb-3 align-items-center">
         <span class="small fw-semibold me-2">Quick Blood Group:</span>
-        <a href="<?= e(url('pages/emergency_finder.php')) ?>" class="btn btn-sm <?= $bgFilter === '' ? 'btn-dark' : 'btn-outline-secondary' ?>">All</a>
-        <?php foreach ($bloodGroups as $bg): ?>
-        <a href="<?= e(url('pages/emergency_finder.php?blood_group=' . urlencode($bg) . ($cityFilter ? '&city=' . urlencode($cityFilter) : ''))) ?>"
+        <a href="<?= e(url('pages/emergency_finder.php')) ?>" class="btn btn-sm <?= ($bgFilter === '' && $qFilter === '' && $cityFilter === '') ? 'btn-dark' : 'btn-outline-secondary' ?>">All</a>
+        <?php foreach ($bloodGroups as $bg):
+            $pillQs = http_build_query(array_filter(['blood_group' => $bg, 'q' => $qFilter, 'city' => $cityFilter], fn($v) => $v !== ''));
+        ?>
+        <a href="<?= e(url('pages/emergency_finder.php?' . $pillQs)) ?>"
            class="btn btn-sm <?= $bgFilter === $bg ? 'btn-blood' : 'btn-outline-danger' ?>"><?= e(format_blood_group($bg)) ?></a>
         <?php endforeach; ?>
     </div>
+    <datalist id="efCityList">
+        <option value="Gujranwala">
+        <option value="Wazirabad">
+        <option value="Sialkot">
+        <option value="Lahore">
+        <option value="Islamabad">
+        <option value="Rawalpindi">
+        <option value="Faisalabad">
+    </datalist>
     <form method="get" class="row g-2 align-items-end">
         <input type="hidden" name="request_id" value="<?= $reqId ?>">
-        <div class="col-md-2">
+        <div class="col-12 col-md-2">
+            <label class="form-label small fw-semibold">Donor Name / Phone</label>
+            <input type="text" name="q" class="form-control form-control-sm" value="<?= e($qFilter) ?>" placeholder="Search by name, code, phone...">
+        </div>
+        <div class="col-6 col-md-2">
             <label class="form-label small fw-semibold">Blood Group</label>
-            <select name="blood_group" class="form-select form-select-sm">
+            <select name="blood_group" class="form-select form-select-sm" data-no-search="1">
                 <option value="">Any Group</option>
                 <?php foreach ($bloodGroups as $bg): ?>
                 <option value="<?= e($bg) ?>" <?= $bgFilter === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option>
                 <?php endforeach; ?>
             </select>
         </div>
-        <div class="col-md-2">
+        <div class="col-6 col-md-2">
             <label class="form-label small fw-semibold">City</label>
-            <input type="text" name="city" class="form-control form-control-sm" value="<?= e($cityFilter) ?>" placeholder="Gujranwala, Lahore...">
+            <input type="text" name="city" list="efCityList" class="form-control form-control-sm" value="<?= e($cityFilter) ?>" placeholder="Gujranwala, Lahore...">
         </div>
-        <div class="col-md-2">
+        <div class="col-6 col-md-2">
             <label class="form-label small fw-semibold">Area</label>
-            <input type="text" name="area" class="form-control form-control-sm" value="<?= e($areaFilter) ?>">
+            <input type="text" name="area" class="form-control form-control-sm" value="<?= e($areaFilter) ?>" placeholder="Area / Town...">
         </div>
-        <div class="col-md-2">
+        <div class="col-6 col-md-2">
             <label class="form-label small fw-semibold">Donor Type</label>
-            <select name="donor_type" class="form-select form-select-sm">
-                <option value="">All</option>
-                <?php foreach (['Voluntary','Replacement','Directed','Other'] as $dt): ?>
+            <select name="donor_type" class="form-select form-select-sm" data-no-search="1">
+                <option value="">All Types</option>
+                <?php foreach (['Voluntary','Replacement','Directed','Grouping Only','Other'] as $dt): ?>
                 <option value="<?= $dt ?>" <?= $typeFilter === $dt ? 'selected' : '' ?>><?= $dt ?></option>
                 <?php endforeach; ?>
             </select>
         </div>
-        <div class="col-md-2">
-            <div class="form-check">
+        <div class="col-12 col-md-2 d-flex flex-column gap-1">
+            <div class="form-check mb-0">
                 <input class="form-check-input" type="checkbox" name="compatible" value="1" id="compatChk" <?= $includeCompat ? 'checked' : '' ?>>
-                <label class="form-check-label small" for="compatChk">Include Policy-Compatible Groups</label>
+                <label class="form-check-label" for="compatChk" style="font-size:0.75rem;">Compatible Groups</label>
             </div>
-        </div>
-        <div class="col-md-2">
-            <button type="submit" class="btn btn-sm btn-blood w-100"><i class="bi bi-search me-1"></i>Find Donors</button>
+            <button type="submit" class="btn btn-sm btn-blood w-100 fw-semibold"><i class="bi bi-search me-1"></i>Find Donors</button>
         </div>
     </form>
 </div>
 
 <div class="row g-3">
-    <div class="col-lg-8">
+    <div class="col-12">
         <div class="bbms-card">
-            <div class="bbms-card-header"><span>Eligible Contactable Donors (<?= count($candidates) ?>)</span></div>
+            <div class="bbms-card-header d-flex justify-content-between align-items-center">
+                <span><i class="bi bi-people-fill text-danger me-2"></i>Eligible Contactable Donors (<?= count($candidates) ?>)</span>
+                <span class="small text-muted fw-normal">Call / WhatsApp &amp; Save Contact Outcome</span>
+            </div>
             <div class="table-responsive">
                 <table class="table table-hover align-middle mb-0 small">
-                    <thead><tr><th>Donor</th><th>Group</th><th>Location</th><th>Last Donation</th><th>Quick Contact &amp; Log Outcome</th></tr></thead>
+                    <thead class="table-light"><tr><th>Donor</th><th>Group</th><th>Location</th><th>Last Donation</th><th>Quick Contact &amp; Save Outcome</th></tr></thead>
                     <tbody>
                     <?php if (empty($candidates)): ?>
                         <tr><td colspan="5" class="text-center text-muted py-4">No matching eligible contactable donors found.</td></tr>
@@ -177,34 +204,35 @@ include __DIR__ . '/../includes/layout_start.php';
                             </td>
                             <td><?= blood_group_badge($cd['blood_group']) ?></td>
                             <td><?= e($cd['city']) ?><?= $cd['area'] ? '<br><span class="text-muted">' . e($cd['area']) . '</span>' : '' ?></td>
-                            <td><?= format_date($cd['last_donation_date']) ?><div class="text-muted"><?= (int)$cd['total_donations'] ?> total</div></td>
+                            <td class="text-nowrap"><?= format_date($cd['last_donation_date']) ?><div class="text-muted"><?= (int)$cd['total_donations'] ?> total</div></td>
                             <td>
                                 <div class="d-flex flex-wrap gap-1 mb-1">
-                                    <a href="tel:<?= e($cd['mobile']) ?>" class="btn btn-sm btn-outline-primary"><i class="bi bi-telephone"></i> Call</a>
+                                    <a href="tel:<?= e($cd['mobile']) ?>" class="btn btn-sm btn-outline-primary py-0 px-2"><i class="bi bi-telephone me-1"></i>Call</a>
                                     <?php if ($cd['whatsapp_opt_in'] && setting('whatsapp_enabled', true)): ?>
-                                    <a href="https://wa.me/<?= e($waNum) ?>" target="_blank" rel="noopener" class="btn btn-sm btn-outline-success"><i class="bi bi-whatsapp"></i> WhatsApp</a>
+                                    <a href="https://wa.me/<?= e($waNum) ?>" target="_blank" rel="noopener" class="btn btn-sm btn-outline-success py-0 px-2"><i class="bi bi-whatsapp me-1"></i>WhatsApp</a>
                                     <?php endif; ?>
                                 </div>
                                 <?php if (has_perm('emergency_finder.create')): ?>
-                                <form method="post" class="d-flex gap-1">
+                                <form method="post" class="d-flex flex-wrap gap-1 align-items-center">
                                     <?= csrf_field() ?>
                                     <input type="hidden" name="donor_id" value="<?= (int)$cd['id'] ?>">
                                     <input type="hidden" name="request_id" value="<?= $reqId ?>">
+                                    <input type="hidden" name="filter_q" value="<?= e($qFilter) ?>">
                                     <input type="hidden" name="blood_group" value="<?= e($bgFilter ?: $cd['blood_group']) ?>">
-                                    <select name="contact_channel" class="form-select form-select-sm" style="width:95px;">
+                                    <select name="contact_channel" class="form-select form-select-sm" data-no-search="1" style="width:92px;">
                                         <option value="Call">Call</option>
                                         <option value="WhatsApp">WhatsApp</option>
                                         <option value="SMS">SMS</option>
                                     </select>
-                                    <select name="contact_status" class="form-select form-select-sm" style="width:115px;">
+                                    <select name="contact_status" class="form-select form-select-sm" data-no-search="1" style="width:118px;">
                                         <option value="Contacted">Contacted</option>
                                         <option value="Available">Available</option>
                                         <option value="Unavailable">Unavailable</option>
                                         <option value="Donated">Donated</option>
                                         <option value="No Response">No Response</option>
                                     </select>
-                                    <input type="text" name="response_notes" class="form-control form-control-sm" placeholder="Notes" style="width:100px;">
-                                    <button type="submit" class="btn btn-sm btn-dark">Log</button>
+                                    <input type="text" name="response_notes" class="form-control form-control-sm" placeholder="Call notes..." style="width:130px;">
+                                    <button type="submit" class="btn btn-sm btn-dark text-nowrap px-2 fw-semibold">Save Log</button>
                                 </form>
                                 <?php endif; ?>
                             </td>
@@ -216,22 +244,31 @@ include __DIR__ . '/../includes/layout_start.php';
         </div>
     </div>
 
-    <div class="col-lg-4">
+    <div class="col-12">
         <div class="bbms-card">
-            <div class="bbms-card-header"><span>Recent Emergency Contact Log</span></div>
+            <div class="bbms-card-header d-flex justify-content-between align-items-center">
+                <span><i class="bi bi-clock-history text-primary me-2"></i>Recent Emergency Contact Log</span>
+                <span class="badge bg-light text-dark border"><?= count($recentLogs) ?> Latest</span>
+            </div>
             <div class="p-3">
                 <?php if (empty($recentLogs)): ?>
                     <p class="text-muted small mb-0">No outreach logged yet.</p>
-                <?php else: foreach ($recentLogs as $rl): ?>
-                    <div class="border-bottom py-2 small">
-                        <div class="d-flex justify-content-between">
-                            <strong><?= e($rl['donor_code']) ?> — <?= e($rl['full_name']) ?></strong>
-                            <?= status_badge($rl['contact_status']) ?>
+                <?php else: ?>
+                    <div class="row g-2">
+                        <?php foreach ($recentLogs as $rl): ?>
+                        <div class="col-12 col-md-6">
+                            <div class="border rounded p-2 small bg-light-subtle h-100">
+                                <div class="d-flex justify-content-between align-items-center gap-2">
+                                    <strong><?= e($rl['donor_code']) ?> &mdash; <?= e($rl['full_name']) ?></strong>
+                                    <?= status_badge($rl['contact_status']) ?>
+                                </div>
+                                <div class="text-muted mt-1"><?= e($rl['contact_channel']) ?> by <?= e($rl['staff_name']) ?> &bull; <?= format_datetime($rl['contacted_at']) ?></div>
+                                <?php if ($rl['response_notes']): ?><div class="mt-1"><?= e($rl['response_notes']) ?></div><?php endif; ?>
+                            </div>
                         </div>
-                        <div class="text-muted"><?= e($rl['contact_channel']) ?> by <?= e($rl['staff_name']) ?> &bull; <?= format_datetime($rl['contacted_at']) ?></div>
-                        <?php if ($rl['response_notes']): ?><div><?= e($rl['response_notes']) ?></div><?php endif; ?>
+                        <?php endforeach; ?>
                     </div>
-                <?php endforeach; endif; ?>
+                <?php endif; ?>
             </div>
         </div>
     </div>

@@ -974,6 +974,102 @@ function bbms_discard_pending_purchase_units(array $unitIds, int $uid): int
 }
 
 /**
+ * Directly discard one or more non-issued inventory bags without any billing,
+ * party khata, or payment side effects.
+ */
+function bbms_discard_inventory_units(array $unitIds, string $reasonCat, string $reasonDetails, int $uid): int
+{
+    $ids = array_values(array_unique(array_filter(array_map('intval', $unitIds), fn($id) => $id > 0)));
+    if (empty($ids)) {
+        throw new RuntimeException('Please select at least one bag to discard.');
+    }
+
+    $allowedReasons = [
+        'Expired', 'Failed screening', 'Contaminated', 'Damaged bag',
+        'Temperature excursion', 'Collection failure', 'Processing failure',
+        'Incompatible / unsuitable status', 'Quality control failure', 'Other',
+    ];
+    $reasonCat = in_array($reasonCat, $allowedReasons, true) ? $reasonCat : 'Other';
+    $reasonDet = trim($reasonDetails) !== '' ? trim($reasonDetails) : $reasonCat;
+
+    db_begin();
+    try {
+        $ph = implode(',', array_fill(0, count($ids), '?'));
+        $units = db_fetch_all(
+            "SELECT * FROM blood_units
+             WHERE id IN ({$ph})
+               AND is_deleted = 0
+               AND inventory_status NOT IN ('Issued', 'Discarded', 'Transferred')
+             FOR UPDATE",
+            $ids
+        );
+        if (empty($units)) {
+            throw new RuntimeException('No eligible active bags found to discard.');
+        }
+
+        $discardedCount = 0;
+        foreach ($units as $unit) {
+            $unitId = (int)$unit['id'];
+            $dscCode = next_document_number('discard');
+            $dscId = db_insert(
+                "INSERT INTO blood_discards (discard_code, blood_unit_id, component_id, blood_group, quantity, reason_category, reason_details, discard_datetime, initiated_by, approved_by, approved_at, witness_name, status)
+                 VALUES (?, ?, ?, ?, 1, ?, ?, NOW(), ?, ?, NOW(), '', 'Approved')",
+                [
+                    $dscCode,
+                    $unitId,
+                    (int)$unit['component_id'],
+                    ($unit['confirmed_blood_group'] ?: $unit['initial_blood_group']),
+                    $reasonCat,
+                    $reasonDet,
+                    $uid,
+                    $uid,
+                ]
+            );
+
+            db_exec(
+                "UPDATE blood_units
+                 SET inventory_status = 'Discarded', is_reserved = 0, reserved_for_request_id = NULL,
+                     is_quarantined = 1, quarantine_reason = ?
+                 WHERE id = ?",
+                ["Discard ({$dscCode}): {$reasonCat}", $unitId],
+                'si'
+            );
+
+            record_inventory_movement([
+                'blood_unit_id' => $unitId,
+                'from_status' => $unit['inventory_status'],
+                'to_status' => 'Discarded',
+                'from_location_id' => $unit['storage_location_id'],
+                'to_location_id' => $unit['storage_location_id'],
+                'transaction_type' => 'Discard',
+                'approved_by' => $uid,
+                'reference_type' => 'blood_discard',
+                'reference_id' => $dscId,
+                'reference_code' => $dscCode,
+                'reason' => "{$reasonCat}: {$reasonDet}",
+            ]);
+
+            audit_log(
+                'BLOOD_DISCARD_APPROVED',
+                'discards',
+                $dscId,
+                $dscCode,
+                ['unit' => $unit['barcode'], 'from_status' => $unit['inventory_status']],
+                ['status' => 'Discarded', 'reason' => $reasonCat],
+                $reasonDet
+            );
+            $discardedCount++;
+        }
+
+        db_commit();
+        return $discardedCount;
+    } catch (Throwable $e) {
+        db_rollback();
+        throw $e;
+    }
+}
+
+/**
  * Fetch Pending Stock lifecycle history (bags entered as Pending Stock,
  * including Still Pending, Approved -> Available Stock, and Rejected -> Discarded),
  * filterable by date range, blood group, supplier/bag/staff query, and outcome.

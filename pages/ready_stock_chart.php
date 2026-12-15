@@ -18,8 +18,12 @@ $readyUnits = db_fetch_all(
      WHERE bu.is_deleted = 0
        AND bu.expiry_date >= CURDATE()
        AND bu.inventory_status = 'Available'
-     ORDER BY FIELD(COALESCE(bu.confirmed_blood_group, bu.initial_blood_group), 'A+','B+','O+','AB+','A-','B-','O-','AB-','FFP'),
-              bu.expiry_date ASC, bu.id ASC"
+     ORDER BY CASE WHEN (bc.code = 'FFP' OR COALESCE(bu.confirmed_blood_group, bu.initial_blood_group) = 'FFP') THEN 9
+                  ELSE FIELD(COALESCE(bu.confirmed_blood_group, bu.initial_blood_group), 'A+','B+','O+','AB+','A-','B-','O-','AB-')
+             END ASC,
+             COALESCE(don.donation_date, DATE(bu.collection_datetime)) ASC,
+             bu.expiry_date ASC,
+             bu.id ASC"
 );
 
 $groupSummary = [];
@@ -38,6 +42,18 @@ foreach ($readyUnits as $ru) {
     }
 }
 
+$groupRowColorMap = [
+    'A+' => '#ffe4e6',
+    'B+' => '#fef3c7',
+    'O+' => '#dcfce7',
+    'AB+' => '#ede9fe',
+    'A-' => '#ffedd5',
+    'B-' => '#ccfbf1',
+    'O-' => '#ecfccb',
+    'AB-' => '#e0e7ff',
+    'FFP' => '#cff4fc',
+];
+
 $page_title = 'Ready Blood Stock Chart (' . count($readyUnits) . ' Ready)';
 $page_subtitle = 'تیار اسٹاک چارٹ — Complete read-only inventory list of all currently ready blood bags';
 $breadcrumbs = [
@@ -53,11 +69,16 @@ include __DIR__ . '/../includes/layout_start.php';
 ?>
 <style>
 @page { size: A4 portrait; margin: 8mm; }
+#readyChartTable tbody tr.rc-colored-row > td {
+    background-color: var(--rc-row-bg, #ffffff) !important;
+    color: #111827;
+}
 @media print {
     html, body { font-size: 10px !important; background: #fff !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     .bbms-shell, .bbms-main, .bbms-content { display: block !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; animation: none !important; opacity: 1 !important; transform: none !important; }
     .bbms-card { border: 1px solid #cbd5e1 !important; box-shadow: none !important; }
     #readyChartTable th, #readyChartTable td { padding: 3px 5px !important; font-size: 9.5px !important; }
+    #readyChartTable tbody tr.rc-colored-row > td { background-color: var(--rc-row-bg, #ffffff) !important; }
     .badge { border: 1px solid #94a3b8 !important; font-size: 8.5px !important; padding: 1px 4px !important; }
 }
 </style>
@@ -85,13 +106,15 @@ include __DIR__ . '/../includes/layout_start.php';
         </button>
     </div>
     <div class="d-flex flex-wrap gap-2">
-        <?php foreach ($groupSummary as $bgCode => $bgCnt): ?>
-        <div class="border rounded px-2 py-1 bg-light small">
+        <?php foreach ($groupSummary as $bgCode => $bgCnt):
+            $pillBg = $groupRowColorMap[$bgCode] ?? '#f8fafc';
+        ?>
+        <div class="border rounded px-2 py-1 small" style="background-color: <?= e($pillBg) ?>;">
             <span class="fw-bold text-danger"><?= e(format_blood_group($bgCode)) ?></span>:
             <strong class="<?= $bgCnt > 0 ? 'text-dark' : 'text-muted' ?>"><?= (int)$bgCnt ?></strong>
         </div>
         <?php endforeach; ?>
-        <div class="border rounded px-2 py-1 bg-info-subtle small">
+        <div class="border rounded px-2 py-1 small" style="background-color: <?= e($groupRowColorMap['FFP']) ?>;">
             <span class="fw-bold text-dark">FFP</span>:
             <strong class="text-dark"><?= (int)$ffpCount ?></strong>
         </div>
@@ -105,7 +128,7 @@ include __DIR__ . '/../includes/layout_start.php';
         <span class="badge bg-success"><?= count($readyUnits) ?> Ready</span>
     </div>
     <div class="table-responsive">
-        <table class="table table-sm table-bordered table-striped align-middle mb-0 small" id="readyChartTable">
+        <table class="table table-sm table-bordered align-middle mb-0 small" id="readyChartTable">
             <thead class="table-light">
                 <tr>
                     <th style="width:36px;">#</th>
@@ -124,11 +147,14 @@ include __DIR__ . '/../includes/layout_start.php';
                 <?php foreach ($readyUnits as $idx => $ru):
                     $bagNo = bbms_display_bag_no($ru['barcode']);
                     $ruBg = (string)($ru['confirmed_blood_group'] ?: $ru['initial_blood_group']);
+                    $isFfpRow = ($ru['comp_code'] === 'FFP' || $ruBg === 'FFP');
+                    $colorKey = $isFfpRow ? 'FFP' : $ruBg;
+                    $rowColor = $groupRowColorMap[$colorKey] ?? '#ffffff';
                     $screenMethod = bbms_unit_screening_method((int)$ru['id']);
                     $srcLabel = ($ru['donor_type'] === 'External Purchase') ? 'Supplier' : (($ru['donation_type'] === 'Separation Only') ? 'Separation' : 'Donor');
                     $bleedDateShow = $ru['donation_date'] ?: $ru['collection_datetime'];
                 ?>
-                <tr>
+                <tr class="rc-colored-row" data-group-bucket="<?= e($colorKey) ?>" style="--rc-row-bg: <?= e($rowColor) ?>;">
                     <td class="text-muted"><?= $idx + 1 ?></td>
                     <td>
                         <?php if ($bagNo !== ''): ?>

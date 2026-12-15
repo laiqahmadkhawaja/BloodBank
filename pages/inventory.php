@@ -1,14 +1,38 @@
 <?php
 require_once __DIR__ . '/../includes/init.php';
+require_once __DIR__ . '/../includes/simple_ops.php';
 require_perm('inventory.view');
 
 $bloodGroups = get_blood_groups();
 $components = db_fetch_all("SELECT * FROM blood_components WHERE is_deleted = 0 ORDER BY id ASC");
 $locations = db_fetch_all("SELECT * FROM storage_locations WHERE is_deleted = 0 AND is_active = 1 ORDER BY id ASC");
+$canDiscardInv = has_any_perm(['discards.create', 'inventory.adjust_stock', 'inventory.edit']);
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verify_csrf();
     $action = $_POST['action'] ?? '';
+
+    if ($action === 'discard_bulk') {
+        require_any_perm(['discards.create', 'inventory.adjust_stock', 'inventory.edit']);
+        $subToken = $_POST['sub_token'] ?? '';
+        $returnQs = ltrim(trim((string)($_POST['return_qs'] ?? '')), '?');
+        $redirectTo = 'pages/inventory.php' . ($returnQs !== '' ? '?' . $returnQs : '');
+        if (!consume_submission_token('inv_discard_bulk', $subToken)) {
+            set_flash('warning', 'Duplicate discard submission blocked.');
+            redirect($redirectTo);
+        }
+        $rawIds = explode(',', (string)($_POST['discard_unit_ids'] ?? ''));
+        $reasonCat = trim((string)($_POST['reason_category'] ?? 'Expired'));
+        $reasonDet = trim((string)($_POST['reason_details'] ?? ''));
+        try {
+            $cnt = bbms_discard_inventory_units($rawIds, $reasonCat, $reasonDet, (int)current_user()['id']);
+            set_flash('success', "Discarded {$cnt} blood bag(s) from Available Stock (no issue/bill/khata entry created).");
+        } catch (Throwable $e) {
+            set_flash('danger', 'Discard failed: ' . $e->getMessage());
+        }
+        redirect($redirectTo);
+    }
+
     $unitId = (int)($_POST['unit_id'] ?? 0);
     $unit = db_fetch_one("SELECT * FROM blood_units WHERE id = ? AND is_deleted = 0", [$unitId], 'i');
 
@@ -442,17 +466,25 @@ include __DIR__ . '/../includes/layout_start.php';
 </div>
 
 <div class="bbms-card">
-    <?php if (has_perm('issues.view')): ?>
+    <?php $showInvCheckCol = has_perm('issues.view') || $canDiscardInv; ?>
+    <?php if ($showInvCheckCol): ?>
     <div id="invBulkBar" class="d-none p-2 px-3 bg-primary-subtle border-bottom d-flex justify-content-between align-items-center flex-wrap gap-2 small">
         <div>
             <i class="bi bi-check2-square text-primary me-1"></i>
-            <strong id="invSelCount">0</strong> bag(s) selected for issue
+            <strong id="invSelCount">0</strong> bag(s) selected
         </div>
-        <div class="d-flex gap-2">
+        <div class="d-flex gap-2 flex-wrap">
             <button type="button" id="invClearSelBtn" class="btn btn-sm btn-outline-secondary py-0 px-2">Clear</button>
+            <?php if ($canDiscardInv): ?>
+            <button type="button" id="invDiscardSelectedBtn" class="btn btn-sm btn-outline-danger fw-semibold py-0 px-3">
+                <i class="bi bi-trash me-1"></i>Discard Selected (<span id="invDiscardCountBtn">0</span>)
+            </button>
+            <?php endif; ?>
+            <?php if (has_perm('issues.view')): ?>
             <button type="button" id="invIssueSelectedBtn" class="btn btn-sm btn-blood fw-semibold py-0 px-3">
                 <i class="bi bi-droplet-half me-1"></i>Issue Selected (<span id="invSelCountBtn">0</span>)
             </button>
+            <?php endif; ?>
         </div>
     </div>
     <?php endif; ?>
@@ -460,9 +492,9 @@ include __DIR__ . '/../includes/layout_start.php';
         <table class="table table-hover align-middle mb-0 small" id="invUnitsTable">
             <thead>
                 <tr>
-                    <?php if (has_perm('issues.view')): ?>
+                    <?php if ($showInvCheckCol): ?>
                     <th style="width:36px;" class="text-center">
-                        <input type="checkbox" class="form-check-input" id="invPickAll" title="Select all available bags on this page">
+                        <input type="checkbox" class="form-check-input" id="invPickAll" title="Select all eligible bags on this page">
                     </th>
                     <?php endif; ?>
                     <th>Unit Barcode</th>
@@ -477,19 +509,21 @@ include __DIR__ . '/../includes/layout_start.php';
             </thead>
             <tbody>
             <?php if (empty($units)): ?>
-                <tr><td colspan="<?= has_perm('issues.view') ? 9 : 8 ?>" class="text-center text-muted py-4">No blood units match these filters.</td></tr>
+                <tr><td colspan="<?= $showInvCheckCol ? 9 : 8 ?>" class="text-center text-muted py-4">No blood units match these filters.</td></tr>
             <?php else: foreach ($units as $u):
                 $daysLeft = (int)floor((strtotime($u['expiry_date']) - strtotime(date('Y-m-d'))) / 86400);
                 $invBag = bbms_display_bag_no($u['barcode']);
                 $canPickIssue = ($u['inventory_status'] === 'Available' && $daysLeft >= 0 && has_perm('issues.view'));
+                $canDiscardRow = ($canDiscardInv && !in_array($u['inventory_status'], ['Issued', 'Discarded', 'Transferred'], true));
+                $canPickRow = $canPickIssue || $canDiscardRow;
                 $bagDispLbl = $invBag !== '' ? $invBag : ($u['donation_code'] . ' (No Bag #)');
                 $grpDispLbl = format_blood_group($u['confirmed_blood_group'] ?: $u['initial_blood_group']);
                 $expDispLbl = format_date($u['expiry_date']);
             ?>
-                <tr class="<?= $canPickIssue ? 'inv-pickable-row' : '' ?>">
-                    <?php if (has_perm('issues.view')): ?>
+                <tr class="<?= $canPickRow ? 'inv-pickable-row' : '' ?>">
+                    <?php if ($showInvCheckCol): ?>
                     <td class="text-center">
-                        <?php if ($canPickIssue): ?>
+                        <?php if ($canPickRow): ?>
                         <input type="checkbox"
                                class="form-check-input inv-bag-chk"
                                value="<?= (int)$u['id'] ?>"
@@ -531,6 +565,17 @@ include __DIR__ . '/../includes/layout_start.php';
                                 Issue
                             </button>
                             <?php endif; ?>
+                            <?php if ($canDiscardRow): ?>
+                            <button type="button"
+                                    class="btn btn-sm btn-outline-danger py-0 px-2 btn-inv-discard"
+                                    data-unit-id="<?= (int)$u['id'] ?>"
+                                    data-bag-label="<?= e($bagDispLbl) ?>"
+                                    data-group="<?= e($grpDispLbl) ?>"
+                                    data-comp="<?= e($u['short_code']) ?>"
+                                    data-expiry="<?= e($expDispLbl) ?>">
+                                Discard
+                            </button>
+                            <?php endif; ?>
                         </div>
                     </td>
                 </tr>
@@ -567,29 +612,91 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
 </div>
 
+<!-- Direct Discard Bags Modal (No Issue, No Khata, No Payment) -->
+<?php if ($canDiscardInv): ?>
+<div class="modal fade" id="invDiscardModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header py-2 bg-danger-subtle">
+                <h6 class="modal-title fw-bold text-danger"><i class="bi bi-trash me-1"></i>Discard Selected Blood Bag(s)</h6>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <form method="post">
+                <?= csrf_field() ?>
+                <input type="hidden" name="action" value="discard_bulk">
+                <input type="hidden" name="sub_token" value="<?= e(issue_submission_token('inv_discard_bulk')) ?>">
+                <input type="hidden" name="discard_unit_ids" id="invDiscardUnitIds" value="">
+                <input type="hidden" name="return_qs" value="<?= e($_SERVER['QUERY_STRING'] ?? '') ?>">
+                <div class="modal-body p-3 small">
+                    <div class="bg-light border rounded p-2 mb-3">
+                        <div>Bags to Discard: <strong id="invDiscardBagsSummary" class="text-danger">—</strong></div>
+                    </div>
+                    <div class="alert alert-warning py-2 px-3 small mb-3">
+                        <i class="bi bi-info-circle me-1"></i>Selected bag(s) will be removed directly from Available Stock (<strong>Discarded</strong>). No patient issue, bill, khata, or cash entry will be created.
+                    </div>
+                    <div class="mb-2">
+                        <label class="form-label small fw-semibold mb-1">Discard Reason *</label>
+                        <select name="reason_category" class="form-select form-select-sm" data-no-search="1" required>
+                            <option value="Expired">Expired</option>
+                            <option value="Damaged bag">Damaged bag</option>
+                            <option value="Contaminated">Contaminated</option>
+                            <option value="Failed screening">Failed screening</option>
+                            <option value="Temperature excursion">Temperature excursion</option>
+                            <option value="Other">Other</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="form-label small fw-semibold mb-1">Note (Optional)</label>
+                        <input type="text" name="reason_details" class="form-control form-control-sm" placeholder="Optional reason note...">
+                    </div>
+                </div>
+                <div class="modal-footer py-2">
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-sm btn-danger fw-semibold"><i class="bi bi-trash me-1"></i>Confirm Discard</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+<?php endif; ?>
+
 <?php
 $extra_scripts = '<script>
 document.addEventListener("DOMContentLoaded", function(){
     const modalEl = document.getElementById("invIssueModal");
     if (!modalEl || typeof bootstrap === "undefined") return;
     const modal = new bootstrap.Modal(modalEl);
+    const discardModalEl = document.getElementById("invDiscardModal");
+    const discardModal = discardModalEl ? new bootstrap.Modal(discardModalEl) : null;
     const patBase = ' . json_encode(url('pages/quick_issue.php?unit_ids=')) . ';
     const bulkBase = ' . json_encode(url('pages/bulk_sale.php?unit_ids=')) . ';
     const bulkBar = document.getElementById("invBulkBar");
     const selCount = document.getElementById("invSelCount");
     const selCountBtn = document.getElementById("invSelCountBtn");
+    const discardCountBtn = document.getElementById("invDiscardCountBtn");
     const pickAll = document.getElementById("invPickAll");
     const issueSelBtn = document.getElementById("invIssueSelectedBtn");
+    const discardSelBtn = document.getElementById("invDiscardSelectedBtn");
     const clearSelBtn = document.getElementById("invClearSelBtn");
 
     function getCheckedBoxes() {
         return Array.from(document.querySelectorAll(".inv-bag-chk:checked"));
+    }
+    function readItemFromEl(el) {
+        return {
+            id: el.value || el.getAttribute("data-unit-id") || "",
+            bag: el.getAttribute("data-bag-label") || "",
+            group: el.getAttribute("data-group") || "",
+            comp: el.getAttribute("data-comp") || "",
+            expiry: el.getAttribute("data-expiry") || ""
+        };
     }
     function syncSelectionUI() {
         const checked = getCheckedBoxes();
         const n = checked.length;
         if (selCount) selCount.textContent = String(n);
         if (selCountBtn) selCountBtn.textContent = String(n);
+        if (discardCountBtn) discardCountBtn.textContent = String(n);
         if (bulkBar) bulkBar.classList.toggle("d-none", n === 0);
         document.querySelectorAll(".inv-bag-chk").forEach(function(cb){
             const tr = cb.closest("tr");
@@ -617,6 +724,17 @@ document.addEventListener("DOMContentLoaded", function(){
         document.getElementById("invGoBulkSale").href = bulkBase + encodeURIComponent(ids);
         modal.show();
     }
+    function openDiscardModalForItems(items) {
+        if (!discardModal || !items || !items.length) return;
+        const ids = items.map(function(i){ return i.id; }).join(",");
+        const idsInp = document.getElementById("invDiscardUnitIds");
+        const sumEl = document.getElementById("invDiscardBagsSummary");
+        if (idsInp) idsInp.value = ids;
+        if (sumEl) {
+            sumEl.textContent = items.length + " Bag(s): " + items.map(function(i){ return i.group + " " + i.comp + " (" + i.bag + ")"; }).join(", ");
+        }
+        discardModal.show();
+    }
 
     document.querySelectorAll(".inv-bag-chk").forEach(function(cb){
         cb.addEventListener("change", syncSelectionUI);
@@ -635,27 +753,22 @@ document.addEventListener("DOMContentLoaded", function(){
     }
     if (issueSelBtn) {
         issueSelBtn.addEventListener("click", function(){
-            const items = getCheckedBoxes().map(function(cb){
-                return {
-                    id: cb.value,
-                    bag: cb.getAttribute("data-bag-label") || "",
-                    group: cb.getAttribute("data-group") || "",
-                    comp: cb.getAttribute("data-comp") || "",
-                    expiry: cb.getAttribute("data-expiry") || ""
-                };
-            });
-            openIssueModalForItems(items);
+            openIssueModalForItems(getCheckedBoxes().map(readItemFromEl));
+        });
+    }
+    if (discardSelBtn) {
+        discardSelBtn.addEventListener("click", function(){
+            openDiscardModalForItems(getCheckedBoxes().map(readItemFromEl));
         });
     }
     document.querySelectorAll(".btn-inv-issue").forEach(function(btn){
         btn.addEventListener("click", function(){
-            openIssueModalForItems([{
-                id: btn.getAttribute("data-unit-id") || "",
-                bag: btn.getAttribute("data-bag-label") || "",
-                group: btn.getAttribute("data-group") || "",
-                comp: btn.getAttribute("data-comp") || "",
-                expiry: btn.getAttribute("data-expiry") || ""
-            }]);
+            openIssueModalForItems([readItemFromEl(btn)]);
+        });
+    });
+    document.querySelectorAll(".btn-inv-discard").forEach(function(btn){
+        btn.addEventListener("click", function(){
+            openDiscardModalForItems([readItemFromEl(btn)]);
         });
     });
 });

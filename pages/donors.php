@@ -328,7 +328,15 @@ if ($actionMode === 'new' || ($actionMode === 'edit' && $editId > 0)) {
                 </div>
                 <div class="col-md-3">
                     <label class="form-label small fw-semibold">City (شہر) *</label>
-                    <input type="text" name="city" class="form-control" required placeholder="e.g. Gujranwala" value="<?= e($editDonor['city'] ?? 'Gujranwala') ?>">
+                    <input type="text" name="city" list="dnCityList" class="form-control" required placeholder="e.g. Gujranwala" value="<?= e($editDonor['city'] ?? 'Gujranwala') ?>">
+                    <datalist id="dnCityList">
+                        <option value="Gujranwala">
+                        <option value="Wazirabad">
+                        <option value="Sialkot">
+                        <option value="Lahore">
+                        <option value="Islamabad">
+                        <option value="Rawalpindi">
+                    </datalist>
                 </div>
                 <div class="col-md-2">
                     <label class="form-label small fw-semibold">Gender *</label>
