@@ -50,6 +50,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     $supplierName = trim((string)($_POST['supplier_name'] ?? 'External Blood Bank'));
     $purchaseDate = bbms_parse_date((string)($_POST['purchase_date'] ?? ''), date('Y-m-d'));
+    $bleedingDate = bbms_parse_date((string)($_POST['bleeding_date'] ?? ''), $purchaseDate);
     $invoiceRef = trim((string)($_POST['supplier_ref'] ?? ''));
     $paymentMethod = trim((string)($_POST['payment_method'] ?? 'Cash'));
     $isDuePurchase = (stripos($paymentMethod, 'Due') !== false);
@@ -92,7 +93,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ?: db_fetch_one("SELECT * FROM blood_components WHERE code = 'WB' AND is_deleted = 0 LIMIT 1");
             }
             $shelfDays = (int)($comp['default_shelf_life_days'] ?? 35);
-            $expDate = bbms_parse_date((string)($rowExps[$idx] ?? ''), date('Y-m-d', strtotime("+{$shelfDays} days")));
+            $expDate = bbms_parse_date((string)($rowExps[$idx] ?? ''), date('Y-m-d', strtotime($bleedingDate . " +{$shelfDays} days")));
             $methodKey = (($rowMethods[$idx] ?? 'simple') === 'elisa') ? 'elisa' : 'simple';
             $unitRate = max(0, (float)($rowRates[$idx] ?? 0));
 
@@ -102,7 +103,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $donId = db_insert(
                 "INSERT INTO donations (donation_code, donor_id, donation_date, donation_time, donation_type, collection_location, collection_staff_id, medical_officer_id, status, reaction_recorded, notes, created_by)
                  VALUES (?, ?, ?, CURTIME(), 'External Purchase', ?, ?, ?, 'Collected', 1, ?, ?)",
-                [$donCode, $donorId, $purchaseDate, $supplierName, $uid, $uid, trim("Bulk Purchase {$invoiceRef} {$notes}"), $uid]
+                [$donCode, $donorId, $bleedingDate, $supplierName, $uid, $uid, trim("Bulk Purchase {$invoiceRef} (Purchased: {$purchaseDate}) {$notes}"), $uid]
             );
 
             for ($i = 0; $i < $qty; $i++) {
@@ -121,7 +122,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     } while ($dupInt);
                 }
 
-                $qr = json_encode(['unit' => $bagCode, 'src' => 'purchase', 'supplier' => $supplierName, 'bg' => $bg, 'exp' => $expDate]);
+                $qr = json_encode(['unit' => $bagCode, 'src' => 'purchase', 'supplier' => $supplierName, 'bg' => $bg, 'bleed' => $bleedingDate, 'purchase' => $purchaseDate, 'exp' => $expDate]);
                 $isFfpRow = ($bg === 'FFP');
                 $abo = $isFfpRow ? 'FFP' : preg_replace('/[+-]/', '', $bg);
                 $rh = $isFfpRow ? 'Plasma' : (str_ends_with($bg, '-') ? 'Negative' : 'Positive');
@@ -151,7 +152,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $expDate,
                         $isPendingSave ? 1 : 0,
                         $isPendingSave ? 'Pending Stock Verification / Inspection' : null,
-                        ($isPendingSave ? 'Pending Stock' : 'Purchased') . ' from ' . $supplierName . " [Method: {$mLabel}]" . ($unitRate > 0 ? ' @ ' . $unitRate : ''),
+                        ($isPendingSave ? 'Pending Stock' : 'Purchased') . ' from ' . $supplierName . " [Method: {$mLabel}]" . ($bleedingDate !== $purchaseDate ? ' | Bled: ' . format_date($bleedingDate) : '') . ($unitRate > 0 ? ' @ ' . $unitRate : ''),
                     ]
                 );
 
@@ -216,10 +217,11 @@ $pendingStockUnits = bbms_get_pending_stock_units();
 
 $recentPurchases = db_fetch_all(
     "SELECT bu.id, bu.barcode, bu.confirmed_blood_group, bu.initial_blood_group, bu.expiry_date, bu.inventory_status, bu.collection_datetime,
-            d.full_name AS supplier_name, bc.short_code AS comp_code
+            don.donation_date AS bleeding_date, d.full_name AS supplier_name, bc.short_code AS comp_code
      FROM blood_units bu
      INNER JOIN donors d ON d.id = bu.donor_id
      INNER JOIN blood_components bc ON bc.id = bu.component_id
+     LEFT JOIN donations don ON don.id = bu.donation_id
      WHERE bu.is_deleted = 0 AND d.donor_type = 'External Purchase'
      ORDER BY bu.id DESC LIMIT 15"
 );
@@ -232,20 +234,24 @@ include __DIR__ . '/../includes/layout_start.php';
 ?>
 
 <div class="row g-3">
-    <div class="col-lg-8">
-        <div class="bbms-card p-4">
+    <div class="col-12">
+        <div class="bbms-card p-3 p-md-4">
             <form method="post" id="purchaseForm">
                 <?= csrf_field() ?>
                 <input type="hidden" name="sub_token" value="<?= e(issue_submission_token('stock_purchase')) ?>">
 
                 <div class="row g-2 mb-3">
-                    <div class="col-md-7">
+                    <div class="col-md-6">
                         <label class="form-label small fw-semibold">Supplier / External Blood Bank *</label>
-                        <input type="text" name="supplier_name" class="form-control" value="" placeholder="Enter supplier / blood bank name..." required>
+                        <input type="text" name="supplier_name" class="form-control form-control-sm" value="" placeholder="Enter supplier / blood bank name..." required>
                     </div>
-                    <div class="col-md-5">
+                    <div class="col-md-3">
+                        <label class="form-label small fw-semibold">Bleeding Date (Collection Date)</label>
+                        <input type="text" name="bleeding_date" id="spBleedingDate" data-pk-date="1" class="form-control form-control-sm" value="<?= e(date('d/m/Y')) ?>" required>
+                    </div>
+                    <div class="col-md-3">
                         <label class="form-label small fw-semibold">Purchase Date</label>
-                        <input type="text" name="purchase_date" data-pk-date="1" class="form-control form-control-sm" value="<?= e(date('d/m/Y')) ?>" required>
+                        <input type="text" name="purchase_date" id="spPurchaseDate" data-pk-date="1" class="form-control form-control-sm" value="<?= e(date('d/m/Y')) ?>" required>
                     </div>
                 </div>
 
@@ -258,14 +264,14 @@ include __DIR__ . '/../includes/layout_start.php';
                     <table class="table table-sm align-middle mb-0" id="purchaseRowsTable">
                         <thead class="table-light small">
                             <tr>
-                                <th>Blood Group</th>
-                                <th>Component</th>
-                                <th style="width:75px;">Qty</th>
-                                <th>Bag #s (Leave Blank if None)</th>
-                                <th>Screening</th>
-                                <th style="width:145px;">Expiry Date</th>
-                                <th style="width:95px;">Unit Cost</th>
-                                <th></th>
+                                <th style="width:105px;">Blood Group</th>
+                                <th style="width:88px;">Component</th>
+                                <th style="width:86px;">Qty</th>
+                                <th style="width:140px;">Bag #s (Optional)</th>
+                                <th style="width:112px;">Screening</th>
+                                <th style="width:168px;">Expiry Date</th>
+                                <th style="width:102px;">Unit Cost</th>
+                                <th style="width:42px;"></th>
                             </tr>
                         </thead>
                         <tbody id="purchaseTbody">
@@ -278,34 +284,41 @@ include __DIR__ . '/../includes/layout_start.php';
                                 $presetBg = '';
                             }
                             $isFfpPreset = ($presetBg === 'FFP');
+                            $initShelfDays = 35;
+                            foreach ($components as $cp) {
+                                if ($isFfpPreset ? ($cp['code'] === 'FFP') : ($cp['code'] === 'WB')) {
+                                    $initShelfDays = max(1, (int)$cp['default_shelf_life_days']);
+                                    break;
+                                }
+                            }
                             ?>
                             <tr class="purchase-row">
                                 <td>
-                                    <select name="row_blood_group[]" class="form-select form-select-sm sp-bg-sel" data-no-search="1" style="min-width:115px;" required>
+                                    <select name="row_blood_group[]" class="form-select form-select-sm sp-bg-sel" data-no-search="1" style="min-width:95px;" required>
                                         <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>" <?= $presetBg === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
-                                        <option value="FFP" <?= $isFfpPreset ? 'selected' : '' ?>>FFP (Plasma — Separate Stock)</option>
+                                        <option value="FFP" <?= $isFfpPreset ? 'selected' : '' ?>>FFP (Plasma)</option>
                                     </select>
                                 </td>
                                 <td>
-                                    <select name="row_component_id[]" class="form-select form-select-sm sp-comp-sel" data-no-search="1" style="min-width:80px;">
+                                    <select name="row_component_id[]" class="form-select form-select-sm sp-comp-sel" data-no-search="1" style="min-width:78px;">
                                         <?php foreach ($components as $cp):
                                             $selComp = $isFfpPreset ? ($cp['code'] === 'FFP') : ($cp['code'] === 'WB');
                                         ?>
-                                        <option value="<?= (int)$cp['id'] ?>" data-code="<?= e($cp['code']) ?>" <?= $selComp ? 'selected' : '' ?>><?= e($cp['short_code']) ?></option>
+                                        <option value="<?= (int)$cp['id'] ?>" data-code="<?= e($cp['code']) ?>" data-shelf="<?= (int)$cp['default_shelf_life_days'] ?>" <?= $selComp ? 'selected' : '' ?>><?= e($cp['short_code']) ?></option>
                                         <?php endforeach; ?>
                                     </select>
                                 </td>
-                                <td><input type="number" name="row_qty[]" class="form-control form-control-sm qty-in" value="1" min="1" max="50" required></td>
-                                <td><input type="text" name="row_bag_numbers[]" class="form-control form-control-sm" placeholder="Blank = No Bag #"></td>
+                                <td><input type="number" name="row_qty[]" class="form-control form-control-sm qty-in" style="min-width:76px;" value="1" min="1" max="50" required></td>
+                                <td><input type="text" name="row_bag_numbers[]" class="form-control form-control-sm" style="min-width:115px;" placeholder="Blank = No Bag #"></td>
                                 <td>
-                                    <select name="row_screening[]" class="form-select form-select-sm">
+                                    <select name="row_screening[]" class="form-select form-select-sm" style="min-width:98px;">
                                         <option value="simple">Simple</option>
                                         <option value="elisa">ELISA</option>
                                     </select>
                                 </td>
-                                <td><input type="text" name="row_expiry[]" data-pk-date="1" class="form-control form-control-sm" value="<?= e(date('d/m/Y', strtotime('+35 days'))) ?>" required></td>
-                                <td><input type="number" step="0.01" name="row_rate[]" class="form-control form-control-sm rate-in" value="2500" min="0"></td>
-                                <td><button type="button" class="btn btn-sm btn-outline-danger remove-row"><i class="bi bi-x"></i></button></td>
+                                <td><input type="text" name="row_expiry[]" data-pk-date="1" class="form-control form-control-sm exp-in" style="min-width:110px;" value="<?= e(date('d/m/Y', strtotime("+{$initShelfDays} days"))) ?>" required></td>
+                                <td><input type="number" step="0.01" name="row_rate[]" class="form-control form-control-sm rate-in" style="min-width:86px;" value="2500" min="0"></td>
+                                <td class="text-center"><button type="button" class="btn btn-sm btn-outline-danger remove-row"><i class="bi bi-x"></i></button></td>
                             </tr>
                         </tbody>
                     </table>
@@ -422,24 +435,40 @@ include __DIR__ . '/../includes/layout_start.php';
         <?php endif; ?>
     </div>
 
-    <div class="col-lg-4">
+    <div class="col-12">
         <div class="bbms-card p-3">
-            <div class="fw-bold small mb-2"><i class="bi bi-bag-check text-success me-1"></i>Recently Purchased Bags</div>
+            <div class="d-flex justify-content-between align-items-center mb-2">
+                <span class="fw-bold small"><i class="bi bi-bag-check text-success me-1"></i>Recently Purchased Bags</span>
+                <span class="badge bg-light text-dark border"><?= count($recentPurchases) ?> Latest</span>
+            </div>
             <div class="table-responsive">
-                <table class="table table-sm align-middle mb-0" style="font-size:0.8rem;">
-                    <thead><tr><th>Bag #</th><th>Group</th><th>Supplier</th><th>Status</th></tr></thead>
+                <table class="table table-sm table-hover align-middle mb-0 small">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Bag #</th>
+                            <th>Group / Comp</th>
+                            <th>Supplier</th>
+                            <th>Bleeding Date</th>
+                            <th>Purchase Date</th>
+                            <th>Expiry Date</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
                     <tbody>
                         <?php foreach ($recentPurchases as $rp):
                             $dispBag = bbms_display_bag_no($rp['barcode']);
                         ?>
                         <tr>
-                            <td><?= $dispBag !== '' ? '<code>' . e($dispBag) . '</code>' : '<span class="text-muted">—</span>' ?><br><span class="text-muted" style="font-size:0.7rem;">Exp: <?= e(format_date($rp['expiry_date'])) ?></span></td>
-                            <td><?= blood_group_badge($rp['confirmed_blood_group'] ?: $rp['initial_blood_group']) ?></td>
+                            <td><?= $dispBag !== '' ? '<code>' . e($dispBag) . '</code>' : '<span class="text-muted">—</span>' ?></td>
+                            <td><?= blood_group_badge($rp['confirmed_blood_group'] ?: $rp['initial_blood_group']) ?> <span class="badge bg-light text-dark border"><?= e($rp['comp_code']) ?></span></td>
                             <td><?= e($rp['supplier_name']) ?></td>
+                            <td><?= e(format_date($rp['bleeding_date'] ?: $rp['collection_datetime'])) ?></td>
+                            <td><?= e(format_date($rp['collection_datetime'])) ?></td>
+                            <td><?= e(format_date($rp['expiry_date'])) ?></td>
                             <td><?= status_badge($rp['inventory_status']) ?></td>
                         </tr>
                         <?php endforeach; ?>
-                        <?php if (empty($recentPurchases)): ?><tr><td colspan="4" class="text-muted text-center py-3">No bulk purchases recorded yet.</td></tr><?php endif; ?>
+                        <?php if (empty($recentPurchases)): ?><tr><td colspan="7" class="text-muted text-center py-3">No bulk purchases recorded yet.</td></tr><?php endif; ?>
                     </tbody>
                 </table>
             </div>
@@ -452,6 +481,36 @@ $extra_scripts = '<script>
 document.addEventListener("DOMContentLoaded", function(){
     const tbody = document.getElementById("purchaseTbody");
     const totalEl = document.getElementById("purchaseGrandTotal");
+    const bleedInp = document.getElementById("spBleedingDate");
+
+    function parseDmy(val) {
+        const m = (val || "").trim().match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+        if (!m) return null;
+        let y = parseInt(m[3], 10);
+        if (y < 100) y += 2000;
+        const dt = new Date(y, parseInt(m[2], 10) - 1, parseInt(m[1], 10));
+        return isNaN(dt.getTime()) ? null : dt;
+    }
+    function formatDmy(dt) {
+        return String(dt.getDate()).padStart(2, "0") + "/" + String(dt.getMonth() + 1).padStart(2, "0") + "/" + dt.getFullYear();
+    }
+    function syncRowExpiry(tr, force) {
+        const expInp = tr ? tr.querySelector(".exp-in") : null;
+        const compSel = tr ? tr.querySelector(".sp-comp-sel") : null;
+        if (!expInp || (!force && expInp.dataset.manual === "1")) return;
+        const base = parseDmy(bleedInp ? bleedInp.value : "") || new Date();
+        const opt = compSel ? compSel.options[compSel.selectedIndex] : null;
+        const shelf = Math.max(1, parseInt((opt && opt.getAttribute("data-shelf")) || "35", 10));
+        const exp = new Date(base.getTime());
+        exp.setDate(exp.getDate() + shelf);
+        expInp.value = formatDmy(exp);
+    }
+    if (bleedInp) {
+        const syncAllExpiries = () => tbody.querySelectorAll("tr.purchase-row").forEach(tr => syncRowExpiry(tr, false));
+        bleedInp.addEventListener("change", syncAllExpiries);
+        bleedInp.addEventListener("blur", syncAllExpiries);
+    }
+
     function recalc() {
         let sum = 0;
         tbody.querySelectorAll("tr.purchase-row").forEach(function(tr){
@@ -465,11 +524,14 @@ document.addEventListener("DOMContentLoaded", function(){
         const first = tbody.querySelector("tr.purchase-row");
         const clone = first.cloneNode(true);
         clone.querySelector("input[name=\"row_bag_numbers[]\"]").value = "";
+        const expEl = clone.querySelector(".exp-in");
+        if (expEl) delete expEl.dataset.manual;
         const dInp = clone.querySelector("input[data-pk-date=\"1\"]");
         if (dInp) {
             delete dInp.dataset.pkWired;
         }
         tbody.appendChild(clone);
+        syncRowExpiry(clone, true);
         if (window.initPkDates) window.initPkDates(clone);
         recalc();
     });
@@ -488,6 +550,8 @@ document.addEventListener("DOMContentLoaded", function(){
         }
     });
     tbody.addEventListener("change", function(e){
+        const expIn = e.target.closest(".exp-in");
+        if (expIn) expIn.dataset.manual = "1";
         const bgSel = e.target.closest(".sp-bg-sel");
         if (bgSel) {
             const tr = bgSel.closest("tr");
@@ -497,10 +561,19 @@ document.addEventListener("DOMContentLoaded", function(){
                 Array.from(compSel.options).forEach(o => {
                     if (o.getAttribute("data-code") === targetCode) compSel.value = o.value;
                 });
+                syncRowExpiry(tr, false);
             }
         }
+        const compSel = e.target.closest(".sp-comp-sel");
+        if (compSel) {
+            syncRowExpiry(compSel.closest("tr"), false);
+        }
     });
-    tbody.addEventListener("input", recalc);
+    tbody.addEventListener("input", function(e){
+        const expIn = e.target.closest(".exp-in");
+        if (expIn) expIn.dataset.manual = "1";
+        recalc();
+    });
     recalc();
 
     const chkAllPend = document.getElementById("chkAllPending");

@@ -92,6 +92,9 @@ $recentLogs = db_fetch_all(
 
 $page_title = 'Emergency Donor & Blood Finder';
 $page_subtitle = 'Privacy-protected urgent donor search sorted by longest interval since last donation';
+$page_actions = has_perm('donations.create')
+    ? '<a href="' . e(url('pages/quick_donate.php' . ($bgFilter !== '' ? '?blood_group=' . urlencode($bgFilter) : ''))) . '" class="btn btn-sm btn-blood"><i class="bi bi-person-plus-fill me-1"></i>Add Donor</a>'
+    : '';
 $breadcrumbs = [['label' => 'Donor Operations'], ['label' => 'Emergency Finder']];
 include __DIR__ . '/../includes/layout_start.php';
 ?>

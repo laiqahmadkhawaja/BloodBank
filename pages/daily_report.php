@@ -470,8 +470,16 @@ $renderShiftBgTile = function (string $bg) use ($summary, $displayOpeningSnap, $
     if (!$isReadOnlyReport) {
         $html .= '<div class="d-flex gap-1 mt-2 bbms-no-print">';
         $html .= '<a href="' . e(url('pages/inventory.php?blood_group=' . urlencode($bg) . '&status=Available')) . '" class="btn btn-sm btn-outline-dark flex-fill py-0 px-1" style="font-size:0.74rem;">Bags</a>';
-        if (has_perm('emergency_finder.view')) {
-            $html .= '<a href="' . e(url('pages/emergency_finder.php?blood_group=' . urlencode($bg))) . '" class="btn btn-sm btn-outline-danger flex-fill py-0 px-1" style="font-size:0.74rem;">Donors</a>';
+        if (has_perm('emergency_finder.view') || has_perm('donations.create')) {
+            $findHref = has_perm('emergency_finder.view')
+                ? url('pages/emergency_finder.php?blood_group=' . urlencode($bg))
+                : url('pages/quick_donate.php?blood_group=' . urlencode($bg));
+            $addHref = url('pages/quick_donate.php?blood_group=' . urlencode($bg));
+            $html .= '<button type="button" class="btn btn-sm btn-outline-danger flex-fill py-0 px-1 dr-donor-choice-btn" style="font-size:0.74rem;"'
+                . ' data-bg-label="' . e(format_blood_group($bg)) . '"'
+                . ' data-find-url="' . e($findHref) . '"'
+                . ' data-add-url="' . e($addHref) . '"'
+                . ' data-bs-toggle="modal" data-bs-target="#drDonorChoiceModal">Donors</button>';
         }
         $html .= '</div>';
         if (has_perm('inventory.create') || has_perm('issues.view')) {
@@ -525,10 +533,10 @@ $pendingNow = (int)($effectiveEndStock['pending'] ?? 0);
         <div class="row g-2 mt-2">
             <div class="col-12 col-md-4">
                 <div class="border rounded p-2 bg-info-subtle h-100 d-flex flex-column justify-content-between">
-                    <div class="d-flex justify-content-between align-items-center">
+                    <div class="d-flex justify-content-between align-items-start gap-2">
                         <div>
-                            <span class="badge bg-info text-dark">FFP Stock</span> <span class="small fw-semibold">Plasma</span>
-                            <div class="fs-5 fw-bold <?= $ffpNow === 0 ? 'text-danger' : 'text-dark' ?> lh-sm mt-1"><?= $ffpNow ?> <span class="small fw-normal text-muted">Bags</span></div>
+                            <div class="fs-6 fw-bold text-dark lh-sm">FFP Stock <span class="badge bg-info text-dark align-middle ms-1" style="font-size:0.72rem;">Plasma</span></div>
+                            <div class="fw-bold <?= $ffpNow === 0 ? 'text-danger' : 'text-dark' ?> mt-1" style="font-size:1.05rem;"><?= $ffpNow ?> <span class="small fw-normal text-muted">Bags</span></div>
                         </div>
                         <div class="text-end small text-muted" style="font-size:0.72rem;">
                             <div>Open: <strong><?= $ffpOpen ?></strong></div>
@@ -536,32 +544,38 @@ $pendingNow = (int)($effectiveEndStock['pending'] ?? 0);
                         </div>
                     </div>
                     <?php if (!$isReadOnlyReport && has_perm('inventory.create')): ?>
-                    <a href="<?= e(url('pages/stock_purchase.php?preset=ffp')) ?>" class="btn btn-sm btn-primary py-1 px-2 w-100 mt-2 bbms-no-print"><i class="bi bi-plus-circle me-1"></i>Add FFP</a>
+                    <a href="<?= e(url('pages/stock_purchase.php?preset=ffp')) ?>" class="btn btn-sm btn-primary py-0 px-2 w-100 mt-2 bbms-no-print" style="font-size:0.78rem;"><i class="bi bi-plus-circle me-1"></i>Add FFP</a>
                     <?php endif; ?>
                 </div>
             </div>
             <div class="col-6 col-md-4">
                 <a href="<?= e(url('pages/pending_stock.php')) ?>" class="text-decoration-none d-block h-100">
-                    <div class="border rounded p-2 bg-warning-subtle h-100 d-flex justify-content-between align-items-center">
+                    <div class="border rounded p-2 bg-warning-subtle h-100 d-flex flex-column justify-content-between">
                         <div>
-                            <span class="badge bg-warning text-dark"><i class="bi bi-hourglass-split"></i> Pending Stock</span>
-                            <div class="text-muted mt-1" style="font-size:0.72rem;">Click to check &amp; approve &rarr;</div>
+                            <div class="fs-6 fw-bold text-dark lh-sm"><i class="bi bi-hourglass-split text-warning me-1"></i>Pending Stock</div>
+                            <div class="fs-5 fw-bold <?= $pendingNow > 0 ? 'text-danger' : 'text-muted' ?> lh-sm mt-1"><?= $pendingNow ?> <span class="small fw-normal">Bags</span></div>
                         </div>
-                        <div class="fs-5 fw-bold <?= $pendingNow > 0 ? 'text-danger' : 'text-muted' ?>"><?= $pendingNow ?> <span class="small fw-normal">Bags</span></div>
+                        <div class="small fw-semibold text-dark mt-2 bbms-no-print">Check &amp; Approve &rarr;</div>
                     </div>
                 </a>
             </div>
             <div class="col-6 col-md-4">
-                <div class="border rounded p-2 bg-light h-100 d-flex justify-content-between align-items-center">
+                <div class="border rounded p-2 bg-light h-100 d-flex flex-column justify-content-between">
                     <div>
-                        <div class="small fw-bold text-dark">Total Active Stock</div>
-                        <div class="text-muted mt-1" style="font-size:0.72rem;">
-                            Open: <?= (int)($displayOpeningSnap['total_ready'] ?? 0) ?> &bull;
-                            In: <?= $totals['bags_in'] > 0 ? '+' . (int)$totals['bags_in'] : '0' ?> &bull;
-                            Out: <?= $totals['bags_out'] > 0 ? '-' . (int)$totals['bags_out'] : '0' ?>
+                        <div class="fs-6 fw-bold text-dark lh-sm">Total Active Stock</div>
+                        <div class="d-flex align-items-center flex-wrap gap-2 mt-2">
+                            <span class="fs-4 fw-bold text-primary lh-1"><?= (int)$effectiveEndStock['total_ready'] ?> <span class="fs-6 fw-semibold text-secondary">Bags</span></span>
+                            <a href="<?= e(url('pages/ready_stock_chart.php')) ?>" class="btn btn-sm btn-success fw-bold px-3 py-1 bbms-no-print" id="btnReadyStockChart" title="Open Printable Chart of All Ready Bags">
+                                <i class="bi bi-table me-1"></i>Ready
+                            </a>
+                            <span class="badge bg-success d-none d-print-inline-block">Ready</span>
                         </div>
                     </div>
-                    <div class="fs-5 fw-bold text-success"><?= (int)$effectiveEndStock['total_ready'] ?> <span class="small fw-normal">Ready</span></div>
+                    <div class="text-muted mt-2" style="font-size:0.75rem;">
+                        Open: <?= (int)($displayOpeningSnap['total_ready'] ?? 0) ?> &bull;
+                        In: <?= $totals['bags_in'] > 0 ? '+' . (int)$totals['bags_in'] : '0' ?> &bull;
+                        Out: <?= $totals['bags_out'] > 0 ? '-' . (int)$totals['bags_out'] : '0' ?>
+                    </div>
                 </div>
             </div>
         </div>
@@ -571,16 +585,16 @@ $pendingNow = (int)($effectiveEndStock['pending'] ?? 0);
 <!-- 2. Separation Only (This Shift Service — Starts at 0 each shift) -->
 <?php $sepShiftOrders = $awaitingShiftStart ? 0 : (int)$totals['separation_count']; ?>
 <div class="bbms-card mb-3" id="drSeparationShift">
-    <div class="bbms-card-header py-2">
-        <span>
+    <div class="bbms-card-header py-2 px-3">
+        <span class="fs-6 fw-bold">
             <i class="bi bi-layers-half text-danger me-2"></i>Separation Only (This Shift):
-            <strong class="<?= $sepShiftOrders > 0 ? 'text-success' : 'text-muted' ?>"><?= $sepShiftOrders ?> Order<?= $sepShiftOrders === 1 ? '' : 's' ?></strong>
+            <strong class="<?= $sepShiftOrders > 0 ? 'text-success' : 'text-dark' ?>"><?= $sepShiftOrders ?> Order<?= $sepShiftOrders === 1 ? '' : 's' ?></strong>
             <?php if (!$awaitingShiftStart && (float)$totals['separation_fees'] > 0): ?>
             <span class="badge bg-success-subtle text-success ms-1"><?= format_money($totals['separation_fees']) ?></span>
             <?php endif; ?>
         </span>
         <?php if (!$isReadOnlyReport): ?>
-        <a href="<?= e(url('pages/separation_only.php')) ?>" class="btn btn-sm btn-outline-danger py-0 px-2 bbms-no-print">
+        <a href="<?= e(url('pages/separation_only.php')) ?>" class="btn btn-sm btn-outline-danger py-1 px-2 fw-semibold bbms-no-print">
             <i class="bi bi-plus-circle me-1"></i>Add Separation
         </a>
         <?php endif; ?>
@@ -921,4 +935,48 @@ $dueDetailUrl = 'pages/simple_reports.php?tab=due';
 </div>
 <?php endif; ?>
 
-<?php include __DIR__ . '/../includes/layout_end.php'; ?>
+<!-- DONORS BUTTON CHOICE MODAL (Find Donor vs Add Donor) -->
+<div class="modal fade bbms-no-print" id="drDonorChoiceModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header py-2">
+                <h6 class="modal-title fw-bold"><i class="bi bi-people-fill text-danger me-2"></i>Donor Options &mdash; <span id="drDonorModalBgLabel" class="text-danger"></span></h6>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body p-3">
+                <p class="small text-muted mb-3">Choose whether you want to search registered donors for emergency contact or register/bleed a new donor for this blood group:</p>
+                <div class="d-grid gap-2">
+                    <?php if (has_perm('emergency_finder.view')): ?>
+                    <a href="#" id="drDonorGoFind" class="btn btn-outline-danger text-start p-3">
+                        <div class="fw-bold"><i class="bi bi-search-heart me-2"></i>Find Donor (ڈونر تلاش کریں)</div>
+                        <div class="small text-muted">Search active contactable donors on Emergency Donor &amp; Blood Finder</div>
+                    </a>
+                    <?php endif; ?>
+                    <?php if (has_perm('donations.create')): ?>
+                    <a href="#" id="drDonorGoAdd" class="btn btn-blood text-start p-3">
+                        <div class="fw-bold"><i class="bi bi-person-plus-fill me-2"></i>Add Donor (نیا ڈونر درج کریں)</div>
+                        <div class="small text-white-50">Open Donor Entry (New Donor) to register or collect blood</div>
+                    </a>
+                    <?php endif; ?>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<?php
+$extra_scripts = '<script>
+document.addEventListener("DOMContentLoaded", function(){
+    const bgLbl = document.getElementById("drDonorModalBgLabel");
+    const goFind = document.getElementById("drDonorGoFind");
+    const goAdd = document.getElementById("drDonorGoAdd");
+    document.querySelectorAll(".dr-donor-choice-btn").forEach(function(btn){
+        btn.addEventListener("click", function(){
+            if (bgLbl) bgLbl.textContent = btn.getAttribute("data-bg-label") || "";
+            if (goFind) goFind.href = btn.getAttribute("data-find-url") || "#";
+            if (goAdd) goAdd.href = btn.getAttribute("data-add-url") || "#";
+        });
+    });
+});
+</script>';
+include __DIR__ . '/../includes/layout_end.php'; ?>

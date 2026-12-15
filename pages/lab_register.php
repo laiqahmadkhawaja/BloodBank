@@ -46,7 +46,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $refBy = trim((string)($_POST['ref_by'] ?? ''));
             $drName = trim((string)($_POST['dr_name'] ?? ''));
             $payStatRaw = (string)($_POST['payment_status'] ?? 'Paid');
-            $payStat = in_array($payStatRaw, ['Paid', 'Due', 'Partial'], true) ? $payStatRaw : 'Paid';
+            $payStat = in_array($payStatRaw, ['Paid', 'Due', 'Partial', 'Online'], true) ? $payStatRaw : 'Paid';
             $receivedAmt = max(0.0, round((float)($_POST['received_amount'] ?? 0), 2));
             $dueAmt = max(0.0, round((float)($_POST['due_amount'] ?? 0), 2));
             $shareAmt = max(0.0, round((float)($_POST['share_amount'] ?? 0), 2));
@@ -55,7 +55,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($ptName === '' || $testProc === '') {
                 throw new RuntimeException('Patient Name and Test / Procedure are required.');
             }
-            if ($payStat === 'Paid') {
+            if ($payStat === 'Paid' || $payStat === 'Online') {
                 $dueAmt = 0.0;
             } elseif ($payStat === 'Due') {
                 $receivedAmt = 0.0;
@@ -123,7 +123,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } elseif ($action === 'add_lab_expense') {
             $desc = trim((string)($_POST['expense_desc'] ?? ''));
             $amt = round((float)($_POST['expense_amount'] ?? 0), 2);
-            $payStat = ((string)($_POST['expense_status'] ?? 'Paid') === 'Due') ? 'Due' : 'Paid';
+            $expStatusRaw = (string)($_POST['expense_status'] ?? 'Paid');
+            $payStat = in_array($expStatusRaw, ['Paid', 'Due', 'Online'], true) ? $expStatusRaw : 'Paid';
             $expDate = bbms_parse_date($retDate, $todayStr) ?: $todayStr;
             if ($desc === '') {
                 throw new RuntimeException('Please enter Lab Expense description.');
@@ -203,10 +204,18 @@ $testPresets = [
     'PT / APTT',
 ];
 
+$mainSheetUrl = 'pages/daily_report.php';
+if ($useShiftScope && $scopeShiftId > 0) {
+    $mainSheetUrl .= '?scope=shift&shift_id=' . $scopeShiftId;
+} elseif ($hasExplicitDate || !$openShift) {
+    $mainSheetUrl .= '?scope=day&date=' . urlencode($viewDate);
+}
+
 $page_title = 'Lab Register & Cash Sheet (لیب رجسٹر)';
-$page_subtitle = 'Slip No, Pt Name, Age/Sex, Test/Procedure, Ref By, DR Name, Paid/Due, Share, Received Amount, Lab Expense & Final Amount';
+$page_subtitle = 'Slip No, Pt Name, Age/Sex, Test/Procedure, Ref By, DR Name, Paid/Due/Online, Share, Received Amount, Lab Expense & Final Amount';
 $breadcrumbs = [['label' => 'Laboratory', 'url' => url('pages/laboratory.php')], ['label' => 'Lab Register & Cash Sheet']];
 $page_actions = '<div class="d-flex gap-2 flex-wrap bbms-no-print">'
+    . '<a href="' . e(url($mainSheetUrl)) . '" class="btn btn-sm btn-outline-dark"><i class="bi bi-arrow-left-circle me-1"></i>Main Shift Sheet</a>'
     . '<a href="' . e(url('pages/lab_register.php?date=' . urlencode($viewDate) . '&scope=' . ($useShiftScope ? 'shift' : 'day') . ($scopeShiftId ? '&shift_id=' . $scopeShiftId : '') . '&export=csv')) . '" class="btn btn-sm btn-outline-success"><i class="bi bi-file-earmark-spreadsheet me-1"></i>CSV</a>'
     . '<button type="button" onclick="window.print()" class="btn btn-sm btn-dark"><i class="bi bi-printer me-1"></i>Print Lab Sheet</button>'
     . '</div>';
@@ -305,6 +314,7 @@ include __DIR__ . '/../includes/layout_start.php';
             <select name="payment_status" id="lrPayStatus" class="form-select form-select-sm" data-no-search="1">
                 <option value="Paid">Paid (نقد)</option>
                 <option value="Due">Due (لینے ہیں)</option>
+                <option value="Online">Online (آن لائن)</option>
                 <option value="Partial">Partial (کچھ بقایا)</option>
             </select>
         </div>
@@ -364,6 +374,8 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td class="text-center">
                         <?php if ($r['payment_status'] === 'Paid'): ?>
                             <span class="badge bg-success-subtle text-success">Paid</span>
+                        <?php elseif ($r['payment_status'] === 'Online'): ?>
+                            <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">Online</span>
                         <?php elseif ($r['payment_status'] === 'Due'): ?>
                             <span class="badge bg-primary-subtle text-primary">Due (<?= format_money($r['due_amount']) ?>)</span>
                         <?php else: ?>
@@ -459,6 +471,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         <select name="expense_status" class="form-select form-select-sm" data-no-search="1">
                             <option value="Paid">Paid</option>
                             <option value="Due">Due (دینے ہیں)</option>
+                            <option value="Online">Online</option>
                         </select>
                     </div>
                     <div class="col-12 col-md-2">
@@ -482,9 +495,13 @@ include __DIR__ . '/../includes/layout_start.php';
                             <tr>
                                 <td class="fw-semibold"><?= e($le['description']) ?></td>
                                 <td class="text-center">
-                                    <span class="badge <?= ($le['payment_status'] === 'Due') ? 'bg-danger-subtle text-danger' : 'bg-success-subtle text-success' ?>">
-                                        <?= $le['payment_status'] === 'Due' ? 'Due (دینے ہیں)' : 'Paid' ?>
-                                    </span>
+                                    <?php if ($le['payment_status'] === 'Due'): ?>
+                                    <span class="badge bg-danger-subtle text-danger">Due (دینے ہیں)</span>
+                                    <?php elseif ($le['payment_status'] === 'Online'): ?>
+                                    <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">Online</span>
+                                    <?php else: ?>
+                                    <span class="badge bg-success-subtle text-success">Paid</span>
+                                    <?php endif; ?>
                                 </td>
                                 <td class="text-end fw-bold text-danger"><?= format_money($le['amount']) ?></td>
                                 <?php if (!$isClosedShiftReadOnly): ?>
@@ -548,25 +565,53 @@ include __DIR__ . '/../includes/layout_start.php';
 
                 <table class="table table-sm mb-2 small">
                     <tr>
-                        <td class="text-muted">Total Received (Cash In)</td>
-                        <td class="text-end fw-bold text-success">+ <?= format_money($lt['received_amount']) ?></td>
+                        <td class="text-muted">Cash Received (نقد)</td>
+                        <td class="text-end fw-bold text-success">+ <?= format_money($lt['cash_received']) ?></td>
                     </tr>
+                    <?php if (($lt['online_received'] ?? 0) > 0 || ($lt['expense_online'] ?? 0) > 0): ?>
                     <tr>
-                        <td class="text-muted">Lab Expense (Paid)</td>
+                        <td class="text-muted">Online Received (آن لائن)</td>
+                        <td class="text-end fw-bold text-info-emphasis">+ <?= format_money($lt['online_received']) ?></td>
+                    </tr>
+                    <?php endif; ?>
+                    <tr>
+                        <td class="text-muted">Lab Expense (Cash)</td>
                         <td class="text-end fw-semibold text-danger">- <?= format_money($lt['expense_paid']) ?></td>
                     </tr>
+                    <?php if (($lt['expense_online'] ?? 0) > 0): ?>
+                    <tr>
+                        <td class="text-muted">Lab Expense (Online)</td>
+                        <td class="text-end fw-semibold text-info-emphasis">- <?= format_money($lt['expense_online']) ?></td>
+                    </tr>
+                    <?php endif; ?>
                     <tr>
                         <td class="text-muted">Dr. Share (Paid)</td>
                         <td class="text-end fw-semibold text-danger">- <?= format_money($lt['share_paid']) ?></td>
                     </tr>
                     <tr class="table-success border-top border-2">
-                        <th class="fs-6">Final Amount (Net Lab Cash)</th>
+                        <th class="fs-6">Final Amount (Cash in Hand)</th>
                         <th class="text-end fs-5 text-dark"><?= format_money($lt['final_amount']) ?></th>
                     </tr>
+                    <?php if (($lt['online_received'] ?? 0) > 0 || ($lt['expense_online'] ?? 0) > 0): ?>
+                    <tr class="table-light">
+                        <td class="small fw-semibold text-info-emphasis">Online Balance (آن لائن نیٹ)</td>
+                        <td class="text-end fw-bold text-info-emphasis"><?= format_money($lt['online_net']) ?></td>
+                    </tr>
+                    <?php endif; ?>
                 </table>
             </div>
         </div>
     </div>
+</div>
+
+<!-- One-Click Return to Main Daily Stock & Shift Sheet -->
+<div class="mt-3 d-flex justify-content-between align-items-center flex-wrap gap-2 bbms-no-print" id="lrBackMainFooter">
+    <a href="<?= e(url($mainSheetUrl)) ?>" class="btn btn-dark fw-semibold">
+        <i class="bi bi-arrow-left-circle me-1"></i>Go to Main Sheet (Daily Stock &amp; Shift Report)
+    </a>
+    <button type="button" onclick="window.print()" class="btn btn-outline-dark">
+        <i class="bi bi-printer me-1"></i>Print Lab Sheet
+    </button>
 </div>
 
 <?php
@@ -580,7 +625,7 @@ document.addEventListener("DOMContentLoaded", function(){
     if (paySel && recWrap && dueWrap) {
         function syncPay() {
             const v = paySel.value;
-            if (v === "Paid") {
+            if (v === "Paid" || v === "Online") {
                 recWrap.classList.remove("d-none");
                 dueWrap.classList.add("d-none");
                 if (recIn) recIn.required = true;

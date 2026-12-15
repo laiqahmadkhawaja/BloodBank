@@ -963,6 +963,87 @@ function bbms_discard_pending_purchase_units(array $unitIds, int $uid): int
     }
 }
 
+/**
+ * Fetch Pending Stock lifecycle history (bags entered as Pending Stock,
+ * including Still Pending, Approved -> Available Stock, and Rejected -> Discarded),
+ * filterable by date range, blood group, supplier/bag/staff query, and outcome.
+ */
+function bbms_get_pending_stock_history(array $filters = []): array
+{
+    $fromDate = trim((string)($filters['from_date'] ?? ''));
+    $toDate = trim((string)($filters['to_date'] ?? ''));
+    $bgFilter = trim((string)($filters['blood_group'] ?? ''));
+    $outcome = trim((string)($filters['outcome'] ?? ''));
+    $q = trim((string)($filters['q'] ?? ''));
+    $limit = max(1, min(500, (int)($filters['limit'] ?? 150)));
+
+    $where = [
+        "bu.is_deleted = 0",
+        "(bu.inventory_status = 'Testing Pending' OR im_enter.id IS NOT NULL OR im_res.id IS NOT NULL)",
+    ];
+    $params = [];
+
+    if ($fromDate !== '') {
+        $where[] = "DATE(COALESCE(im_enter.transaction_at, bu.created_at)) >= ?";
+        $params[] = $fromDate;
+    }
+    if ($toDate !== '') {
+        $where[] = "DATE(COALESCE(im_enter.transaction_at, bu.created_at)) <= ?";
+        $params[] = $toDate;
+    }
+    if ($bgFilter !== '') {
+        $where[] = "COALESCE(bu.confirmed_blood_group, bu.initial_blood_group) = ?";
+        $params[] = $bgFilter;
+    }
+    if ($outcome === 'approved') {
+        $where[] = "im_res.to_status = 'Available'";
+    } elseif ($outcome === 'rejected') {
+        $where[] = "im_res.to_status = 'Discarded'";
+    } elseif ($outcome === 'pending') {
+        $where[] = "bu.inventory_status = 'Testing Pending'";
+    }
+    if ($q !== '') {
+        $like = '%' . $q . '%';
+        $where[] = "(d.full_name LIKE ? OR bu.barcode LIKE ? OR bu.unit_code LIKE ? OR COALESCE(bu.notes, '') LIKE ? OR COALESCE(u_enter.full_name, '') LIKE ? OR COALESCE(u_res.full_name, '') LIKE ?)";
+        array_push($params, $like, $like, $like, $like, $like, $like);
+    }
+
+    $whereSql = implode(' AND ', $where);
+    $sql = "SELECT bu.id AS unit_id, bu.unit_code, bu.barcode,
+                   COALESCE(bu.confirmed_blood_group, bu.initial_blood_group) AS blood_group,
+                   bu.inventory_status AS current_status,
+                   bu.expiry_date, bu.collection_datetime, bu.created_at, bu.notes,
+                   d.full_name AS supplier_name, d.donor_type,
+                   bc.short_code AS comp_code,
+                   COALESCE(im_enter.transaction_at, bu.created_at) AS pending_at,
+                   COALESCE(u_enter.full_name, 'System') AS pending_by,
+                   im_res.transaction_at AS resolved_at,
+                   im_res.to_status AS resolved_status,
+                   im_res.reference_type AS resolved_ref,
+                   u_res.full_name AS resolved_by
+            FROM blood_units bu
+            INNER JOIN donors d ON d.id = bu.donor_id
+            INNER JOIN blood_components bc ON bc.id = bu.component_id
+            LEFT JOIN inventory_movements im_enter ON im_enter.id = (
+                SELECT MAX(im1.id) FROM inventory_movements im1
+                WHERE im1.blood_unit_id = bu.id AND im1.to_status = 'Testing Pending'
+                  AND im1.reference_type = 'purchase'
+            )
+            LEFT JOIN users u_enter ON u_enter.id = COALESCE(im_enter.user_id, bu.collection_staff_id)
+            LEFT JOIN inventory_movements im_res ON im_res.id = (
+                SELECT MAX(im2.id) FROM inventory_movements im2
+                WHERE im2.blood_unit_id = bu.id AND im2.from_status = 'Testing Pending'
+                  AND im2.to_status IN ('Available', 'Discarded')
+                  AND im2.reference_type IN ('pending_approval', 'pending_rejection')
+            )
+            LEFT JOIN users u_res ON u_res.id = im_res.user_id
+            WHERE {$whereSql}
+            ORDER BY COALESCE(im_enter.transaction_at, bu.created_at) DESC, bu.id DESC
+            LIMIT {$limit}";
+
+    return db_fetch_all($sql, $params);
+}
+
 
 /**
  * Safely delete an existing uploaded Blood Bank logo file.
@@ -1953,10 +2034,11 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
         $issueCode = next_document_number('issue');
         $voucherNo = next_document_number('voucher');
         $receiverPhone = trim((string)($post['receiver_phone'] ?? ''));
+        $receiverRelation = trim((string)($post['receiver_relation'] ?? ''));
         $issueId = db_insert(
-            "INSERT INTO blood_issues (issue_code, voucher_number, request_id, patient_id, hospital_id, issue_datetime, issued_by, received_by, receiver_id_no, transport_details, status, notes)
-             VALUES (?, ?, ?, ?, ?, NOW(), ?, ?, ?, 'Insulated Cold Box (2-6C)', 'Issued', ?)",
-            [$issueCode, $voucherNo, $reqId, $patientId, $hospitalId, $uid, $receiverName, ($receiverPhone !== '' ? $receiverPhone : null), $notes]
+            "INSERT INTO blood_issues (issue_code, voucher_number, request_id, patient_id, hospital_id, issue_datetime, issued_by, received_by, receiver_id_no, receiver_relation, transport_details, status, notes)
+             VALUES (?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, 'Insulated Cold Box (2-6C)', 'Issued', ?)",
+            [$issueCode, $voucherNo, $reqId, $patientId, $hospitalId, $uid, $receiverName, ($receiverPhone !== '' ? $receiverPhone : null), ($receiverRelation !== '' ? $receiverRelation : null), $notes]
         );
 
         $xmHours = max(1, (int)setting('crossmatch_validity_hours', 72));
@@ -2087,9 +2169,11 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
             );
         }
 
-        audit_log('QUICK_ISSUE_COMPLETED', 'blood_issues', $issueId, $issueCode, null, ['units' => $qty, 'total' => $netTotal, 'paid' => $actualPaid, 'due' => $balance, 'crossmatch' => $xmLabel]);
+        $consUsedList = bbms_deduct_consumables_for_issue($post['consumable_qty'] ?? [], "Quick Issue ({$issueCode}) for {$patientName}", $uid);
+
+        audit_log('QUICK_ISSUE_COMPLETED', 'blood_issues', $issueId, $issueCode, null, ['units' => $qty, 'total' => $netTotal, 'paid' => $actualPaid, 'due' => $balance, 'crossmatch' => $xmLabel, 'consumables' => $consUsedList]);
         db_commit();
-        return ['issue_id' => $issueId, 'issue_code' => $issueCode, 'qty' => $qty, 'xm_label' => $xmLabel, 'balance' => $balance];
+        return ['issue_id' => $issueId, 'issue_code' => $issueCode, 'qty' => $qty, 'xm_label' => $xmLabel, 'balance' => $balance, 'consumables' => $consUsedList];
     } catch (Throwable $e) {
         db_rollback();
         throw $e;
@@ -3730,33 +3814,7 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
         }
 
         // Deduct Consumables inside the same atomic transaction
-        $consUsedList = [];
-        $consPost = $post['consumable_qty'] ?? [];
-        if (is_array($consPost)) {
-            foreach ($consPost as $cItemId => $cQtyRaw) {
-                $cItemId = (int)$cItemId;
-                $cQty = (int)$cQtyRaw;
-                if ($cItemId <= 0 || $cQty <= 0) {
-                    continue;
-                }
-                $cRow = db_fetch_one("SELECT * FROM consumable_items WHERE id = ? AND is_deleted = 0 FOR UPDATE", [$cItemId], 'i');
-                if (!$cRow) {
-                    continue;
-                }
-                $oldQ = (int)$cRow['quantity'];
-                if ($cQty > $oldQ) {
-                    throw new RuntimeException("Not enough '{$cRow['item_name']}' in Consumables stock (Requested: {$cQty}, In Stock: {$oldQ}).");
-                }
-                $newQ = $oldQ - $cQty;
-                db_exec("UPDATE consumable_items SET quantity = ? WHERE id = ?", [$newQ, $cItemId], 'ii');
-                db_insert(
-                    "INSERT INTO consumable_movements (consumable_id, movement_type, qty_change, qty_after, notes, user_id)
-                     VALUES (?, 'Used', ?, ?, ?, ?)",
-                    [$cItemId, -$cQty, $newQ, "Direct Bleed & Issue ({$issueCode}) for {$patientName}", $uid]
-                );
-                $consUsedList[] = $cRow['item_name'] . ' x' . $cQty;
-            }
-        }
+        $consUsedList = bbms_deduct_consumables_for_issue($post['consumable_qty'] ?? [], "Direct Bleed & Issue ({$issueCode}) for {$patientName}", $uid);
 
         // Billing & Payment
         $calcNet = max(0.0, $subtotal - $discount);
@@ -3845,7 +3903,7 @@ function bbms_lab_register_ensure(): void
             `test_procedure` VARCHAR(200) NOT NULL,
             `ref_by` VARCHAR(120) NOT NULL DEFAULT '',
             `dr_name` VARCHAR(120) NOT NULL DEFAULT '',
-            `payment_status` ENUM('Paid','Due','Partial') NOT NULL DEFAULT 'Paid',
+            `payment_status` ENUM('Paid','Due','Partial','Online') NOT NULL DEFAULT 'Paid',
             `total_fee` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
             `received_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
             `due_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
@@ -3869,7 +3927,7 @@ function bbms_lab_register_ensure(): void
             `shift_id` INT UNSIGNED DEFAULT NULL,
             `description` VARCHAR(220) NOT NULL,
             `amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
-            `payment_status` ENUM('Paid','Due') NOT NULL DEFAULT 'Paid',
+            `payment_status` ENUM('Paid','Due','Online') NOT NULL DEFAULT 'Paid',
             `created_by` INT UNSIGNED DEFAULT NULL,
             `is_deleted` TINYINT(1) NOT NULL DEFAULT 0,
             `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -3878,6 +3936,15 @@ function bbms_lab_register_ensure(): void
             KEY `idx_lab_exp_shift` (`shift_id`, `is_deleted`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
     );
+
+    $entryCol = db_fetch_one("SHOW COLUMNS FROM `lab_test_entries` LIKE 'payment_status'");
+    if ($entryCol && stripos((string)($entryCol['Type'] ?? ''), 'Online') === false) {
+        db_exec("ALTER TABLE `lab_test_entries` MODIFY COLUMN `payment_status` ENUM('Paid','Due','Partial','Online') NOT NULL DEFAULT 'Paid'");
+    }
+    $expCol = db_fetch_one("SHOW COLUMNS FROM `lab_expenses` LIKE 'payment_status'");
+    if ($expCol && stripos((string)($expCol['Type'] ?? ''), 'Online') === false) {
+        db_exec("ALTER TABLE `lab_expenses` MODIFY COLUMN `payment_status` ENUM('Paid','Due','Online') NOT NULL DEFAULT 'Paid'");
+    }
 }
 
 /**
@@ -3933,21 +4000,31 @@ function bbms_lab_get_summary(string $dateYmd, ?string $sinceDt = null, ?string 
         'entry_count' => count($entries),
         'total_fee' => 0.0,
         'received_amount' => 0.0,
+        'cash_received' => 0.0,
+        'online_received' => 0.0,
         'due_amount' => 0.0,
         'share_total' => 0.0,
         'share_paid' => 0.0,
         'share_due' => 0.0,
         'expense_paid' => 0.0,
+        'expense_online' => 0.0,
         'expense_due' => 0.0,
         'expense_total' => 0.0,
         'total_lenay_hain' => 0.0,
         'total_denay_hain' => 0.0,
+        'online_net' => 0.0,
         'final_amount' => 0.0,
     ];
 
     foreach ($entries as $e) {
         $totals['total_fee'] += (float)$e['total_fee'];
-        $totals['received_amount'] += (float)$e['received_amount'];
+        $rec = (float)$e['received_amount'];
+        $totals['received_amount'] += $rec;
+        if (($e['payment_status'] ?? 'Paid') === 'Online') {
+            $totals['online_received'] += $rec;
+        } else {
+            $totals['cash_received'] += $rec;
+        }
         $totals['due_amount'] += (float)$e['due_amount'];
         $sh = (float)$e['share_amount'];
         $totals['share_total'] += $sh;
@@ -3961,8 +4038,11 @@ function bbms_lab_get_summary(string $dateYmd, ?string $sinceDt = null, ?string 
     foreach ($expenses as $ex) {
         $amt = (float)$ex['amount'];
         $totals['expense_total'] += $amt;
-        if (($ex['payment_status'] ?? 'Paid') === 'Due') {
+        $exStat = $ex['payment_status'] ?? 'Paid';
+        if ($exStat === 'Due') {
             $totals['expense_due'] += $amt;
+        } elseif ($exStat === 'Online') {
+            $totals['expense_online'] += $amt;
         } else {
             $totals['expense_paid'] += $amt;
         }
@@ -3970,7 +4050,8 @@ function bbms_lab_get_summary(string $dateYmd, ?string $sinceDt = null, ?string 
 
     $totals['total_lenay_hain'] = round($totals['due_amount'], 2);
     $totals['total_denay_hain'] = round($totals['share_due'] + $totals['expense_due'], 2);
-    $totals['final_amount'] = round($totals['received_amount'] - $totals['expense_paid'] - $totals['share_paid'], 2);
+    $totals['online_net'] = round($totals['online_received'] - $totals['expense_online'], 2);
+    $totals['final_amount'] = round($totals['cash_received'] - $totals['expense_paid'] - $totals['share_paid'], 2);
 
     $todayMax = db_fetch_one(
         "SELECT MAX(CAST(slip_no AS UNSIGNED)) AS max_num
@@ -3987,6 +4068,41 @@ function bbms_lab_get_summary(string $dateYmd, ?string $sinceDt = null, ?string 
         'totals' => $totals,
         'next_slip_no' => $nextSlip,
     ];
+}
+
+/**
+ * Deduct selected consumables inside an active blood-issue DB transaction.
+ */
+function bbms_deduct_consumables_for_issue($consPost, string $noteText, int $uid): array
+{
+    $consUsedList = [];
+    if (!is_array($consPost)) {
+        return $consUsedList;
+    }
+    foreach ($consPost as $cItemId => $cQtyRaw) {
+        $cItemId = (int)$cItemId;
+        $cQty = (int)$cQtyRaw;
+        if ($cItemId <= 0 || $cQty <= 0) {
+            continue;
+        }
+        $cRow = db_fetch_one("SELECT * FROM consumable_items WHERE id = ? AND is_deleted = 0 FOR UPDATE", [$cItemId], 'i');
+        if (!$cRow) {
+            continue;
+        }
+        $oldQ = (int)$cRow['quantity'];
+        if ($cQty > $oldQ) {
+            throw new RuntimeException("Not enough '{$cRow['item_name']}' in Consumables stock (Requested: {$cQty}, In Stock: {$oldQ}).");
+        }
+        $newQ = $oldQ - $cQty;
+        db_exec("UPDATE consumable_items SET quantity = ? WHERE id = ?", [$newQ, $cItemId], 'ii');
+        db_insert(
+            "INSERT INTO consumable_movements (consumable_id, movement_type, qty_change, qty_after, notes, user_id)
+             VALUES (?, 'Used', ?, ?, ?, ?)",
+            [$cItemId, -$cQty, $newQ, $noteText, $uid]
+        );
+        $consUsedList[] = $cRow['item_name'] . ' x' . $cQty;
+    }
+    return $consUsedList;
 }
 
 

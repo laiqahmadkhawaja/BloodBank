@@ -42,10 +42,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
+$bloodGroups = get_blood_groups();
 $bgFilter = trim((string)($_GET['blood_group'] ?? ''));
+if ($bgFilter !== '' && !in_array($bgFilter, $bloodGroups, true) && $bgFilter !== 'FFP') {
+    $bgFilter = '';
+}
+$fromInput = trim((string)($_GET['from'] ?? ''));
+$toInput = trim((string)($_GET['to'] ?? ''));
+$fromDate = $fromInput !== '' ? (bbms_parse_date($fromInput) ?? '') : '';
+$toDate = $toInput !== '' ? (bbms_parse_date($toInput) ?? '') : '';
+$qFilter = trim((string)($_GET['q'] ?? ''));
+$outcomeFilter = trim((string)($_GET['outcome'] ?? ''));
+if (!in_array($outcomeFilter, ['', 'pending', 'approved', 'rejected'], true)) {
+    $outcomeFilter = '';
+}
+$hasSearchFilter = ($fromDate !== '' || $toDate !== '' || $qFilter !== '' || $outcomeFilter !== '');
+
 $allPendingUnits = bbms_get_pending_stock_units();
 $groupCounts = [];
-foreach (get_blood_groups() as $bgKey) {
+foreach ($bloodGroups as $bgKey) {
     $groupCounts[$bgKey] = 0;
 }
 foreach ($allPendingUnits as $pu) {
@@ -54,9 +69,51 @@ foreach ($allPendingUnits as $pu) {
 }
 $groupCounts = array_filter($groupCounts, fn($cnt) => $cnt > 0);
 
-$pendingUnits = ($bgFilter !== '')
-    ? array_values(array_filter($allPendingUnits, fn($u) => (($u['confirmed_blood_group'] ?: $u['initial_blood_group']) === $bgFilter)))
-    : $allPendingUnits;
+$pendingUnits = array_values(array_filter($allPendingUnits, function ($u) use ($bgFilter, $fromDate, $toDate, $qFilter) {
+    $uBg = (string)($u['confirmed_blood_group'] ?: $u['initial_blood_group']);
+    if ($bgFilter !== '' && $uBg !== $bgFilter) {
+        return false;
+    }
+    $uDate = substr((string)($u['created_at'] ?? $u['collection_datetime']), 0, 10);
+    if ($fromDate !== '' && $uDate < $fromDate) {
+        return false;
+    }
+    if ($toDate !== '' && $uDate > $toDate) {
+        return false;
+    }
+    if ($qFilter !== '') {
+        $needle = strtolower($qFilter);
+        $hay = strtolower(($u['supplier_name'] ?? '') . ' ' . ($u['barcode'] ?? '') . ' ' . ($u['unit_code'] ?? '') . ' ' . ($u['notes'] ?? ''));
+        if (strpos($hay, $needle) === false) {
+            return false;
+        }
+    }
+    return true;
+}));
+
+$historyFrom = ($fromDate !== '' || $toDate !== '' || $qFilter !== '' || $bgFilter !== '' || $outcomeFilter !== '')
+    ? $fromDate
+    : date('Y-m-d', strtotime('-30 days'));
+$pendingHistory = bbms_get_pending_stock_history([
+    'from_date' => $historyFrom,
+    'to_date' => $toDate,
+    'blood_group' => $bgFilter,
+    'outcome' => $outcomeFilter,
+    'q' => $qFilter,
+    'limit' => 200,
+]);
+$histApproved = 0;
+$histRejected = 0;
+$histPending = 0;
+foreach ($pendingHistory as $hr) {
+    if (($hr['resolved_status'] ?? '') === 'Available') {
+        $histApproved++;
+    } elseif (($hr['resolved_status'] ?? '') === 'Discarded') {
+        $histRejected++;
+    } elseif (($hr['current_status'] ?? '') === 'Testing Pending') {
+        $histPending++;
+    }
+}
 
 $page_title = 'Pending Stock (پینڈنگ اسٹاک)';
 $page_subtitle = 'Blood bags awaiting verification/approval before entering Available Stock';
@@ -79,9 +136,20 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
     <div class="col-md-8">
         <div class="bbms-card p-3 h-100 d-flex flex-column justify-content-center">
-            <div class="small fw-semibold text-muted mb-2">Filter by Blood Group</div>
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                <div class="small fw-semibold text-muted">Filter by Blood Group</div>
+                <div class="d-flex gap-1 align-items-center flex-wrap">
+                    <a href="<?= e(url('pages/pending_stock.php?from=' . urlencode(date('d/m/Y', strtotime('-6 days'))) . '&to=' . urlencode(date('d/m/Y')))) ?>#pendingHistorySection"
+                       class="btn btn-sm btn-outline-primary py-0 px-2" style="font-size:0.75rem;">
+                        <i class="bi bi-calendar-week me-1"></i>Last 7 Days History
+                    </a>
+                    <button type="button" class="btn btn-sm <?= $hasSearchFilter ? 'btn-dark' : 'btn-outline-dark' ?>" id="btnTogglePsSearch">
+                        <i class="bi bi-search me-1"></i>Search / Filter
+                    </button>
+                </div>
+            </div>
             <div class="d-flex flex-wrap gap-2">
-                <a href="<?= e(url('pages/pending_stock.php')) ?>" class="btn btn-sm <?= $bgFilter === '' ? 'btn-dark' : 'btn-outline-secondary' ?>">
+                <a href="<?= e(url('pages/pending_stock.php')) ?>" class="btn btn-sm <?= ($bgFilter === '' && !$hasSearchFilter) ? 'btn-dark' : 'btn-outline-secondary' ?>">
                     All <span class="badge bg-warning text-dark ms-1"><?= count($allPendingUnits) ?></span>
                 </a>
                 <?php foreach ($groupCounts as $gCode => $gQty): ?>
@@ -92,6 +160,47 @@ include __DIR__ . '/../includes/layout_start.php';
             </div>
         </div>
     </div>
+</div>
+
+<!-- Search / Date Range / Supplier Filter Panel -->
+<div class="bbms-card p-3 mb-3 <?= $hasSearchFilter ? '' : 'd-none' ?>" id="psSearchBox">
+    <form method="get" class="row g-2 align-items-end">
+        <div class="col-6 col-md-2">
+            <label class="form-label small fw-semibold mb-1">From Date</label>
+            <input type="text" name="from" data-pk-date="1" class="form-control form-control-sm" value="<?= e($fromDate !== '' ? date('d/m/Y', strtotime($fromDate)) : '') ?>" placeholder="DD/MM/YYYY">
+        </div>
+        <div class="col-6 col-md-2">
+            <label class="form-label small fw-semibold mb-1">To Date</label>
+            <input type="text" name="to" data-pk-date="1" class="form-control form-control-sm" value="<?= e($toDate !== '' ? date('d/m/Y', strtotime($toDate)) : '') ?>" placeholder="DD/MM/YYYY">
+        </div>
+        <div class="col-6 col-md-2">
+            <label class="form-label small fw-semibold mb-1">Blood Group</label>
+            <select name="blood_group" class="form-select form-select-sm" data-no-search="1">
+                <option value="">All Groups</option>
+                <?php foreach ($bloodGroups as $bgOpt): ?>
+                <option value="<?= e($bgOpt) ?>" <?= $bgFilter === $bgOpt ? 'selected' : '' ?>><?= e(format_blood_group($bgOpt)) ?></option>
+                <?php endforeach; ?>
+                <option value="FFP" <?= $bgFilter === 'FFP' ? 'selected' : '' ?>>FFP (Plasma)</option>
+            </select>
+        </div>
+        <div class="col-6 col-md-2">
+            <label class="form-label small fw-semibold mb-1">History Outcome</label>
+            <select name="outcome" class="form-select form-select-sm" data-no-search="1">
+                <option value="" <?= $outcomeFilter === '' ? 'selected' : '' ?>>All (Pending + Approved/Rejected)</option>
+                <option value="pending" <?= $outcomeFilter === 'pending' ? 'selected' : '' ?>>Still Pending</option>
+                <option value="approved" <?= $outcomeFilter === 'approved' ? 'selected' : '' ?>>Approved &rarr; Stock In</option>
+                <option value="rejected" <?= $outcomeFilter === 'rejected' ? 'selected' : '' ?>>Rejected / Discarded</option>
+            </select>
+        </div>
+        <div class="col-12 col-md-2">
+            <label class="form-label small fw-semibold mb-1">Supplier / Bag # / Staff</label>
+            <input type="text" name="q" class="form-control form-control-sm" value="<?= e($qFilter) ?>" placeholder="Supplier, bag #, staff...">
+        </div>
+        <div class="col-12 col-md-2 d-flex gap-1">
+            <button type="submit" class="btn btn-sm btn-primary flex-fill fw-semibold"><i class="bi bi-search me-1"></i>Search</button>
+            <a href="<?= e(url('pages/pending_stock.php')) ?>" class="btn btn-sm btn-outline-secondary">Reset</a>
+        </div>
+    </form>
 </div>
 
 <div class="bbms-card border border-warning">
@@ -190,12 +299,89 @@ include __DIR__ . '/../includes/layout_start.php';
 </div>
 
 <?php
+?>
+<!-- Pending Stock History & Audit Log (tracks bags even after approval/rejection) -->
+<div class="bbms-card mt-3" id="pendingHistorySection">
+    <div class="bbms-card-header flex-wrap gap-2">
+        <span><i class="bi bi-clock-history text-primary me-2"></i>Pending Stock History &amp; Audit Log (پینڈنگ اسٹاک ہسٹری)</span>
+        <div class="d-flex gap-1 flex-wrap align-items-center small">
+            <span class="badge bg-light text-dark border"><?= ($historyFrom !== '' || $toDate !== '') ? (e($historyFrom !== '' ? format_date($historyFrom) : 'Start') . ' &rarr; ' . e($toDate !== '' ? format_date($toDate) : 'Today')) : 'Filtered' ?></span>
+            <span class="badge bg-success-subtle text-success border">Approved: <?= $histApproved ?></span>
+            <span class="badge bg-danger-subtle text-danger border">Rejected: <?= $histRejected ?></span>
+            <span class="badge bg-warning-subtle text-dark border">Still Pending: <?= $histPending ?></span>
+        </div>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-0 small">
+            <thead class="table-light">
+                <tr>
+                    <th>Pending Entered</th>
+                    <th>Bag #</th>
+                    <th>Group / Comp</th>
+                    <th>Supplier / Source</th>
+                    <th>Pending Outcome</th>
+                    <th>Current Stock Status</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php foreach ($pendingHistory as $hr):
+                    $hBag = bbms_display_bag_no($hr['barcode']);
+                    $resStatus = (string)($hr['resolved_status'] ?? '');
+                ?>
+                <tr>
+                    <td class="text-nowrap">
+                        <div><?= e(format_datetime($hr['pending_at'])) ?></div>
+                        <small class="text-muted">By: <?= e($hr['pending_by']) ?></small>
+                    </td>
+                    <td><?= $hBag !== '' ? '<code>' . e($hBag) . '</code>' : '<span class="text-muted">—</span>' ?></td>
+                    <td><?= blood_group_badge($hr['blood_group']) ?> <span class="badge bg-light text-dark border"><?= e($hr['comp_code']) ?></span></td>
+                    <td>
+                        <div class="fw-semibold"><?= e($hr['supplier_name']) ?></div>
+                        <?php if (!empty($hr['notes'])): ?><small class="text-muted"><?= e($hr['notes']) ?></small><?php endif; ?>
+                    </td>
+                    <td>
+                        <?php if ($resStatus === 'Available'): ?>
+                            <span class="badge bg-success">Approved &rarr; Stock In</span>
+                            <div class="text-muted" style="font-size:0.72rem;"><?= e(format_datetime($hr['resolved_at'])) ?> &bull; <?= e($hr['resolved_by'] ?: 'Staff') ?></div>
+                        <?php elseif ($resStatus === 'Discarded'): ?>
+                            <span class="badge bg-danger">Rejected / Discarded</span>
+                            <div class="text-muted" style="font-size:0.72rem;"><?= e(format_datetime($hr['resolved_at'])) ?> &bull; <?= e($hr['resolved_by'] ?: 'Staff') ?></div>
+                        <?php elseif ($hr['current_status'] === 'Testing Pending'): ?>
+                            <span class="badge bg-warning text-dark">Still Pending Approval</span>
+                        <?php else: ?>
+                            <span class="badge bg-secondary-subtle text-dark"><?= e($hr['current_status']) ?></span>
+                        <?php endif; ?>
+                    </td>
+                    <td><?= status_badge($hr['current_status']) ?></td>
+                </tr>
+                <?php endforeach; ?>
+                <?php if (empty($pendingHistory)): ?>
+                <tr><td colspan="6" class="text-center text-muted py-4">No Pending Stock records found for the selected filter / date range.</td></tr>
+                <?php endif; ?>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<?php
 $extra_scripts = '<script>
 document.addEventListener("DOMContentLoaded", function() {
     const chkAll = document.getElementById("chkAllPending");
     if (chkAll) {
         chkAll.addEventListener("change", function() {
             document.querySelectorAll(".pending-chk").forEach(cb => cb.checked = chkAll.checked);
+        });
+    }
+    const btnSearch = document.getElementById("btnTogglePsSearch");
+    const boxSearch = document.getElementById("psSearchBox");
+    if (btnSearch && boxSearch) {
+        btnSearch.addEventListener("click", function() {
+            const opening = boxSearch.classList.contains("d-none");
+            boxSearch.classList.toggle("d-none");
+            if (opening) {
+                const qInp = boxSearch.querySelector("input[name=\"q\"]");
+                if (qInp) qInp.focus();
+            }
         });
     }
 });

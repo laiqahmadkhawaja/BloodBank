@@ -442,10 +442,29 @@ include __DIR__ . '/../includes/layout_start.php';
 </div>
 
 <div class="bbms-card">
+    <?php if (has_perm('issues.view')): ?>
+    <div id="invBulkBar" class="d-none p-2 px-3 bg-primary-subtle border-bottom d-flex justify-content-between align-items-center flex-wrap gap-2 small">
+        <div>
+            <i class="bi bi-check2-square text-primary me-1"></i>
+            <strong id="invSelCount">0</strong> bag(s) selected for issue
+        </div>
+        <div class="d-flex gap-2">
+            <button type="button" id="invClearSelBtn" class="btn btn-sm btn-outline-secondary py-0 px-2">Clear</button>
+            <button type="button" id="invIssueSelectedBtn" class="btn btn-sm btn-blood fw-semibold py-0 px-3">
+                <i class="bi bi-droplet-half me-1"></i>Issue Selected (<span id="invSelCountBtn">0</span>)
+            </button>
+        </div>
+    </div>
+    <?php endif; ?>
     <div class="table-responsive">
-        <table class="table table-hover align-middle mb-0 small">
+        <table class="table table-hover align-middle mb-0 small" id="invUnitsTable">
             <thead>
                 <tr>
+                    <?php if (has_perm('issues.view')): ?>
+                    <th style="width:36px;" class="text-center">
+                        <input type="checkbox" class="form-check-input" id="invPickAll" title="Select all available bags on this page">
+                    </th>
+                    <?php endif; ?>
                     <th>Unit Barcode</th>
                     <th>Group</th>
                     <th>Component</th>
@@ -458,13 +477,30 @@ include __DIR__ . '/../includes/layout_start.php';
             </thead>
             <tbody>
             <?php if (empty($units)): ?>
-                <tr><td colspan="8" class="text-center text-muted py-4">No blood units match these filters.</td></tr>
+                <tr><td colspan="<?= has_perm('issues.view') ? 9 : 8 ?>" class="text-center text-muted py-4">No blood units match these filters.</td></tr>
             <?php else: foreach ($units as $u):
                 $daysLeft = (int)floor((strtotime($u['expiry_date']) - strtotime(date('Y-m-d'))) / 86400);
+                $invBag = bbms_display_bag_no($u['barcode']);
+                $canPickIssue = ($u['inventory_status'] === 'Available' && $daysLeft >= 0 && has_perm('issues.view'));
+                $bagDispLbl = $invBag !== '' ? $invBag : ($u['donation_code'] . ' (No Bag #)');
+                $grpDispLbl = format_blood_group($u['confirmed_blood_group'] ?: $u['initial_blood_group']);
+                $expDispLbl = format_date($u['expiry_date']);
             ?>
-                <tr>
+                <tr class="<?= $canPickIssue ? 'inv-pickable-row' : '' ?>">
+                    <?php if (has_perm('issues.view')): ?>
+                    <td class="text-center">
+                        <?php if ($canPickIssue): ?>
+                        <input type="checkbox"
+                               class="form-check-input inv-bag-chk"
+                               value="<?= (int)$u['id'] ?>"
+                               data-bag-label="<?= e($bagDispLbl) ?>"
+                               data-group="<?= e($grpDispLbl) ?>"
+                               data-comp="<?= e($u['short_code']) ?>"
+                               data-expiry="<?= e($expDispLbl) ?>">
+                        <?php endif; ?>
+                    </td>
+                    <?php endif; ?>
                     <td>
-                        <?php $invBag = bbms_display_bag_no($u['barcode']); ?>
                         <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="fw-bold text-decoration-none"><?= $invBag !== '' ? '<code>' . e($invBag) . '</code>' : '<span class="text-muted">No Bag #</span>' ?></a>
                         <div class="text-muted"><?= e($u['donation_code']) ?></div>
                     </td>
@@ -473,7 +509,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td><?= e($u['location_code'] ?: '—') ?><br><span class="text-muted"><?= e($u['shelf_rack'] ?: '') ?></span></td>
                     <td><?= format_date($u['collection_datetime']) ?></td>
                     <td>
-                        <strong><?= format_date($u['expiry_date']) ?></strong>
+                        <strong><?= $expDispLbl ?></strong>
                         <?php if ($daysLeft < 0): ?>
                             <div class="text-danger fw-semibold">Expired</div>
                         <?php elseif ($daysLeft <= 15): ?>
@@ -484,14 +520,14 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td>
                         <div class="d-inline-flex gap-1 align-items-center">
                             <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="btn btn-sm btn-outline-primary py-0 px-2">Trace</a>
-                            <?php if ($u['inventory_status'] === 'Available' && $daysLeft >= 0 && has_perm('issues.view')): ?>
+                            <?php if ($canPickIssue): ?>
                             <button type="button"
                                     class="btn btn-sm btn-blood py-0 px-2 btn-inv-issue"
                                     data-unit-id="<?= (int)$u['id'] ?>"
-                                    data-bag-label="<?= e($invBag !== '' ? $invBag : ($u['donation_code'] . ' (No Bag #)')) ?>"
-                                    data-group="<?= e(format_blood_group($u['confirmed_blood_group'] ?: $u['initial_blood_group'])) ?>"
+                                    data-bag-label="<?= e($bagDispLbl) ?>"
+                                    data-group="<?= e($grpDispLbl) ?>"
                                     data-comp="<?= e($u['short_code']) ?>"
-                                    data-expiry="<?= e(format_date($u['expiry_date'])) ?>">
+                                    data-expiry="<?= e($expDispLbl) ?>">
                                 Issue
                             </button>
                             <?php endif; ?>
@@ -510,13 +546,13 @@ include __DIR__ . '/../includes/layout_start.php';
     <div class="modal-dialog modal-dialog-centered modal-sm">
         <div class="modal-content">
             <div class="modal-header py-2">
-                <h6 class="modal-title fw-bold"><i class="bi bi-droplet-half text-danger me-1"></i>Issue Blood Bag</h6>
+                <h6 class="modal-title fw-bold"><i class="bi bi-droplet-half text-danger me-1"></i>Issue Blood Bag(s)</h6>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body p-3">
                 <div class="small bg-light border rounded p-2 mb-3">
-                    <div>Bag: <strong id="invIssueBagLbl">—</strong></div>
-                    <div class="text-muted">Group: <strong id="invIssueGrpLbl">—</strong> &bull; <span id="invIssueCompLbl">—</span> &bull; Exp: <span id="invIssueExpLbl">—</span></div>
+                    <div>Selected: <strong id="invIssueBagLbl">—</strong></div>
+                    <div class="text-muted" id="invIssueMetaRow">Group: <strong id="invIssueGrpLbl">—</strong> &bull; <span id="invIssueCompLbl">—</span> &bull; Exp: <span id="invIssueExpLbl">—</span></div>
                 </div>
                 <div class="d-grid gap-2">
                     <a href="#" id="invGoPatientIssue" class="btn btn-blood fw-semibold">
@@ -537,18 +573,89 @@ document.addEventListener("DOMContentLoaded", function(){
     const modalEl = document.getElementById("invIssueModal");
     if (!modalEl || typeof bootstrap === "undefined") return;
     const modal = new bootstrap.Modal(modalEl);
-    const patBase = ' . json_encode(url('pages/quick_issue.php?unit_id=')) . ';
-    const bulkBase = ' . json_encode(url('pages/bulk_sale.php?unit_id=')) . ';
+    const patBase = ' . json_encode(url('pages/quick_issue.php?unit_ids=')) . ';
+    const bulkBase = ' . json_encode(url('pages/bulk_sale.php?unit_ids=')) . ';
+    const bulkBar = document.getElementById("invBulkBar");
+    const selCount = document.getElementById("invSelCount");
+    const selCountBtn = document.getElementById("invSelCountBtn");
+    const pickAll = document.getElementById("invPickAll");
+    const issueSelBtn = document.getElementById("invIssueSelectedBtn");
+    const clearSelBtn = document.getElementById("invClearSelBtn");
+
+    function getCheckedBoxes() {
+        return Array.from(document.querySelectorAll(".inv-bag-chk:checked"));
+    }
+    function syncSelectionUI() {
+        const checked = getCheckedBoxes();
+        const n = checked.length;
+        if (selCount) selCount.textContent = String(n);
+        if (selCountBtn) selCountBtn.textContent = String(n);
+        if (bulkBar) bulkBar.classList.toggle("d-none", n === 0);
+        document.querySelectorAll(".inv-bag-chk").forEach(function(cb){
+            const tr = cb.closest("tr");
+            if (tr) tr.classList.toggle("table-primary", cb.checked);
+        });
+        if (pickAll) {
+            const allChks = document.querySelectorAll(".inv-bag-chk");
+            pickAll.checked = allChks.length > 0 && checked.length === allChks.length;
+        }
+    }
+    function openIssueModalForItems(items) {
+        if (!items || !items.length) return;
+        const ids = items.map(function(i){ return i.id; }).join(",");
+        if (items.length === 1) {
+            document.getElementById("invIssueBagLbl").textContent = items[0].bag;
+            document.getElementById("invIssueGrpLbl").textContent = items[0].group;
+            document.getElementById("invIssueCompLbl").textContent = items[0].comp;
+            document.getElementById("invIssueExpLbl").textContent = items[0].expiry;
+            document.getElementById("invIssueMetaRow").classList.remove("d-none");
+        } else {
+            document.getElementById("invIssueBagLbl").textContent = items.length + " Bags (" + items.map(function(i){ return i.group + " " + i.bag; }).join(", ") + ")";
+            document.getElementById("invIssueMetaRow").classList.add("d-none");
+        }
+        document.getElementById("invGoPatientIssue").href = patBase + encodeURIComponent(ids);
+        document.getElementById("invGoBulkSale").href = bulkBase + encodeURIComponent(ids);
+        modal.show();
+    }
+
+    document.querySelectorAll(".inv-bag-chk").forEach(function(cb){
+        cb.addEventListener("change", syncSelectionUI);
+    });
+    if (pickAll) {
+        pickAll.addEventListener("change", function(){
+            document.querySelectorAll(".inv-bag-chk").forEach(function(cb){ cb.checked = pickAll.checked; });
+            syncSelectionUI();
+        });
+    }
+    if (clearSelBtn) {
+        clearSelBtn.addEventListener("click", function(){
+            document.querySelectorAll(".inv-bag-chk").forEach(function(cb){ cb.checked = false; });
+            syncSelectionUI();
+        });
+    }
+    if (issueSelBtn) {
+        issueSelBtn.addEventListener("click", function(){
+            const items = getCheckedBoxes().map(function(cb){
+                return {
+                    id: cb.value,
+                    bag: cb.getAttribute("data-bag-label") || "",
+                    group: cb.getAttribute("data-group") || "",
+                    comp: cb.getAttribute("data-comp") || "",
+                    expiry: cb.getAttribute("data-expiry") || ""
+                };
+            });
+            openIssueModalForItems(items);
+        });
+    }
     document.querySelectorAll(".btn-inv-issue").forEach(function(btn){
         btn.addEventListener("click", function(){
-            const uid = btn.getAttribute("data-unit-id") || "";
-            document.getElementById("invIssueBagLbl").textContent = btn.getAttribute("data-bag-label") || "";
-            document.getElementById("invIssueGrpLbl").textContent = btn.getAttribute("data-group") || "";
-            document.getElementById("invIssueCompLbl").textContent = btn.getAttribute("data-comp") || "";
-            document.getElementById("invIssueExpLbl").textContent = btn.getAttribute("data-expiry") || "";
-            document.getElementById("invGoPatientIssue").href = patBase + encodeURIComponent(uid);
-            document.getElementById("invGoBulkSale").href = bulkBase + encodeURIComponent(uid);
-            modal.show();
+            openIssueModalForItems([{
+                id: btn.getAttribute("data-unit-id") || "",
+                bag: btn.getAttribute("data-bag-label") || "",
+                group: btn.getAttribute("data-group") || "",
+                comp: btn.getAttribute("data-comp") || "",
+                expiry: btn.getAttribute("data-expiry") || ""
+            }]);
         });
     });
 });

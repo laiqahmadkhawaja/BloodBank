@@ -61,7 +61,10 @@ $hospitals = $formData['hospitals'];
 $recentIssues = $formData['recentIssues'];
 
 $initMode = (($_GET['mode'] ?? '') === 'new') ? 'bulk_sale' : 'existing';
-$preselectUnitId = max(0, (int)($_GET['unit_id'] ?? 0));
+$preselectUnitIds = array_values(array_unique(array_filter(array_map('intval', array_merge(
+    [(int)($_GET['unit_id'] ?? 0)],
+    explode(',', (string)($_GET['unit_ids'] ?? ''))
+)))));
 if (empty($hospitals) && empty($patients)) {
     $initMode = 'bulk_sale';
 }
@@ -100,7 +103,7 @@ include __DIR__ . '/../includes/layout_start.php';
     <input type="hidden" name="sub_token" value="<?= e(issue_submission_token('bulk_sale')) ?>">
 
     <div class="row g-3">
-        <div class="col-lg-7">
+        <div class="col-12">
             <!-- 1. HOSPITAL / PARTY SELECTION -->
             <div class="bbms-card p-3 mb-3">
                 <label class="form-label fw-bold small">1. Hospital / Regular Party / Buyer (ہسپتال یا پارٹی)</label>
@@ -199,28 +202,27 @@ include __DIR__ . '/../includes/layout_start.php';
                         </div>
                     </div>
                 </div>
-
-                <hr class="my-3">
-                <div class="row g-2">
-                    <div class="col-md-4">
-                        <label class="form-label small fw-semibold">Received By</label>
-                        <input type="text" name="received_by" class="form-control form-control-sm" placeholder="Receiver name">
-                    </div>
-                    <div class="col-md-4">
-                        <label class="form-label small fw-semibold">Receiver Phone</label>
-                        <input type="text" name="receiver_phone" class="form-control form-control-sm" placeholder="0300-...">
-                    </div>
-                    <div class="col-md-4">
-                        <label class="form-label small fw-semibold">Remarks / Bill Note</label>
-                        <input type="text" name="notes" class="form-control form-control-sm" placeholder="Optional note">
-                    </div>
-                </div>
             </div>
 
             <!-- 2. MULTI-BAG STOCK PICKER -->
+            <?php
+            $orderedAvailableUnits = $availableUnits;
+            if (!empty($preselectUnitIds)) {
+                usort($orderedAvailableUnits, function ($a, $b) use ($preselectUnitIds) {
+                    $aPre = in_array((int)$a['id'], $preselectUnitIds, true) ? 0 : 1;
+                    $bPre = in_array((int)$b['id'], $preselectUnitIds, true) ? 0 : 1;
+                    return $aPre <=> $bPre;
+                });
+            }
+            ?>
             <div class="bbms-card p-3 mb-3">
                 <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
-                    <label class="fw-bold small mb-0">2. Pick Blood Bag(s) from Stock (<?= count($availableUnits) ?> Ready)</label>
+                    <div class="d-flex align-items-center gap-2 flex-wrap">
+                        <label class="fw-bold small mb-0">2. Pick Blood Bag(s) from Stock (<?= count($availableUnits) ?> Ready)</label>
+                        <span class="badge bg-primary-subtle text-primary border border-primary-subtle px-2 py-1" style="font-size:0.78rem;">
+                            Blood Bags Selected: <strong id="bsTopPickedCount">0</strong>
+                        </span>
+                    </div>
                     <div class="d-flex gap-1 align-items-center flex-wrap">
                         <select id="bsFilterBg" class="form-select form-select-sm" style="width:110px;">
                             <option value="">All Groups</option>
@@ -233,6 +235,13 @@ include __DIR__ . '/../includes/layout_start.php';
                             <button type="button" class="btn btn-outline-primary" id="bsBtnPickQty">Pick N</button>
                         </div>
                     </div>
+                </div>
+                <div id="bsSelectedStrip" class="border border-primary-subtle bg-primary-subtle rounded p-2 mb-2 d-none">
+                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-1 mb-1">
+                        <span class="small fw-bold text-primary"><i class="bi bi-check2-square me-1"></i>Selected Bag(s): <span id="bsStripCount">0</span></span>
+                        <button type="button" class="btn btn-link btn-sm text-danger p-0 text-decoration-none" id="bsClearSelection" style="font-size:0.75rem;">Clear All</button>
+                    </div>
+                    <div id="bsSelectedChips" class="d-flex flex-wrap gap-1"></div>
                 </div>
                 <div class="table-responsive" style="max-height: 360px; overflow-y: auto;">
                     <table class="table table-sm table-hover align-middle mb-0 small" id="bsBagsTable">
@@ -248,8 +257,8 @@ include __DIR__ . '/../includes/layout_start.php';
                             </tr>
                         </thead>
                         <tbody>
-                            <?php foreach ($availableUnits as $au): $dispBag = $au['_bag_no']; $isPreUnit = ($preselectUnitId > 0 && (int)$au['id'] === $preselectUnitId); ?>
-                            <tr class="bag-row<?= $isPreUnit ? ' table-primary' : '' ?>" data-bg="<?= e($au['_bg']) ?>" data-search="<?= e(strtolower(($dispBag !== '' ? $dispBag : 'no bag') . ' ' . $au['_bg'] . ' ' . format_blood_group($au['_bg']) . ' ' . $au['comp_code'] . ' ' . $au['_method'])) ?>">
+                            <?php foreach ($orderedAvailableUnits as $au): $dispBag = $au['_bag_no']; $isPreUnit = (!empty($preselectUnitIds) && in_array((int)$au['id'], $preselectUnitIds, true)); ?>
+                            <tr class="bag-row<?= $isPreUnit ? ' table-primary' : '' ?>" data-unit-id="<?= (int)$au['id'] ?>" data-bg="<?= e($au['_bg']) ?>" data-comp="<?= e($au['comp_code']) ?>" data-bag="<?= e($dispBag !== '' ? $dispBag : ('Unit #' . (int)$au['id'])) ?>" data-search="<?= e(strtolower(($dispBag !== '' ? $dispBag : 'no bag') . ' ' . $au['_bg'] . ' ' . format_blood_group($au['_bg']) . ' ' . $au['comp_code'] . ' ' . $au['_method'])) ?>">
                                 <td>
                                     <input type="checkbox" class="form-check-input bag-chk" name="unit_ids[]" value="<?= (int)$au['id'] ?>" data-price="<?= e($au['_price']) ?>" <?= $isPreUnit ? 'checked' : '' ?>>
                                 </td>
@@ -267,9 +276,12 @@ include __DIR__ . '/../includes/layout_start.php';
                         </tbody>
                     </table>
                 </div>
+            </div>
 
-                <div class="border-top mt-3 pt-2 d-flex align-items-center justify-content-between flex-wrap gap-2">
-                    <span class="small fw-semibold">Cross Match Status on Bill:</span>
+            <!-- 3. CROSS MATCH & RECEIVER DETAILS -->
+            <div class="bbms-card p-3 mb-3">
+                <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
+                    <span class="fw-bold small">3. Cross Match &amp; Receiver Details (کراس میچ اور وصول کنندہ)</span>
                     <div class="btn-group btn-group-sm" role="group">
                         <input type="radio" class="btn-check" name="crossmatch_mode" id="bsXmWithout" value="without" checked>
                         <label class="btn btn-outline-warning text-dark fw-semibold" for="bsXmWithout">Without Cross Match</label>
@@ -277,13 +289,27 @@ include __DIR__ . '/../includes/layout_start.php';
                         <label class="btn btn-outline-success fw-semibold" for="bsXmCompat">Cross Match Compatible</label>
                     </div>
                 </div>
+                <div class="row g-2">
+                    <div class="col-md-4">
+                        <label class="form-label small fw-semibold">Received By</label>
+                        <input type="text" name="received_by" class="form-control form-control-sm" placeholder="Receiver name">
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small fw-semibold">Receiver Phone</label>
+                        <input type="text" name="receiver_phone" class="form-control form-control-sm" placeholder="0300-...">
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small fw-semibold">Remarks / Bill Note</label>
+                        <input type="text" name="notes" class="form-control form-control-sm" placeholder="Optional note">
+                    </div>
+                </div>
             </div>
         </div>
 
-        <!-- 3. BILLING & KHATA SUMMARY -->
-        <div class="col-lg-5">
+        <!-- 4. BILLING & KHATA SUMMARY -->
+        <div class="col-12">
             <div class="bbms-card p-3 mb-3">
-                <div class="fw-bold small mb-2">3. Bulk Sale Bill &amp; Khata (بل اور کھاتہ)</div>
+                <div class="fw-bold small mb-2">4. Bulk Sale Bill &amp; Khata (بل اور کھاتہ)</div>
                 <div class="d-flex justify-content-between small mb-1"><span>Selected Bags:</span><strong id="bsCount">0</strong></div>
                 <div class="d-flex justify-content-between small mb-2"><span>Subtotal:</span><strong id="bsSubtotal">0.00</strong></div>
                 <div class="row g-2 mb-2">
@@ -438,6 +464,49 @@ document.addEventListener("DOMContentLoaded", function(){
     const payEl = document.getElementById("bsPayMethod");
     let paidEdited = false, netEdited = false;
 
+    const topPickedEl = document.getElementById("bsTopPickedCount");
+    const stripEl = document.getElementById("bsSelectedStrip");
+    const stripCountEl = document.getElementById("bsStripCount");
+    const chipsEl = document.getElementById("bsSelectedChips");
+    const clearBtn = document.getElementById("bsClearSelection");
+    if (clearBtn) {
+        clearBtn.addEventListener("click", function(){
+            document.querySelectorAll("#bsBagsTable .bag-chk:checked").forEach(function(cb){ cb.checked = false; });
+            netEdited = false;
+            recalc();
+        });
+    }
+    if (chipsEl) {
+        chipsEl.addEventListener("click", function(e){
+            const rm = e.target.closest("[data-uncheck-id]");
+            if (!rm) return;
+            const uid = rm.getAttribute("data-uncheck-id");
+            const cb = document.querySelector("#bsBagsTable .bag-chk[value=\"" + uid + "\"]");
+            if (cb) { cb.checked = false; netEdited = false; recalc(); }
+        });
+    }
+
+    function makeChip(uid, bg, comp, bag) {
+        const badge = document.createElement("span");
+        badge.className = "badge bg-white text-dark border border-primary-subtle d-inline-flex align-items-center gap-1 py-1 px-2";
+        const bgEl = document.createElement("span");
+        bgEl.className = "text-danger fw-bold";
+        bgEl.textContent = bg;
+        const compEl = document.createElement("span");
+        compEl.textContent = comp;
+        const bagEl = document.createElement("code");
+        bagEl.className = "text-dark";
+        bagEl.textContent = bag;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn-close";
+        btn.style.fontSize = "0.55rem";
+        btn.setAttribute("data-uncheck-id", uid);
+        btn.setAttribute("aria-label", "Remove");
+        badge.append(bgEl, compEl, bagEl, btn);
+        return badge;
+    }
+
     function updateDue() {
         const net = Math.max(0, parseFloat(netEl.value || "0"));
         const paid = Math.max(0, Math.min(net, parseFloat(paidEl.value || "0")));
@@ -445,13 +514,29 @@ document.addEventListener("DOMContentLoaded", function(){
     }
     function recalc() {
         let count = 0, sub = 0;
-        document.querySelectorAll("#bsBagsTable .bag-chk:checked").forEach(function(cb){
-            count++;
-            sub += parseFloat(cb.getAttribute("data-price") || "0");
+        const chipsFrag = document.createDocumentFragment();
+        document.querySelectorAll("#bsBagsTable tr.bag-row").forEach(function(tr){
+            const cb = tr.querySelector(".bag-chk");
+            if (!cb) return;
+            tr.classList.toggle("table-primary", cb.checked);
+            if (cb.checked) {
+                count++;
+                sub += parseFloat(cb.getAttribute("data-price") || "0");
+                chipsFrag.appendChild(makeChip(
+                    tr.getAttribute("data-unit-id") || cb.value,
+                    tr.getAttribute("data-bg") || "",
+                    tr.getAttribute("data-comp") || "",
+                    tr.getAttribute("data-bag") || ""
+                ));
+            }
         });
         const disc = Math.max(0, parseFloat(discEl.value || "0"));
         const calcNet = Math.max(0, sub - disc);
         document.getElementById("bsCount").textContent = count;
+        if (topPickedEl) topPickedEl.textContent = count;
+        if (stripCountEl) stripCountEl.textContent = count;
+        if (stripEl) stripEl.classList.toggle("d-none", count === 0);
+        if (chipsEl) chipsEl.replaceChildren(chipsFrag);
         document.getElementById("bsSubtotal").textContent = sub.toFixed(2);
         if (!netEdited) netEl.value = calcNet.toFixed(2);
         const net = Math.max(0, parseFloat(netEl.value || "0"));

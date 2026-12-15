@@ -4,6 +4,7 @@ require_once __DIR__ . '/../includes/simple_ops.php';
 require_perm('issues.view');
 
 bbms_simple_defaults_ensure();
+bbms_consumables_ensure();
 bbms_ensure_issue_donor_overrides_table();
 $bloodGroups = get_blood_groups();
 $paymentMethods = get_lookups('payment_method');
@@ -12,6 +13,52 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verify_csrf();
     require_perm('issues.issue');
     $uid = (int)current_user()['id'];
+
+    if (($_POST['action'] ?? '') === 'quick_add_hospital') {
+        header('Content-Type: application/json; charset=utf-8');
+        try {
+            $hName = trim((string)($_POST['hospital_name'] ?? ''));
+            if ($hName === '') {
+                throw new RuntimeException('Please enter Hospital Name.');
+            }
+            $hosp = bbms_create_or_update_quick_hospital($hName, '', $uid);
+            echo json_encode([
+                'ok' => true,
+                'id' => (int)$hosp['id'],
+                'hospital_name' => (string)$hosp['hospital_name'],
+                'hospital_code' => (string)$hosp['hospital_code'],
+            ]);
+        } catch (Throwable $e) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => $e->getMessage()]);
+        }
+        exit;
+    }
+
+    if (($_POST['action'] ?? '') === 'quick_add_patient') {
+        header('Content-Type: application/json; charset=utf-8');
+        db_begin();
+        try {
+            $hospitalId = bbms_resolve_direct_donor_hospital($_POST);
+            $pat = bbms_save_or_link_direct_patient($_POST, $hospitalId, $uid, $bloodGroups, trim((string)($_POST['receiver_phone'] ?? '')));
+            $hospRow = db_fetch_one("SELECT id, hospital_code, hospital_name FROM hospitals WHERE id = ? LIMIT 1", [$hospitalId], 'i');
+            db_commit();
+            echo json_encode([
+                'ok' => true,
+                'patient' => $pat,
+                'hospital' => $hospRow ? [
+                    'id' => (int)$hospRow['id'],
+                    'hospital_code' => (string)$hospRow['hospital_code'],
+                    'hospital_name' => (string)$hospRow['hospital_name'],
+                ] : null,
+            ]);
+        } catch (Throwable $e) {
+            db_rollback();
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => $e->getMessage()]);
+        }
+        exit;
+    }
 
     if (($_POST['action'] ?? '') === 'quick_add_party') {
         try {
@@ -37,13 +84,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     try {
         $res = bbms_execute_quick_issue($_POST, $uid, $bloodGroups);
+        $consTxt = !empty($res['consumables']) ? ' | Consumables: ' . implode(', ', $res['consumables']) : '';
         $dueText = $res['balance'] > 0 ? ' | Due Balance: ' . format_money($res['balance']) : '';
-        set_flash('success', "Issued {$res['qty']} blood bag(s) ({$res['issue_code']}, {$res['xm_label']})! Stock updated (-{$res['qty']}){$dueText}.");
+        set_flash('success', "Issued {$res['qty']} blood bag(s) ({$res['issue_code']}, {$res['xm_label']})! Stock updated (-{$res['qty']}){$consTxt}{$dueText}.");
         $submitAction = $_POST['submit_action'] ?? 'issue_report';
         if ($submitAction === 'issue_bill') {
             redirect('pages/issue_bill.php?id=' . $res['issue_id']);
         } elseif ($submitAction === 'issue_report') {
-            redirect('pages/issue_report.php?id=' . $res['issue_id']);
+            $viewQs = ($res['qty'] > 1) ? '&view=per_bag' : '';
+            redirect('pages/issue_report.php?id=' . $res['issue_id'] . $viewQs);
         }
         redirect('pages/quick_issue.php?issued_id=' . $res['issue_id']);
     } catch (Throwable $e) {
@@ -57,10 +106,17 @@ $availableUnits = $formData['availableUnits'];
 $patients = $formData['patients'];
 $hospitals = $formData['hospitals'];
 $recentIssues = $formData['recentIssues'];
+$consumables = array_values(array_filter(
+    bbms_get_consumables(),
+    fn($c) => stripos(str_replace(['-', ' '], '', (string)$c['item_name']), 'antisera') === false
+));
+
 $initMode = in_array($_GET['mode'] ?? '', ['new', 'existing'], true) ? $_GET['mode'] : 'new';
 $preselectParty = trim((string)($_GET['party'] ?? ''));
-$preselectUnitId = max(0, (int)($_GET['unit_id'] ?? 0));
-$openAddParty = !empty($_GET['add_party']);
+$preselectUnitIds = array_values(array_unique(array_filter(array_map('intval', array_merge(
+    [(int)($_GET['unit_id'] ?? 0)],
+    explode(',', (string)($_GET['unit_ids'] ?? ''))
+)))));
 
 $linkedRequestId = max(0, (int)($_GET['request_id'] ?? 0));
 $linkedRequest = null;
@@ -83,7 +139,7 @@ if ($linkedRequestId > 0) {
     }
 }
 $prePatName = $linkedRequest ? (string)$linkedRequest['pat_name'] : '';
-$prePatAge = $linkedRequest ? (int)($linkedRequest['pat_age'] ?: 32) : 32;
+$prePatAge = $linkedRequest ? ($linkedRequest['pat_age'] > 0 ? (string)(int)$linkedRequest['pat_age'] : '') : '';
 $prePatGender = $linkedRequest ? (string)($linkedRequest['pat_gender'] ?: 'Male') : 'Male';
 $prePatBg = $linkedRequest ? (string)$linkedRequest['blood_group'] : '';
 $preHospId = $linkedRequest ? (int)$linkedRequest['hospital_id'] : 0;
@@ -92,9 +148,20 @@ $preDiag = $linkedRequest ? (string)($linkedRequest['clinical_indication'] ?: ''
 $preRemarks = $linkedRequest ? (string)($linkedRequest['remarks'] ?: '') : '';
 $preRecvPhone = $linkedRequest ? (string)($linkedRequest['pat_phone'] ?: '') : '';
 
+$preCheckedUnitsCount = 0;
+foreach ($availableUnits as $au) {
+    if (!empty($preselectUnitIds) && in_array((int)$au['id'], $preselectUnitIds, true)) {
+        $preCheckedUnitsCount++;
+    }
+}
+
 $page_title = 'Patient Issue & Cross Match Report';
-$page_subtitle = 'مریض انٹری اور کراس میچ رپورٹ — Issue blood for a patient, enter/edit donor & bag details, and print Report + Consent';
-$page_actions = '<div class="d-flex flex-wrap gap-2"><a href="' . e(url('pages/direct_donor_issue.php')) . '" class="btn btn-sm btn-outline-danger"><i class="bi bi-droplet-half me-1"></i>Replacement Bleed &amp; Issue</a><a href="' . e(url('pages/bulk_sale.php')) . '" class="btn btn-sm btn-outline-dark"><i class="bi bi-truck me-1"></i>Bulk Stock Out / Party Sale &rarr;</a></div>';
+$page_subtitle = 'مریض انٹری اور کراس میچ رپورٹ — Select bag(s) from stock, add/link patient Khata, edit donor/bag report details, and print Report + Consent';
+$page_actions = '<div class="d-flex flex-wrap gap-2">'
+    . '<a href="' . e(url('pages/inventory.php?status=Available')) . '" class="btn btn-sm btn-outline-primary"><i class="bi bi-droplet-half me-1"></i>Pick from Bags Stock</a>'
+    . '<a href="' . e(url('pages/direct_donor_issue.php')) . '" class="btn btn-sm btn-outline-danger"><i class="bi bi-heart-pulse me-1"></i>Replacement Bleed (New Donor)</a>'
+    . '<a href="' . e(url('pages/bulk_sale.php')) . '" class="btn btn-sm btn-outline-dark"><i class="bi bi-truck me-1"></i>Bulk Stock Out / Party Sale</a>'
+    . '</div>';
 $breadcrumbs = [['label' => 'Patient Issue & Report']];
 include __DIR__ . '/../includes/layout_start.php';
 ?>
@@ -102,18 +169,13 @@ include __DIR__ . '/../includes/layout_start.php';
 <?php $justIssuedId = (int)($_GET['issued_id'] ?? 0); ?>
 <?php if ($justIssuedId > 0): ?>
 <div class="alert alert-success d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
-    <div><i class="bi bi-check-circle-fill me-2"></i><strong>Blood Bag Issued Successfully!</strong> Stock deducted and payment/due recorded.</div>
+    <div><i class="bi bi-check-circle-fill me-2"></i><strong>Blood Bag(s) Issued Successfully!</strong> Stock deducted and payment/due recorded.</div>
     <div class="d-flex gap-2">
         <a href="<?= e(url('pages/issue_bill.php?id=' . $justIssuedId)) ?>" class="btn btn-sm btn-dark"><i class="bi bi-receipt me-1"></i>Print Bill</a>
         <a href="<?= e(url('pages/issue_report.php?id=' . $justIssuedId)) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-file-earmark-medical me-1"></i>Print Cross Match Report</a>
     </div>
 </div>
 <?php endif; ?>
-
-<form method="post" id="quickAddPartyForm" class="d-none">
-    <?= csrf_field() ?>
-    <input type="hidden" name="action" value="quick_add_party">
-</form>
 
 <form method="post" id="quickIssueForm">
     <?= csrf_field() ?>
@@ -126,7 +188,7 @@ include __DIR__ . '/../includes/layout_start.php';
         <div>
             <i class="bi bi-journal-medical me-1"></i>
             <strong>Following Up Waiting Request <?= e($linkedRequest['request_code']) ?>:</strong>
-            <?= e($prePatName) ?> (<?= $prePatAge ?>Y / <?= e($prePatGender) ?>) &bull;
+            <?= e($prePatName) ?> (<?= $prePatAge !== '' ? (int)$prePatAge . 'Y / ' : '' ?><?= e($prePatGender) ?>) &bull;
             Needs <?= blood_group_badge($prePatBg) ?> <strong><?= $reqRemBags ?> Bag<?= $reqRemBags === 1 ? '' : 's' ?></strong> (<?= e($linkedRequest['comp_short']) ?>) &bull;
             <?= e($linkedRequest['hospital_name']) ?>
         </div>
@@ -135,97 +197,52 @@ include __DIR__ . '/../includes/layout_start.php';
     <?php endif; ?>
 
     <div class="row g-3">
-        <!-- LEFT COLUMN: 1. Patient / Buyer Details + 2. Select Available Blood Bags (underneath Option 1) -->
+        <!-- LEFT COLUMN: 1. Patient Details + 2. Stock Bags & Donor Details + 3. Consumables -->
         <div class="col-lg-7">
-            <!-- OPTION 1 -->
+            <!-- 1. PATIENT DETAILS (Matches Replacement Bleed Clean UI) -->
             <div class="bbms-card p-3 mb-3">
                 <label class="form-label fw-bold small">1. Patient Details (مریض کی تفصیل)</label>
                 <div class="btn-group w-100 mb-3" role="group">
                     <input type="radio" class="btn-check" name="patient_mode" id="pmNew" value="new" <?= $initMode === 'new' ? 'checked' : '' ?>>
                     <label class="btn btn-sm btn-outline-danger" for="pmNew">New Patient</label>
                     <input type="radio" class="btn-check" name="patient_mode" id="pmExisting" value="existing" <?= $initMode === 'existing' ? 'checked' : '' ?>>
-                    <label class="btn btn-sm btn-outline-primary" for="pmExisting">Existing Patient / Party (کھاتہ)</label>
+                    <label class="btn btn-sm btn-outline-primary" for="pmExisting">Existing Patient (مریض کھاتہ)</label>
                 </div>
 
-                <div id="newPatFields" class="row g-2">
-                    <div class="col-12">
-                        <label class="form-label small fw-semibold" id="lblPatName">Patient Full Name *</label>
-                        <input type="text" name="new_patient_name" class="form-control form-control-sm" value="<?= e($prePatName) ?>" placeholder="Name">
-                    </div>
-                    <div class="col-md-4" id="newPatAgeWrap">
-                        <label class="form-label small fw-semibold">Age</label>
-                        <input type="number" name="new_patient_age" class="form-control form-control-sm" value="<?= (int)$prePatAge ?>" min="0" max="120">
-                    </div>
-                    <div class="col-md-4" id="newPatGenderWrap">
-                        <label class="form-label small fw-semibold">Gender</label>
-                        <select name="new_patient_gender" class="form-select form-select-sm">
-                            <?php foreach (['Male', 'Female', 'Other'] as $gd): ?>
-                            <option value="<?= $gd ?>" <?= $prePatGender === $gd ? 'selected' : '' ?>><?= $gd ?></option>
-                            <?php endforeach; ?>
-                        </select>
-                    </div>
-                    <div class="col-md-4" id="newPatBgWrap">
-                        <label class="form-label small fw-semibold">Blood Group</label>
-                        <select name="new_patient_blood_group" id="newPatBg" class="form-select form-select-sm">
-                            <option value="">Auto / Any</option>
-                            <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>" <?= $prePatBg === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
-                        </select>
-                    </div>
-                </div>
-
-                <!-- Hospital Name right below Blood Group & above Link Khata -->
-                <div class="mt-2" id="qiHospitalWrap">
-                    <label class="form-label small fw-semibold mb-1">Hospital Name (ہسپتال کا نام)</label>
-                    <select name="hospital_id" id="qiHospitalSelect" class="form-select form-select-sm mb-1">
-                        <option value="0">Walk-In / Direct Counter</option>
-                        <option value="__custom__">+ Type Custom Hospital Name (خود نام لکھیں)</option>
-                        <?php foreach ($hospitals as $hp):
-                            $hpDue = (float)($hp['due_balance'] ?? 0);
-                        ?><option value="<?= (int)$hp['id'] ?>" <?= $preHospId === (int)$hp['id'] ? 'selected' : '' ?>><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= $hpDue > 0 ? ' (Due: PKR ' . number_format($hpDue, 0) . ')' : '' ?></option><?php endforeach; ?>
-                    </select>
-                    <input type="text" name="custom_hospital_name" id="qiCustomHospital" class="form-control form-control-sm" placeholder="Or type hospital name directly (ہسپتال کا نام)">
-                </div>
-
-                <div id="newPatKhataWrap" class="mt-2">
-                    <div class="form-check">
-                        <input class="form-check-input" type="checkbox" name="link_existing_khata" id="chkLinkKhata" value="1" checked>
-                        <label class="form-check-label small text-primary fw-semibold" for="chkLinkKhata">
-                            Link to existing Khata if same Party/Phone already exists (پرانے کھاتے میں جوڑیں)
-                        </label>
-                    </div>
-                </div>
-
-                <div id="existingPatFields" class="d-none">
-                    <div class="mb-2">
-                        <button type="button" class="btn btn-sm btn-primary w-100 fw-semibold" id="btnToggleQuickParty">
-                            <i class="bi bi-plus-circle me-1"></i>Add New Hospital / Party
-                        </button>
-                    </div>
-
-                    <div id="quickAddPartyBox" class="border border-primary rounded p-2 mb-2 bg-primary-subtle <?= $openAddParty ? '' : 'd-none' ?>">
-                        <div class="small fw-bold text-primary mb-2"><i class="bi bi-hospital me-1"></i>Quick Add Hospital / Regular Party (نیا ہسپتال / مستقل پارٹی — کھاتہ)</div>
-                        <div class="row g-2 align-items-end">
-                            <div class="col-md-5">
-                                <label class="form-label small fw-semibold mb-1">Hospital / Party Name *</label>
-                                <input type="text" form="quickAddPartyForm" name="quick_party_name" id="quickPartyName" class="form-control form-control-sm" placeholder="e.g. City Hospital / Dr. Ali">
-                            </div>
-                            <div class="col-md-4">
-                                <label class="form-label small fw-semibold mb-1">Phone Number</label>
-                                <input type="text" form="quickAddPartyForm" name="quick_party_phone" class="form-control form-control-sm" placeholder="0300-1234567">
-                            </div>
-                            <div class="col-md-3 d-flex gap-1">
-                                <button type="submit" form="quickAddPartyForm" class="btn btn-sm btn-primary w-100 fw-semibold">Save &amp; Select</button>
-                            </div>
-                        </div>
-                    </div>
-
-                    <input type="text" class="form-control form-control-sm mb-2" placeholder="Search by Name, Phone, or Code..." data-filter-select="qiExistingPat">
-
+                <div id="existingPatFields" class="d-none mb-2">
+                    <input type="text" class="form-control form-control-sm mb-2" placeholder="Search registered patient or party by name or phone..." data-filter-select="qiExistingPat">
                     <select name="existing_patient_id" id="qiExistingPat" class="form-select form-select-sm">
-                        <option value="">-- Select Hospital / Regular Party / Existing Patient --</option>
+                        <option value="">-- Select Registered Patient (مریض منتخب کریں) --</option>
+                        <optgroup label="Registered Patients (مریض کھاتہ)">
+                        <?php foreach ($patients as $pt):
+                            $ptDue = (float)($pt['due_balance'] ?? 0);
+                            $ptKey = bbms_party_key_from_row((string)$pt['full_name'], $pt['contact_phone'] ?? '', (int)($pt['hospital_id'] ?? 0));
+                            $ptVal = 'P:' . (int)$pt['id'];
+                            $ptAgeStr = (!empty($pt['age_years']) && (int)$pt['age_years'] > 0) ? ((int)$pt['age_years'] . ' Y / ' . $pt['gender']) : (string)$pt['gender'];
+                        ?>
+                        <option value="<?= e($ptVal) ?>"
+                                <?= $preselectParty === $ptVal ? 'selected' : '' ?>
+                                data-type="patient"
+                                data-name="<?= e($pt['full_name']) ?>"
+                                data-code="<?= e($pt['patient_code']) ?>"
+                                data-age="<?= e((!empty($pt['age_years']) && (int)$pt['age_years'] > 0) ? (string)(int)$pt['age_years'] : '') ?>"
+                                data-gender="<?= e($pt['gender']) ?>"
+                                data-bg="<?= e($pt['blood_group']) ?>"
+                                data-bg-label="<?= e(format_blood_group($pt['blood_group'])) ?>"
+                                data-hosp="<?= (int)($pt['hospital_id'] ?? 0) ?>"
+                                data-hosp-name="<?= e($pt['hospital_name'] ?: 'Pvt Hospital') ?>"
+                                data-doctor="<?= e($pt['consultant_name'] ?? '') ?>"
+                                data-diag="<?= e($pt['diagnosis'] ?? '') ?>"
+                                data-phone="<?= e($pt['contact_phone'] ?? '') ?>"
+                                data-due="<?= e(number_format($ptDue, 2, '.', '')) ?>"
+                                data-khata="<?= e(url('pages/party_ledger.php?mode=patient&key=' . urlencode($ptKey))) ?>">
+                            <?= e($pt['full_name']) ?> [<?= e($pt['patient_code']) ?>] &bull; <?= e(format_blood_group($pt['blood_group'])) ?> (<?= e($ptAgeStr) ?>)<?= $pt['hospital_name'] ? ' &bull; ' . e($pt['hospital_name']) : '' ?><?= $pt['contact_phone'] ? ' &bull; ' . e($pt['contact_phone']) : '' ?><?= $ptDue > 0 ? ' &bull; Due: PKR ' . number_format($ptDue, 0) : '' ?>
+                        </option>
+                        <?php endforeach; ?>
+                        </optgroup>
                         <optgroup label="Hospitals / Regular Parties (ہسپتال / پارٹیز)">
                         <?php foreach ($hospitals as $hp):
-                            if ($hp['hospital_name'] === 'Walk-In / Direct Counter') continue;
+                            if ($hp['hospital_name'] === 'Walk-In / Direct Counter' || strcasecmp(trim((string)$hp['hospital_name']), 'Pvt Hospital') === 0) continue;
                             $hpDue = (float)($hp['due_balance'] ?? 0);
                             $hpVal = 'H:' . (int)$hp['id'];
                             $hpPhone = ($hp['contact_phone'] && $hp['contact_phone'] !== '—' && $hp['contact_phone'] !== '0000-0000000') ? $hp['contact_phone'] : '';
@@ -233,8 +250,10 @@ include __DIR__ . '/../includes/layout_start.php';
                         <option value="<?= e($hpVal) ?>"
                                 <?= $preselectParty === $hpVal ? 'selected' : '' ?>
                                 data-type="hospital"
+                                data-name="<?= e($hp['hospital_name']) ?>"
                                 data-bg=""
                                 data-hosp="<?= (int)$hp['id'] ?>"
+                                data-hosp-name="<?= e($hp['hospital_name']) ?>"
                                 data-due="<?= e(number_format($hpDue, 2, '.', '')) ?>"
                                 data-code="<?= e($hp['hospital_code']) ?>"
                                 data-khata="<?= e(url('pages/party_ledger.php?mode=hospital&key=' . (int)$hp['id'])) ?>">
@@ -242,149 +261,218 @@ include __DIR__ . '/../includes/layout_start.php';
                         </option>
                         <?php endforeach; ?>
                         </optgroup>
-                        <optgroup label="Existing Patients / Individual Buyers">
-                        <?php foreach ($patients as $pt):
-                            $ptDue = (float)($pt['due_balance'] ?? 0);
-                            $ptKey = bbms_party_key_from_row((string)$pt['full_name'], $pt['contact_phone'] ?? '', (int)($pt['hospital_id'] ?? 0));
-                            $ptVal = 'P:' . (int)$pt['id'];
-                        ?>
-                        <option value="<?= e($ptVal) ?>"
-                                <?= $preselectParty === $ptVal ? 'selected' : '' ?>
-                                data-type="patient"
-                                data-bg="<?= e($pt['blood_group']) ?>"
-                                data-hosp="<?= (int)($pt['hospital_id'] ?? 0) ?>"
-                                data-due="<?= e(number_format($ptDue, 2, '.', '')) ?>"
-                                data-code="<?= e($pt['patient_code']) ?>"
-                                data-khata="<?= e(url('pages/party_ledger.php?mode=buyer&key=' . urlencode($ptKey))) ?>">
-                            <?= e($pt['full_name']) ?> [<?= e($pt['patient_code']) ?>] (<?= e(format_blood_group($pt['blood_group'])) ?>)<?= $pt['contact_phone'] ? ' — ' . e($pt['contact_phone']) : '' ?><?= $pt['hospital_name'] ? ' • ' . e($pt['hospital_name']) : '' ?><?= $ptDue > 0 ? ' [Due: PKR ' . number_format($ptDue, 0) . ']' : '' ?>
-                        </option>
-                        <?php endforeach; ?>
-                        </optgroup>
                     </select>
                     <div id="qiPartyKhataBanner" class="alert alert-info py-2 px-3 small mt-2 mb-0 d-none d-flex justify-content-between align-items-center flex-wrap gap-2">
                         <div>
                             <i class="bi bi-journal-text me-1"></i>
-                            <strong>Khata Code:</strong> <code id="qiKhataCode"></code> &bull;
+                            <strong id="qiPreviewTitle"></strong> &bull;
+                            <strong>Code:</strong> <code id="qiKhataCode"></code> &bull;
                             <strong>Previous Due (سابقہ بقایا):</strong> <span id="qiKhataDue" class="fw-bold text-primary"></span>
                         </div>
                         <a href="#" id="qiKhataLink" target="_blank" class="btn btn-sm btn-primary py-0 px-2">View Khata / Collect</a>
                     </div>
                 </div>
 
-                <hr class="my-3">
-                <div class="row g-2">
+                <div id="newPatFields" class="row g-2">
+                    <div class="col-12">
+                        <label class="form-label small fw-semibold" id="lblPatName">Patient Full Name *</label>
+                        <input type="text" name="new_patient_name" id="qiNewPatName" class="form-control form-control-sm" value="<?= e($prePatName) ?>" placeholder="Patient full name">
+                    </div>
+                    <div class="col-6 col-md-4" id="newPatAgeWrap">
+                        <label class="form-label small fw-semibold">Age</label>
+                        <input type="number" name="new_patient_age" id="qiNewPatAge" class="form-control form-control-sm" value="<?= e($prePatAge) ?>" placeholder="Optional" min="0" max="120">
+                    </div>
+                    <div class="col-6 col-md-4" id="newPatGenderWrap">
+                        <label class="form-label small fw-semibold">Gender</label>
+                        <select name="new_patient_gender" id="qiNewPatGender" class="form-select form-select-sm" data-no-search="1">
+                            <?php foreach (['Male', 'Female', 'Other'] as $gd): ?>
+                            <option value="<?= $gd ?>" <?= $prePatGender === $gd ? 'selected' : '' ?>><?= $gd ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-4" id="newPatBgWrap">
+                        <label class="form-label small fw-semibold">Blood Group</label>
+                        <select name="new_patient_blood_group" id="newPatBg" class="form-select form-select-sm" data-no-search="1">
+                            <option value="">Auto from Bag</option>
+                            <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>" <?= $prePatBg === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="mt-2" id="qiHospitalWrap">
+                    <label class="form-label small fw-semibold mb-1">Hospital Name (ہسپتال کا نام)</label>
+                    <select name="hospital_id" id="qiHospitalSelect" class="form-select form-select-sm mb-1">
+                        <option value="0">Pvt Hospital</option>
+                        <option value="__custom__">+ Add New Hospital (ہسپتال شامل کریں)</option>
+                        <?php foreach ($hospitals as $hp):
+                            if (strcasecmp(trim((string)$hp['hospital_name']), 'Pvt Hospital') === 0 || strcasecmp(trim((string)$hp['hospital_name']), 'Walk-In / Direct Counter') === 0) continue;
+                            $hpDue = (float)($hp['due_balance'] ?? 0);
+                        ?><option value="<?= (int)$hp['id'] ?>" <?= $preHospId === (int)$hp['id'] ? 'selected' : '' ?>><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= $hpDue > 0 ? ' (Due: PKR ' . number_format($hpDue, 0) . ')' : '' ?></option><?php endforeach; ?>
+                    </select>
+                    <div id="qiCustomHospWrap" class="d-none mt-1">
+                        <div class="input-group input-group-sm">
+                            <input type="text" name="custom_hospital_name" id="qiCustomHospital" class="form-control form-control-sm border-primary" placeholder="Type new hospital name (e.g. GMHS)">
+                            <button type="button" id="btnQuickSaveHosp" class="btn btn-primary fw-semibold">+ Add</button>
+                        </div>
+                        <small class="text-muted">Click <strong>+ Add</strong> to save hospital now (or it auto-saves when you Issue).</small>
+                    </div>
+                </div>
+
+                <div id="newPatKhataWrap" class="mt-2 d-flex justify-content-between align-items-center flex-wrap gap-2">
+                    <div class="form-check mb-0">
+                        <input class="form-check-input" type="checkbox" name="link_existing_khata" id="chkLinkKhata" value="1" checked>
+                        <label class="form-check-label small text-primary fw-semibold" for="chkLinkKhata">
+                            Link to existing Patient Khata if same Name/Phone already exists (مریض کے کھاتے میں جوڑیں)
+                        </label>
+                    </div>
+                    <button type="button" id="btnQuickSavePatient" class="btn btn-sm btn-success fw-semibold">
+                        <i class="bi bi-person-plus-fill me-1"></i>+ Add Patient to Khata
+                    </button>
+                </div>
+
+                <div class="row g-2 mt-2">
                     <div class="col-md-4" id="qiDoctorWrap">
-                        <label class="form-label small fw-semibold">Doctor / Attendant</label>
-                        <input type="text" name="doctor_name" class="form-control form-control-sm" value="<?= e($preDoctor) ?>">
+                        <label class="form-label small fw-semibold mb-1">Doctor / Attendant</label>
+                        <input type="text" name="doctor_name" id="qiDoctorIn" class="form-control form-control-sm" value="<?= e($preDoctor) ?>">
                     </div>
                     <div class="col-md-4" id="newPatDiagWrap">
-                        <label class="form-label small fw-semibold">Diagnosis / Sale Note</label>
-                        <input type="text" name="new_diagnosis" class="form-control form-control-sm" value="<?= e($preDiag) ?>" placeholder="e.g. Surgery / Anemia / Direct Sale">
+                        <label class="form-label small fw-semibold mb-1">Diagnosis / Note</label>
+                        <input type="text" name="new_diagnosis" id="qiNewDiag" class="form-control form-control-sm" value="<?= e($preDiag) ?>" placeholder="e.g. Surgery / Anemia">
                     </div>
                     <div class="col-md-4" id="qiRemarksWrap">
-                        <label class="form-label small fw-semibold">Remarks</label>
+                        <label class="form-label small fw-semibold mb-1">Remarks</label>
                         <input type="text" name="notes" class="form-control form-control-sm" value="<?= e($preRemarks) ?>" placeholder="Optional note">
                     </div>
                 </div>
             </div>
 
-            <!-- OPTION 2 (Moved directly underneath Option 1) -->
-            <div class="bbms-card p-3 mb-3">
+            <!-- 2. SELECTED BLOOD BAG(S) & DONOR DETAILS FOR REPORT -->
+            <div class="bbms-card p-3 mb-3 border-primary-subtle">
                 <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
-                    <label class="fw-bold small mb-0">2. Select Available Blood Bag(s) to Issue / Sell (<?= count($availableUnits) ?> Ready)</label>
-                    <div class="d-flex gap-1">
-                        <select id="filterBagBg" class="form-select form-select-sm" style="width:120px;">
-                            <option value="">All Groups</option>
-                            <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>" <?= $prePatBg === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
-                            <option value="FFP">FFP</option>
-                        </select>
-                        <input type="text" id="filterBagTxt" class="form-control form-control-sm" style="width:150px;" placeholder="Bag # / Comp...">
+                    <div>
+                        <label class="fw-bold small text-primary mb-0"><i class="bi bi-droplet-fill me-1"></i>2. Selected Blood Bag(s) &amp; Donor Details (ڈونر اور بیگ کی تفصیل)</label>
+                        <span class="badge bg-primary-subtle text-primary ms-1"><?= count($availableUnits) ?> In Stock</span>
                     </div>
-                </div>
-                <div class="table-responsive" style="max-height: 360px; overflow-y: auto;">
-                    <table class="table table-sm table-hover align-middle mb-0 small" id="availBagsTable">
-                        <thead class="table-light sticky-top">
-                            <tr>
-                                <th style="width:32px;">Pick</th>
-                                <th>Bag #</th>
-                                <th>Group</th>
-                                <th>Component</th>
-                                <th>Screening</th>
-                                <th>Expiry</th>
-                                <th class="text-end">Rate</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <?php foreach ($availableUnits as $au): $dispBag = bbms_display_bag_no($au['barcode']); $isPreUnit = ($preselectUnitId > 0 && (int)$au['id'] === $preselectUnitId); ?>
-                            <tr class="bag-row<?= $isPreUnit ? ' table-primary' : '' ?>" data-bg="<?= e($au['_bg']) ?>" data-search="<?= e(strtolower(($dispBag !== '' ? $dispBag : 'no bag') . ' ' . $au['_bg'] . ' ' . format_blood_group($au['_bg']) . ' ' . $au['comp_code'] . ' ' . $au['_method'])) ?>">
-                                <td>
-                                    <input type="checkbox" class="form-check-input bag-chk" name="unit_ids[]" value="<?= (int)$au['id'] ?>" <?= $isPreUnit ? 'checked' : '' ?>
-                                           data-price="<?= e($au['_price']) ?>"
-                                           data-bg="<?= e($au['_bg']) ?>"
-                                           data-comp="<?= e($au['comp_code']) ?>"
-                                           data-bagno="<?= e($au['_bag_no']) ?>"
-                                           data-donor-name="<?= e($au['_donor_name']) ?>"
-                                           data-donor-age="<?= e($au['_donor_age']) ?>"
-                                           data-donor-sex="<?= e($au['_donor_sex']) ?>"
-                                           data-donor-agesex="<?= e($au['_donor_age_sex']) ?>">
-                                </td>
-                                <td><?= $dispBag !== '' ? '<code>' . e($dispBag) . '</code>' : '<span class="text-muted">—</span>' ?></td>
-                                <td><?= blood_group_badge($au['_bg']) ?></td>
-                                <td><?= e($au['comp_code']) ?> <span class="text-muted">(<?= (int)$au['volume_ml'] ?>mL)</span></td>
-                                <td><span class="badge bg-light text-dark border"><?= e($au['_method']) ?></span></td>
-                                <td><?= e(format_date($au['expiry_date'])) ?></td>
-                                <td class="text-end fw-semibold"><?= number_format($au['_price'], 0) ?></td>
-                            </tr>
-                            <?php endforeach; ?>
-                            <?php if (empty($availableUnits)): ?>
-                            <tr><td colspan="7" class="text-center text-muted py-4">No available blood bags in stock. Donate or buy stock first.</td></tr>
-                            <?php endif; ?>
-                        </tbody>
-                    </table>
+                    <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2 fw-semibold" id="btnToggleStockPicker">
+                        <i class="bi bi-list-check me-1"></i><?= $preCheckedUnitsCount > 0 ? 'Pick / Add More Bags from Stock' : 'Hide Stock Bag Picker' ?>
+                    </button>
                 </div>
 
-                <!-- Selected Bag / Donor Details (Editable per checked bag for Cross Match Report) -->
-                <div id="selectedBagsDetailWrap" class="border border-primary-subtle rounded p-2 mt-3 bg-light d-none">
-                    <div class="small fw-bold text-primary mb-2">
-                        <i class="bi bi-pencil-square me-1"></i>Donor &amp; Bag Details for Report (ڈونر اور بیگ کی تفصیل — ایڈٹ کریں)
-                    </div>
+                <!-- Selected Bag Cards (Auto-populated for every checked bag; editable for Cross Match Report) -->
+                <div id="selectedBagsDetailWrap" class="mb-2 <?= $preCheckedUnitsCount > 0 ? '' : 'd-none' ?>">
                     <div id="selectedBagsDetailList" class="d-flex flex-column gap-2"></div>
                 </div>
 
-                <!-- Cross Match Option & Receiver Details inside/below Option 2 -->
-                <div class="border-top mt-3 pt-3">
-                    <label class="form-label fw-bold small mb-2">Cross Match Option (کراس میچ)</label>
-                    <div class="btn-group w-100 mb-3" role="group">
-                        <input type="radio" class="btn-check" name="crossmatch_mode" id="xmCompat" value="compatible" checked>
-                        <label class="btn btn-sm btn-outline-success fw-semibold" for="xmCompat">
-                            <i class="bi bi-check2-circle me-1"></i>Cross Match Compatible
-                        </label>
-                        <input type="radio" class="btn-check" name="crossmatch_mode" id="xmWithout" value="without">
-                        <label class="btn btn-sm btn-outline-warning fw-semibold text-dark" for="xmWithout">
-                            <i class="bi bi-exclamation-circle me-1"></i>Without Cross Match
-                        </label>
+                <!-- Available Bags Picker Table (Auto-collapsed when bags came preselected from Inventory) -->
+                <div id="qiStockPickerWrap" class="<?= $preCheckedUnitsCount > 0 ? 'd-none border-top pt-2 mt-2' : '' ?>">
+                    <div class="d-flex gap-1 flex-wrap justify-content-end mb-2">
+                        <select id="filterBagBg" class="form-select form-select-sm" style="width:125px;" data-no-search="1">
+                            <option value="">All Groups</option>
+                            <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>" <?= ($preCheckedUnitsCount === 0 && $prePatBg === $bg) ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
+                            <option value="FFP">FFP</option>
+                        </select>
+                        <input type="text" id="filterBagTxt" class="form-control form-control-sm" style="width:160px;" placeholder="Search Bag # / Comp...">
                     </div>
-                    <div class="row g-2">
-                        <div class="col-md-6">
-                            <label class="form-label small fw-semibold mb-1">Received By (Name)</label>
-                            <input type="text" name="received_by" class="form-control form-control-sm" placeholder="Receiver full name (blank = patient/party)">
-                        </div>
-                        <div class="col-md-6">
-                            <label class="form-label small fw-semibold mb-1">Receiver Phone</label>
-                            <input type="text" name="receiver_phone" class="form-control form-control-sm" value="<?= e($preRecvPhone) ?>" placeholder="0300-...">
+                    <div class="table-responsive" style="max-height: 320px; overflow-y: auto;">
+                        <table class="table table-sm table-hover align-middle mb-0 small" id="availBagsTable">
+                            <thead class="table-light sticky-top">
+                                <tr>
+                                    <th style="width:32px;">Pick</th>
+                                    <th>Bag #</th>
+                                    <th>Group</th>
+                                    <th>Component</th>
+                                    <th>Screening</th>
+                                    <th>Expiry</th>
+                                    <th class="text-end">Rate</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <?php foreach ($availableUnits as $au): $dispBag = bbms_display_bag_no($au['barcode']); $isPreUnit = (!empty($preselectUnitIds) && in_array((int)$au['id'], $preselectUnitIds, true)); ?>
+                                <tr class="bag-row<?= $isPreUnit ? ' table-primary' : '' ?>" data-bg="<?= e($au['_bg']) ?>" data-search="<?= e(strtolower(($dispBag !== '' ? $dispBag : 'no bag') . ' ' . $au['_bg'] . ' ' . format_blood_group($au['_bg']) . ' ' . $au['comp_code'] . ' ' . $au['_method'])) ?>">
+                                    <td>
+                                        <input type="checkbox" class="form-check-input bag-chk" name="unit_ids[]" value="<?= (int)$au['id'] ?>" <?= $isPreUnit ? 'checked' : '' ?>
+                                               data-price="<?= e($au['_price']) ?>"
+                                               data-bg="<?= e($au['_bg']) ?>"
+                                               data-comp="<?= e($au['comp_code']) ?>"
+                                               data-bagno="<?= e($au['_bag_no']) ?>"
+                                               data-donor-name="<?= e($au['_donor_name']) ?>"
+                                               data-donor-age="<?= e($au['_donor_age']) ?>"
+                                               data-donor-sex="<?= e($au['_donor_sex']) ?>"
+                                               data-donor-agesex="<?= e($au['_donor_age_sex']) ?>">
+                                    </td>
+                                    <td><?= $dispBag !== '' ? '<code>' . e($dispBag) . '</code>' : '<span class="text-muted">—</span>' ?></td>
+                                    <td><?= blood_group_badge($au['_bg']) ?></td>
+                                    <td><?= e($au['comp_code']) ?> <span class="text-muted">(<?= (int)$au['volume_ml'] ?>mL)</span></td>
+                                    <td><span class="badge bg-light text-dark border"><?= e($au['_method']) ?></span></td>
+                                    <td><?= e(format_date($au['expiry_date'])) ?></td>
+                                    <td class="text-end fw-semibold"><?= number_format($au['_price'], 0) ?></td>
+                                </tr>
+                                <?php endforeach; ?>
+                                <?php if (empty($availableUnits)): ?>
+                                <tr><td colspan="7" class="text-center text-muted py-4">No available blood bags in stock. Donate or buy stock first.</td></tr>
+                                <?php endif; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 3. OPTIONAL CONSUMABLES USED -->
+            <div class="bbms-card p-3 mb-3">
+                <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+                    <label class="fw-bold small mb-0"><i class="bi bi-box2-heart text-primary me-1"></i>3. Consumables Used (Optional — اگر کٹس یا بیگ استعمال ہوئے ہوں)</label>
+                    <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2" id="btnQiAutoCons">Fill 1x Kits</button>
+                </div>
+                <div class="row g-2">
+                    <?php foreach ($consumables as $ci):
+                        $cId = (int)$ci['id'];
+                        $cQty = (int)$ci['quantity'];
+                    ?>
+                    <div class="col-6 col-sm-4 col-md-2">
+                        <div class="border rounded p-2 bg-light-subtle h-100 text-center">
+                            <div class="small fw-semibold text-truncate" title="<?= e($ci['item_name']) ?>"><?= e($ci['item_name']) ?></div>
+                            <div class="text-muted mb-1" style="font-size:0.68rem;">Stock: <strong class="<?= $cQty > 0 ? 'text-success' : 'text-danger' ?>"><?= $cQty ?></strong></div>
+                            <input type="number" name="consumable_qty[<?= $cId ?>]" class="form-control form-control-sm text-center cons-qty-in" data-avail="<?= $cQty ?>" value="0" min="0" max="<?= max(0, $cQty) ?>">
                         </div>
                     </div>
+                    <?php endforeach; ?>
                 </div>
             </div>
         </div>
 
-        <!-- RIGHT COLUMN: 3. Billing Summary (Moved to Option 2's place) + Recent Issues -->
+        <!-- RIGHT COLUMN: 4. Cross Match & Receiver + 5. Billing & Payment + Recent Issues -->
         <div class="col-lg-5">
-            <!-- OPTION 3 -->
             <div class="bbms-card p-3 mb-3">
-                <div class="fw-bold small mb-2">3. Billing Summary (ریٹس کے مطابق بل)</div>
+                <div class="fw-bold small mb-2">4. Cross Match &amp; Receiver Details</div>
+                <div class="btn-group w-100 mb-3" role="group">
+                    <input type="radio" class="btn-check" name="crossmatch_mode" id="xmCompat" value="compatible" checked>
+                    <label class="btn btn-sm btn-outline-success fw-semibold" for="xmCompat">
+                        <i class="bi bi-check2-circle me-1"></i>Cross Match Compatible
+                    </label>
+                    <input type="radio" class="btn-check" name="crossmatch_mode" id="xmWithout" value="without">
+                    <label class="btn btn-sm btn-outline-warning fw-semibold text-dark" for="xmWithout">
+                        <i class="bi bi-exclamation-circle me-1"></i>Without Cross Match
+                    </label>
+                </div>
+                <div class="row g-2 mb-3">
+                    <div class="col-12 col-sm-4">
+                        <label class="form-label small fw-semibold mb-1">Received By</label>
+                        <input type="text" name="received_by" class="form-control form-control-sm" placeholder="Blank = Patient">
+                    </div>
+                    <div class="col-6 col-sm-4">
+                        <label class="form-label small fw-semibold mb-1">Relation</label>
+                        <input type="text" name="receiver_relation" class="form-control form-control-sm" placeholder="Optional (e.g. Son)">
+                    </div>
+                    <div class="col-6 col-sm-4">
+                        <label class="form-label small fw-semibold mb-1">Receiver Phone</label>
+                        <input type="text" name="receiver_phone" id="qiRecvPhone" class="form-control form-control-sm" value="<?= e($preRecvPhone) ?>" placeholder="0300-...">
+                    </div>
+                </div>
+
+                <hr class="my-2">
+                <div class="fw-bold small mb-2">5. Billing &amp; Payment (چارجز اور وصولی)</div>
                 <div class="d-flex justify-content-between small mb-1"><span>Selected Bags:</span><strong id="sumCount">0</strong></div>
-                <div class="d-flex justify-content-between small mb-2"><span>Subtotal:</span><strong id="sumSubtotal">0.00</strong></div>
+                <div class="d-flex justify-content-between small mb-2"><span>Estimated Rate:</span><strong id="sumSubtotal">0.00</strong></div>
                 <div class="row g-2 mb-2">
                     <div class="col-6">
                         <label class="form-label small mb-0">Discount</label>
@@ -392,7 +480,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     </div>
                     <div class="col-6">
                         <label class="form-label small mb-0">Payment Method</label>
-                        <select name="payment_method" id="inPayMethod" class="form-select form-select-sm">
+                        <select name="payment_method" id="inPayMethod" class="form-select form-select-sm" data-no-search="1">
                             <?php foreach ($paymentMethods as $pm):
                                 $pmLabel = $pm['item_label'];
                                 $pmText = (strcasecmp($pmLabel, 'Due') === 0) ? 'Due — Receivable (رقم لینی ہے)' : $pmLabel;
@@ -420,13 +508,13 @@ include __DIR__ . '/../includes/layout_start.php';
                     </button>
                     <div class="row g-2">
                         <div class="col-6">
-                            <button type="submit" name="submit_action" value="issue_bill" class="btn btn-dark btn-sm w-100 fw-semibold py-2">
-                                <i class="bi bi-receipt me-1"></i>Issue &amp; Print Bill
+                            <button type="submit" name="submit_action" value="issue_only" class="btn btn-outline-secondary btn-sm w-100 fw-semibold py-2">
+                                <i class="bi bi-check2-circle me-1"></i>Save / Issue Only
                             </button>
                         </div>
                         <div class="col-6">
-                            <button type="submit" name="submit_action" value="issue_only" class="btn btn-outline-secondary btn-sm w-100 fw-semibold py-2">
-                                <i class="bi bi-check2-circle me-1"></i>Save / Issue Only
+                            <button type="submit" name="submit_action" value="issue_bill" class="btn btn-dark btn-sm w-100 fw-semibold py-2">
+                                <i class="bi bi-receipt me-1"></i>Print Bill
                             </button>
                         </div>
                     </div>
@@ -450,7 +538,7 @@ include __DIR__ . '/../includes/layout_start.php';
                                 <td>
                                     <?= format_money($ri['total_amount'] ?? 0) ?>
                                     <?php if ((float)($ri['balance_amount'] ?? 0) > 0): ?>
-                                    <div><span class="badge bg-primary-subtle text-primary border border-primary-subtle">Receivable Due: <?= number_format((float)$ri['balance_amount'], 0) ?></span></div>
+                                    <div><span class="badge bg-primary-subtle text-primary border border-primary-subtle">Due: <?= number_format((float)$ri['balance_amount'], 0) ?></span></div>
                                     <?php endif; ?>
                                 </td>
                                 <td>
@@ -479,49 +567,44 @@ document.addEventListener("DOMContentLoaded", function(){
     const exBox = document.getElementById("existingPatFields");
     const newDiagWrap = document.getElementById("newPatDiagWrap");
     const newKhataWrap = document.getElementById("newPatKhataWrap");
-    function syncPatMode() {
-        const isEx = pmEx.checked;
-        exBox.classList.toggle("d-none", !isEx);
-        newBox.classList.toggle("d-none", isEx);
-        if (newKhataWrap) newKhataWrap.classList.toggle("d-none", isEx);
-        if (newDiagWrap) newDiagWrap.classList.toggle("d-none", isEx);
-    }
-    [pmNew, pmEx].forEach(el => { if (el) el.addEventListener("change", syncPatMode); });
-    syncPatMode();
-
-    const btnToggleQuickParty = document.getElementById("btnToggleQuickParty");
-    const quickAddPartyBox = document.getElementById("quickAddPartyBox");
-    const quickPartyName = document.getElementById("quickPartyName");
-    if (btnToggleQuickParty && quickAddPartyBox) {
-        btnToggleQuickParty.addEventListener("click", function(){
-            const willOpen = quickAddPartyBox.classList.contains("d-none");
-            quickAddPartyBox.classList.toggle("d-none");
-            if (willOpen && quickPartyName) quickPartyName.focus();
-        });
-    }
-
-    // Hospital custom name UX helper
+    const newPatName = document.getElementById("qiNewPatName");
+    const newPatAge = document.getElementById("qiNewPatAge");
+    const newPatGender = document.getElementById("qiNewPatGender");
+    const patBg = document.getElementById("newPatBg");
+    const docInput = document.getElementById("qiDoctorIn");
+    const newDiag = document.getElementById("qiNewDiag");
+    const recvPhone = document.getElementById("qiRecvPhone");
+    const existingPatSel = document.getElementById("qiExistingPat");
     const hospSel = document.getElementById("qiHospitalSelect");
     const hospCustom = document.getElementById("qiCustomHospital");
-    hospSel.addEventListener("change", function(){
-        if (this.value === "__custom__") {
-            hospCustom.focus();
-            hospCustom.classList.add("border-primary");
-        } else {
-            hospCustom.classList.remove("border-primary");
-            if (this.value !== "0") hospCustom.value = "";
-        }
-    });
-    hospCustom.addEventListener("input", function(){
-        if (this.value.trim() !== "") {
-            hospSel.value = "__custom__";
-            hospSel.dispatchEvent(new Event("bbms:sync"));
-        }
-    });
-
+    const hospCustomWrap = document.getElementById("qiCustomHospWrap");
+    const btnQuickHosp = document.getElementById("btnQuickSaveHosp");
+    const btnQuickPat = document.getElementById("btnQuickSavePatient");
     const bgFilter = document.getElementById("filterBagBg");
     const txtFilter = document.getElementById("filterBagTxt");
+    let wasAutoFilled = false;
+
+    function setHospitalByIdOrName(hospIdStr, hospNameStr) {
+        if (!hospSel) return;
+        let matched = false;
+        if (hospIdStr && parseInt(hospIdStr, 10) > 0) {
+            for (const o of hospSel.options) {
+                if (o.value === String(hospIdStr)) { hospSel.value = o.value; matched = true; break; }
+            }
+        }
+        if (!matched && hospNameStr && hospNameStr.toLowerCase() !== "pvt hospital" && hospNameStr.toLowerCase() !== "walk-in / direct counter") {
+            hospSel.value = "__custom__";
+            if (hospCustom) hospCustom.value = hospNameStr;
+        } else if (!matched) {
+            hospSel.value = "0";
+            if (hospCustom) hospCustom.value = "";
+        }
+        hospSel.dispatchEvent(new Event("bbms:sync"));
+        syncHospInput();
+    }
+
     function filterBags() {
+        if (!bgFilter || !txtFilter) return;
         const bg = bgFilter.value;
         const q = txtFilter.value.trim().toLowerCase();
         document.querySelectorAll("#availBagsTable tr.bag-row").forEach(function(tr){
@@ -530,51 +613,242 @@ document.addEventListener("DOMContentLoaded", function(){
             tr.style.display = (okBg && okTxt) ? "" : "none";
         });
     }
-    bgFilter.addEventListener("change", filterBags);
-    txtFilter.addEventListener("input", filterBags);
-    if (bgFilter.value) {
-        const hasMatch = Array.from(document.querySelectorAll("#availBagsTable tr.bag-row")).some(tr => tr.getAttribute("data-bg") === bgFilter.value);
-        if (hasMatch) {
-            filterBags();
-        } else {
-            bgFilter.value = "";
-        }
-    }
 
-    document.getElementById("newPatBg").addEventListener("change", function(){
-        if (this.value) { bgFilter.value = this.value; filterBags(); }
-    });
-    const existingPatSel = document.getElementById("qiExistingPat");
-    existingPatSel.addEventListener("change", function(){
-        const opt = this.options[this.selectedIndex];
-        const pType = opt ? (opt.getAttribute("data-type") || "") : "";
-        const bg = opt ? (opt.getAttribute("data-bg") || "") : "";
-        if (pType === "hospital") {
-            bgFilter.value = "";
-            filterBags();
-        } else if (bg) {
-            bgFilter.value = bg;
-            filterBags();
-        }
-        const hospId = opt ? (opt.getAttribute("data-hosp") || "") : "";
-        if (hospId && parseInt(hospId, 10) > 0 && hospSel) {
-            hospSel.value = hospId;
-            hospCustom.value = "";
-            hospCustom.classList.remove("border-primary");
-        }
+    function fillExistingPatientPreview() {
         const banner = document.getElementById("qiPartyKhataBanner");
-        if (banner && opt && opt.value) {
+        if (!existingPatSel || !existingPatSel.value) {
+            if (banner) banner.classList.add("d-none");
+            return;
+        }
+        const opt = existingPatSel.options[existingPatSel.selectedIndex];
+        if (!opt) return;
+        const pType = opt.getAttribute("data-type") || "";
+        const bg = opt.getAttribute("data-bg") || "";
+        if (pType === "hospital") {
+            if (bgFilter) { bgFilter.value = ""; filterBags(); }
+        } else if (bg && document.querySelectorAll(".bag-chk:checked").length === 0) {
+            if (bgFilter) { bgFilter.value = bg; filterBags(); }
+        }
+        if (banner) {
+            document.getElementById("qiPreviewTitle").textContent = opt.getAttribute("data-name") || "";
             document.getElementById("qiKhataCode").textContent = opt.getAttribute("data-code") || "";
             const dueVal = parseFloat(opt.getAttribute("data-due") || "0");
             document.getElementById("qiKhataDue").textContent = "PKR " + dueVal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
             document.getElementById("qiKhataLink").href = opt.getAttribute("data-khata") || "#";
             banner.classList.remove("d-none");
-        } else if (banner) {
-            banner.classList.add("d-none");
         }
-    });
-    if (existingPatSel.value) {
-        existingPatSel.dispatchEvent(new Event("change"));
+        const hospId = opt.getAttribute("data-hosp") || "";
+        const hospName = opt.getAttribute("data-hosp-name") || "";
+        if (hospId && parseInt(hospId, 10) > 0) setHospitalByIdOrName(hospId, hospName);
+        if (pType === "patient") {
+            if (newPatName) newPatName.value = opt.getAttribute("data-name") || "";
+            if (newPatAge) newPatAge.value = opt.getAttribute("data-age") || "";
+            if (newPatGender) newPatGender.value = opt.getAttribute("data-gender") || "Male";
+            if (patBg && bg) patBg.value = bg;
+            if (docInput && opt.getAttribute("data-doctor")) docInput.value = opt.getAttribute("data-doctor");
+            if (newDiag && opt.getAttribute("data-diag")) newDiag.value = opt.getAttribute("data-diag");
+            if (recvPhone && !recvPhone.value && opt.getAttribute("data-phone")) recvPhone.value = opt.getAttribute("data-phone");
+            wasAutoFilled = true;
+        }
+    }
+
+    function syncPatMode() {
+        const isEx = pmEx && pmEx.checked;
+        if (exBox) exBox.classList.toggle("d-none", !isEx);
+        if (newBox) newBox.classList.toggle("d-none", isEx);
+        if (newKhataWrap) newKhataWrap.classList.toggle("d-none", isEx);
+        if (newDiagWrap) newDiagWrap.classList.toggle("d-none", isEx);
+        if (newPatName) newPatName.required = !isEx;
+        if (existingPatSel) existingPatSel.required = isEx;
+        if (isEx) {
+            fillExistingPatientPreview();
+        } else if (wasAutoFilled) {
+            if (newPatName) newPatName.value = "";
+            if (newPatAge) newPatAge.value = "";
+            if (newPatGender) newPatGender.value = "Male";
+            if (patBg) patBg.value = "";
+            if (newDiag) newDiag.value = "";
+            setHospitalByIdOrName("0", "Pvt Hospital");
+            if (docInput) docInput.value = "Attending Physician";
+            wasAutoFilled = false;
+        }
+    }
+    [pmNew, pmEx].forEach(el => { if (el) el.addEventListener("change", syncPatMode); });
+    if (existingPatSel) existingPatSel.addEventListener("change", fillExistingPatientPreview);
+    syncPatMode();
+
+    function syncHospInput() {
+        const isCustom = hospSel && hospSel.value === "__custom__";
+        if (hospCustomWrap) hospCustomWrap.classList.toggle("d-none", !isCustom);
+        if (hospCustom) {
+            hospCustom.required = isCustom;
+            if (!isCustom) hospCustom.value = "";
+        }
+    }
+    if (hospSel) {
+        hospSel.addEventListener("change", function(){
+            syncHospInput();
+            if (this.value === "__custom__" && hospCustom) hospCustom.focus();
+        });
+    }
+    if (btnQuickHosp) {
+        btnQuickHosp.addEventListener("click", async function(){
+            const hName = (hospCustom ? hospCustom.value : "").trim();
+            if (!hName) { if (hospCustom) hospCustom.focus(); return; }
+            const origHtml = btnQuickHosp.innerHTML;
+            btnQuickHosp.disabled = true;
+            btnQuickHosp.textContent = "Saving...";
+            try {
+                const csrfInp = document.querySelector("#quickIssueForm input[name=\"csrf_token\"]");
+                const fd = new FormData();
+                fd.append("csrf_token", csrfInp ? csrfInp.value : "");
+                fd.append("action", "quick_add_hospital");
+                fd.append("hospital_name", hName);
+                const resp = await fetch(window.location.href, { method: "POST", body: fd });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok) throw new Error(data.error || "Unable to save hospital.");
+                let opt = hospSel.querySelector("option[value=\"" + data.id + "\"]");
+                if (!opt) {
+                    opt = document.createElement("option");
+                    opt.value = String(data.id);
+                    opt.textContent = data.hospital_name + " [" + data.hospital_code + "]";
+                    hospSel.appendChild(opt);
+                }
+                hospSel.value = String(data.id);
+                hospSel.dispatchEvent(new Event("bbms:sync"));
+                syncHospInput();
+                if (window.bbmsToast) window.bbmsToast("success", "Hospital \"" + data.hospital_name + "\" added & selected!");
+            } catch (err) {
+                if (window.bbmsToast) window.bbmsToast("danger", err.message || "Error adding hospital.");
+                else alert(err.message || "Error adding hospital.");
+            } finally {
+                btnQuickHosp.disabled = false;
+                btnQuickHosp.innerHTML = origHtml;
+            }
+        });
+    }
+    syncHospInput();
+
+    if (btnQuickPat) {
+        btnQuickPat.addEventListener("click", async function(){
+            const pName = newPatName ? newPatName.value.trim() : "";
+            let pBg = patBg ? patBg.value.trim() : "";
+            if (!pBg) {
+                const firstChk = document.querySelector(".bag-chk:checked");
+                if (firstChk) pBg = firstChk.getAttribute("data-bg") || "O+";
+            }
+            if (!pName) { if (newPatName) newPatName.focus(); if (window.bbmsToast) window.bbmsToast("warning", "Please enter Patient Full Name first."); return; }
+            if (!pBg) { if (patBg) patBg.focus(); if (window.bbmsToast) window.bbmsToast("warning", "Please select Patient Blood Group."); return; }
+            const origHtml = btnQuickPat.innerHTML;
+            btnQuickPat.disabled = true;
+            btnQuickPat.textContent = "Saving...";
+            try {
+                const csrfInp = document.querySelector("#quickIssueForm input[name=\"csrf_token\"]");
+                const linkChk = document.getElementById("chkLinkKhata");
+                const fd = new FormData();
+                fd.append("csrf_token", csrfInp ? csrfInp.value : "");
+                fd.append("action", "quick_add_patient");
+                fd.append("new_patient_name", pName);
+                fd.append("new_patient_age", newPatAge ? newPatAge.value : "");
+                fd.append("new_patient_gender", newPatGender ? newPatGender.value : "Male");
+                fd.append("new_patient_blood_group", pBg);
+                fd.append("hospital_id", hospSel ? hospSel.value : "0");
+                fd.append("custom_hospital_name", hospCustom ? hospCustom.value : "");
+                fd.append("doctor_name", docInput ? docInput.value : "");
+                fd.append("new_diagnosis", newDiag ? newDiag.value : "");
+                fd.append("receiver_phone", recvPhone ? recvPhone.value : "");
+                if (linkChk && linkChk.checked) fd.append("link_existing_khata", "1");
+
+                const resp = await fetch(window.location.href, { method: "POST", body: fd });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok || !data.patient) throw new Error(data.error || "Unable to save patient.");
+
+                if (data.hospital && data.hospital.id && data.hospital.hospital_name.toLowerCase() !== "pvt hospital") {
+                    const hIdStr = String(data.hospital.id);
+                    if (hospSel && !hospSel.querySelector("option[value=\"" + hIdStr + "\"]")) {
+                        const hOpt = document.createElement("option");
+                        hOpt.value = hIdStr;
+                        hOpt.textContent = data.hospital.hospital_name + " [" + data.hospital.hospital_code + "]";
+                        hospSel.appendChild(hOpt);
+                    }
+                    setHospitalByIdOrName(hIdStr, data.hospital.hospital_name);
+                }
+
+                const pt = data.patient;
+                const valKey = "P:" + pt.id;
+                let opt = existingPatSel ? existingPatSel.querySelector("option[value=\"" + valKey + "\"]") : null;
+                if (existingPatSel && !opt) {
+                    opt = document.createElement("option");
+                    opt.value = valKey;
+                    const patOptGroup = existingPatSel.querySelector("optgroup");
+                    if (patOptGroup) patOptGroup.insertBefore(opt, patOptGroup.firstChild);
+                    else existingPatSel.appendChild(opt);
+                }
+                if (opt) {
+                    const ageTxt = pt.age_years ? (pt.age_years + " Y / " + pt.gender) : pt.gender;
+                    opt.setAttribute("data-type", "patient");
+                    opt.setAttribute("data-name", pt.full_name || "");
+                    opt.setAttribute("data-code", pt.patient_code || "");
+                    opt.setAttribute("data-age", pt.age_years ? String(pt.age_years) : "");
+                    opt.setAttribute("data-gender", pt.gender || "Male");
+                    opt.setAttribute("data-bg", pt.blood_group || "");
+                    opt.setAttribute("data-bg-label", pt.blood_group_label || pt.blood_group || "");
+                    opt.setAttribute("data-hosp", String(pt.hospital_id || 0));
+                    opt.setAttribute("data-hosp-name", pt.hospital_name || "Pvt Hospital");
+                    opt.setAttribute("data-doctor", pt.consultant_name || "");
+                    opt.setAttribute("data-diag", pt.diagnosis || "");
+                    opt.setAttribute("data-phone", pt.contact_phone || "");
+                    opt.setAttribute("data-due", String((pt.due_balance || 0).toFixed ? (pt.due_balance || 0).toFixed(2) : pt.due_balance || "0.00"));
+                    opt.setAttribute("data-khata", "party_ledger.php?mode=patient");
+                    opt.textContent = pt.full_name + " [" + pt.patient_code + "] • " + (pt.blood_group_label || pt.blood_group) + " (" + ageTxt + ")" + (pt.hospital_name ? " • " + pt.hospital_name : "");
+                    existingPatSel.value = valKey;
+                    existingPatSel.dispatchEvent(new Event("bbms:sync"));
+                }
+                if (pmEx) {
+                    pmEx.checked = true;
+                    syncPatMode();
+                }
+                if (window.bbmsToast) window.bbmsToast("success", (pt.linked ? "Linked existing " : "Saved ") + "Patient \"" + pt.full_name + "\" [" + pt.patient_code + "] to Patient Khata!");
+            } catch (err) {
+                if (window.bbmsToast) window.bbmsToast("danger", err.message || "Error saving patient.");
+                else alert(err.message || "Error saving patient.");
+            } finally {
+                btnQuickPat.disabled = false;
+                btnQuickPat.innerHTML = origHtml;
+            }
+        });
+    }
+
+    const pickerWrap = document.getElementById("qiStockPickerWrap");
+    const btnTogglePicker = document.getElementById("btnToggleStockPicker");
+    if (btnTogglePicker && pickerWrap) {
+        btnTogglePicker.addEventListener("click", function(){
+            const isHidden = pickerWrap.classList.toggle("d-none");
+            this.innerHTML = "<i class=\"bi bi-list-check me-1\"></i>" + (isHidden ? "Pick / Add More Bags from Stock" : "Hide Stock Bag Picker");
+        });
+    }
+
+    if (bgFilter) bgFilter.addEventListener("change", filterBags);
+    if (txtFilter) txtFilter.addEventListener("input", filterBags);
+    if (bgFilter && bgFilter.value) {
+        const hasMatch = Array.from(document.querySelectorAll("#availBagsTable tr.bag-row")).some(tr => tr.getAttribute("data-bg") === bgFilter.value);
+        if (hasMatch) filterBags();
+        else bgFilter.value = "";
+    }
+    if (patBg) {
+        patBg.addEventListener("change", function(){
+            if (this.value && bgFilter) { bgFilter.value = this.value; filterBags(); }
+        });
+    }
+
+    const btnAutoCons = document.getElementById("btnQiAutoCons");
+    if (btnAutoCons) {
+        btnAutoCons.addEventListener("click", function(){
+            document.querySelectorAll(".cons-qty-in").forEach(inp => {
+                const avail = parseInt(inp.getAttribute("data-avail") || "0", 10);
+                inp.value = avail > 0 ? "1" : "0";
+            });
+        });
     }
 
     const discEl = document.getElementById("inDiscount");
@@ -589,11 +863,8 @@ document.addEventListener("DOMContentLoaded", function(){
         netEdited = true;
         const net = Math.max(0, parseFloat(netEl.value || "0"));
         const isDue = payMethodEl.value.toLowerCase().indexOf("due") !== -1;
-        if (isDue) {
-            paidEl.value = "0.00";
-        } else if (!paidEdited) {
-            paidEl.value = net.toFixed(2);
-        }
+        if (isDue) paidEl.value = "0.00";
+        else if (!paidEdited) paidEl.value = net.toFixed(2);
         updateDue();
     });
 
@@ -613,9 +884,7 @@ document.addEventListener("DOMContentLoaded", function(){
         const calcNet = Math.max(0, sub - disc);
         document.getElementById("sumCount").textContent = count;
         document.getElementById("sumSubtotal").textContent = sub.toFixed(2);
-        if (!netEdited) {
-            netEl.value = calcNet.toFixed(2);
-        }
+        if (!netEdited) netEl.value = calcNet.toFixed(2);
         const net = Math.max(0, parseFloat(netEl.value || "0"));
         const isDue = payMethodEl.value.toLowerCase().indexOf("due") !== -1;
         if (isDue) {
@@ -623,9 +892,7 @@ document.addEventListener("DOMContentLoaded", function(){
             paidEl.readOnly = true;
         } else {
             paidEl.readOnly = false;
-            if (!paidEdited) {
-                paidEl.value = net.toFixed(2);
-            }
+            if (!paidEdited) paidEl.value = net.toFixed(2);
         }
         updateDue();
     }
@@ -681,12 +948,28 @@ document.addEventListener("DOMContentLoaded", function(){
             const dBag = (draft.bag_no !== undefined) ? draft.bag_no : (cb.getAttribute("data-bagno") || "");
 
             const card = document.createElement("div");
-            card.className = "border rounded bg-white p-2";
+            card.className = "border rounded bg-light-subtle p-2";
             card.setAttribute("data-unit-card", uid);
 
             const hdr = document.createElement("div");
-            hdr.className = "small fw-semibold text-dark mb-1";
-            hdr.textContent = "Bag #" + (idx + 1) + " (" + comp + ")";
+            hdr.className = "d-flex justify-content-between align-items-center mb-2";
+            const badge = document.createElement("span");
+            badge.className = "badge bg-dark";
+            badge.textContent = "Donor / Bag #" + (idx + 1) + " (" + comp + ")";
+            const rmBtn = document.createElement("button");
+            rmBtn.type = "button";
+            rmBtn.className = "btn btn-sm btn-outline-danger py-0 px-2";
+            rmBtn.innerHTML = "<i class=\"bi bi-x-lg\"></i> Remove";
+            rmBtn.addEventListener("click", function(){
+                cb.checked = false;
+                const tr = cb.closest("tr");
+                if (tr) tr.classList.remove("table-primary");
+                netEdited = false;
+                recalcTotals();
+                syncSelectedBagsDetails();
+            });
+            hdr.appendChild(badge);
+            hdr.appendChild(rmBtn);
             card.appendChild(hdr);
 
             const row = document.createElement("div");
@@ -752,21 +1035,31 @@ document.addEventListener("DOMContentLoaded", function(){
         recalcTotals();
     });
     document.getElementById("availBagsTable").addEventListener("change", function(e){
-        if (e.target.classList.contains("bag-chk")) { netEdited = false; recalcTotals(); syncSelectedBagsDetails(); }
+        if (e.target.classList.contains("bag-chk")) {
+            const tr = e.target.closest("tr");
+            if (tr) tr.classList.toggle("table-primary", e.target.checked);
+            netEdited = false;
+            recalcTotals();
+            syncSelectedBagsDetails();
+        }
     });
     discEl.addEventListener("input", function(){ netEdited = false; recalcTotals(); });
 
-    // Allow clicking row to toggle checkbox
     document.getElementById("availBagsTable").addEventListener("click", function(e){
         const tr = e.target.closest("tr.bag-row");
         if (!tr || e.target.tagName === "INPUT") return;
         const cb = tr.querySelector(".bag-chk");
-        if (cb) { cb.checked = !cb.checked; netEdited = false; recalcTotals(); syncSelectedBagsDetails(); }
+        if (cb) {
+            cb.checked = !cb.checked;
+            tr.classList.toggle("table-primary", cb.checked);
+            netEdited = false;
+            recalcTotals();
+            syncSelectedBagsDetails();
+        }
     });
+
     if (document.querySelector(".bag-chk:checked")) {
         recalcTotals();
-        const firstCheckedRow = document.querySelector(".bag-chk:checked").closest("tr");
-        if (firstCheckedRow) firstCheckedRow.scrollIntoView({ block: "nearest" });
     }
     syncSelectedBagsDetails();
 });

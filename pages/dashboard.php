@@ -291,8 +291,17 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
     $html .= '<div class="fs-5 fw-bold my-1">' . $avail . ' <span class="small fw-normal text-muted">Bag' . ($avail === 1 ? '' : 's') . ' Ready</span></div>';
     $html .= '<div class="d-flex gap-1 mt-2">';
     $html .= '<a href="' . e(url('pages/inventory.php?blood_group=' . urlencode($bgCode) . '&status=Available')) . '" class="btn btn-sm btn-outline-dark flex-fill">Bags</a>';
-    if (has_perm('emergency_finder.view')) {
-        $html .= '<a href="' . e(url('pages/emergency_finder.php?blood_group=' . urlencode($bgCode))) . '" class="btn btn-sm btn-outline-danger flex-fill">Donors</a>';
+    if (has_perm('emergency_finder.view') || has_perm('donations.create')) {
+        $findHref = has_perm('emergency_finder.view')
+            ? url('pages/emergency_finder.php?blood_group=' . urlencode($bgCode))
+            : url('pages/quick_donate.php?blood_group=' . urlencode($bgCode));
+        $addHref = url('pages/quick_donate.php?blood_group=' . urlencode($bgCode));
+        $html .= '<button type="button" class="btn btn-sm btn-outline-danger flex-fill dash-donor-choice-btn"'
+            . ' data-bg-code="' . e($bgCode) . '"'
+            . ' data-bg-label="' . e(format_blood_group($bgCode)) . '"'
+            . ' data-find-url="' . e($findHref) . '"'
+            . ' data-add-url="' . e($addHref) . '"'
+            . ' data-bs-toggle="modal" data-bs-target="#dashDonorChoiceModal">Donors</button>';
     }
     $html .= '</div>';
     if (has_perm('inventory.create') || has_perm('issues.view')) {
@@ -640,9 +649,49 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
         </div>
     </div>
 </div>
+
+<!-- DONORS BUTTON CHOICE MODAL (Find Donor vs Add Donor) -->
+<div class="modal fade" id="dashDonorChoiceModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header py-2">
+                <h6 class="modal-title fw-bold"><i class="bi bi-people-fill text-danger me-2"></i>Donor Options &mdash; <span id="dashDonorModalBgLabel" class="text-danger"></span></h6>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body p-3">
+                <p class="small text-muted mb-3">Choose whether you want to search registered donors for emergency contact or register/bleed a new donor for this blood group:</p>
+                <div class="d-grid gap-2">
+                    <?php if (has_perm('emergency_finder.view')): ?>
+                    <a href="#" id="dashDonorGoFind" class="btn btn-outline-danger text-start p-3">
+                        <div class="fw-bold"><i class="bi bi-search-heart me-2"></i>Find Donor (ڈونر تلاش کریں)</div>
+                        <div class="small text-muted">Search active contactable donors on Emergency Donor &amp; Blood Finder</div>
+                    </a>
+                    <?php endif; ?>
+                    <?php if (has_perm('donations.create')): ?>
+                    <a href="#" id="dashDonorGoAdd" class="btn btn-blood text-start p-3">
+                        <div class="fw-bold"><i class="bi bi-person-plus-fill me-2"></i>Add Donor (نیا ڈونر درج کریں)</div>
+                        <div class="small text-white-50">Open Donor Entry (New Donor) to register or collect blood</div>
+                    </a>
+                    <?php endif; ?>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
 <?php
 $extra_scripts = '<script>
 document.addEventListener("DOMContentLoaded", function(){
+    const donorBgLabelEl = document.getElementById("dashDonorModalBgLabel");
+    const donorFindEl = document.getElementById("dashDonorGoFind");
+    const donorAddEl = document.getElementById("dashDonorGoAdd");
+    document.querySelectorAll(".dash-donor-choice-btn").forEach(function(btn){
+        btn.addEventListener("click", function(){
+            if (donorBgLabelEl) donorBgLabelEl.textContent = btn.getAttribute("data-bg-label") || "";
+            if (donorFindEl) donorFindEl.href = btn.getAttribute("data-find-url") || "#";
+            if (donorAddEl) donorAddEl.href = btn.getAttribute("data-add-url") || "#";
+        });
+    });
+
     const btnsWrap = document.getElementById("dashActFilterBtns");
     const searchInp = document.getElementById("dashActSearch");
     let curCat = "all";

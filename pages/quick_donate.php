@@ -186,6 +186,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $preselectDonorId = (int)($_GET['donor_id'] ?? 0);
+$preselectBg = trim((string)($_GET['blood_group'] ?? ''));
+if (!in_array($preselectBg, $bloodGroups, true)) {
+    $preselectBg = '';
+}
 $activeDonors = db_fetch_all("SELECT id, donor_code, full_name, mobile, blood_group, city, donor_type FROM donors WHERE is_deleted = 0 AND status = 'Active' AND donor_type != 'External Purchase' ORDER BY id DESC LIMIT 200");
 $recentPatients = db_fetch_all("SELECT id, patient_code, full_name, blood_group, contact_phone FROM patients WHERE is_deleted = 0 ORDER BY id DESC LIMIT 120");
 $recentRegistryDonors = db_fetch_all("SELECT id, donor_code, full_name, mobile, blood_group, city, registration_date FROM donors WHERE is_deleted = 0 AND donor_type = 'Grouping Only' ORDER BY id DESC LIMIT 8");
@@ -237,7 +241,7 @@ include __DIR__ . '/../includes/layout_start.php';
                                 <label class="form-label small fw-semibold">Blood Group *</label>
                                 <select name="new_blood_group" class="form-select">
                                     <option value="">-- Select --</option>
-                                    <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>"><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
+                                    <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>" <?= $preselectBg === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
                                 </select>
                             </div>
                             <div class="col-md-3">
