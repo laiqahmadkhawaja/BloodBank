@@ -55,10 +55,12 @@ $entries = db_fetch_all(
 $sumReceived = 0.0;
 $sumDue = 0.0;
 $sumShare = 0.0;
+$sumDrShare = 0.0;
 foreach ($entries as $r) {
     $sumReceived += (float)$r['received_amount'];
     $sumDue += (float)$r['due_amount'];
     $sumShare += (float)$r['share_amount'];
+    $sumDrShare += (float)($r['dr_share_amount'] ?? 0);
 }
 
 $page_title = 'Lab History & Search (' . count($entries) . ' Entries)';
@@ -152,8 +154,9 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
     <div class="col-6 col-md-3">
         <div class="bbms-stat-card p-2 px-3 border-danger-subtle">
-            <div class="small text-muted">Share (دینے ہیں)</div>
-            <div class="fs-5 fw-bold text-danger"><?= format_money($sumShare) ?></div>
+            <div class="small text-muted">Ref / Dr Shares (دینے ہیں)</div>
+            <div class="fs-5 fw-bold text-danger"><?= format_money($sumShare + $sumDrShare) ?></div>
+            <div class="text-muted" style="font-size:0.72rem;">Ref: <?= format_money($sumShare) ?> | Dr: <?= format_money($sumDrShare) ?></div>
         </div>
     </div>
 </div>
@@ -177,7 +180,8 @@ include __DIR__ . '/../includes/layout_start.php';
                     <th>Ref By / DR</th>
                     <th class="text-center">Status</th>
                     <th class="text-end">Due</th>
-                    <th class="text-end">Share</th>
+                    <th class="text-end">Ref Share</th>
+                    <th class="text-end">Dr Share</th>
                     <th class="text-end">Received</th>
                     <th class="bbms-no-print text-center">Day Sheet</th>
                 </tr>
@@ -185,6 +189,8 @@ include __DIR__ . '/../includes/layout_start.php';
             <tbody>
                 <?php foreach ($entries as $idx => $r):
                     $hasUnpaidShare = (float)$r['share_amount'] > 0.009 && empty($r['share_paid']);
+                    $drShVal = (float)($r['dr_share_amount'] ?? 0);
+                    $hasUnpaidDrShare = $drShVal > 0.009 && empty($r['dr_share_paid']);
                 ?>
                 <tr>
                     <td class="text-muted"><?= $idx + 1 ?></td>
@@ -212,6 +218,9 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td class="text-end <?= $hasUnpaidShare ? 'text-danger fw-semibold' : 'text-muted' ?>">
                         <?= (float)$r['share_amount'] > 0 ? format_money($r['share_amount']) . (!empty($r['share_paid']) ? ' ✓' : '') : '—' ?>
                     </td>
+                    <td class="text-end <?= $hasUnpaidDrShare ? 'text-danger fw-semibold' : 'text-muted' ?>">
+                        <?= $drShVal > 0 ? format_money($drShVal) . (!empty($r['dr_share_paid']) ? ' ✓' : '') : '—' ?>
+                    </td>
                     <td class="text-end fw-bold text-success"><?= format_money($r['received_amount']) ?></td>
                     <td class="bbms-no-print text-center">
                         <a href="<?= e(url('pages/lab_register.php?scope=day&date=' . urlencode($r['entry_date']))) ?>" class="btn btn-sm btn-outline-primary py-0 px-2">Open</a>
@@ -219,7 +228,7 @@ include __DIR__ . '/../includes/layout_start.php';
                 </tr>
                 <?php endforeach; ?>
                 <?php if (empty($entries)): ?>
-                <tr><td colspan="12" class="text-center text-muted py-4">No lab entries match these search filters.</td></tr>
+                <tr><td colspan="13" class="text-center text-muted py-4">No lab entries match these search filters.</td></tr>
                 <?php endif; ?>
             </tbody>
         </table>

@@ -70,6 +70,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $receivedAmt = max(0.0, round((float)($_POST['received_amount'] ?? 0), 2));
             $dueAmt = max(0.0, round((float)($_POST['due_amount'] ?? 0), 2));
             $shareAmt = max(0.0, round((float)($_POST['share_amount'] ?? 0), 2));
+            $drShareAmt = max(0.0, round((float)($_POST['dr_share_amount'] ?? 0), 2));
             $entryDate = bbms_parse_date($retDate, $todayStr) ?: $todayStr;
 
             if ($ptName === '' || $testProc === '') {
@@ -102,11 +103,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $entryDt = ($entryDate === $todayStr) ? date('Y-m-d H:i:s') : ($entryDate . ' ' . date('H:i:s'));
             $id = db_insert(
                 "INSERT INTO lab_test_entries
-                    (entry_date, entry_datetime, shift_id, slip_no, patient_name, age_sex, test_procedure, ref_by, dr_name, payment_status, total_fee, received_amount, due_amount, share_amount, created_by)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                [$entryDate, $entryDt, $linkShiftId, $slipNo, $ptName, $ageSex, $testProc, $refBy, $drName, $payStat, $totalFee, $receivedAmt, $dueAmt, $shareAmt, $uid]
+                    (entry_date, entry_datetime, shift_id, slip_no, patient_name, age_sex, test_procedure, ref_by, dr_name, payment_status, total_fee, received_amount, due_amount, share_amount, dr_share_amount, created_by)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [$entryDate, $entryDt, $linkShiftId, $slipNo, $ptName, $ageSex, $testProc, $refBy, $drName, $payStat, $totalFee, $receivedAmt, $dueAmt, $shareAmt, $drShareAmt, $uid]
             );
-            audit_log('LAB_ENTRY_ADDED', 'laboratory', $id, $slipNo, null, ['patient' => $ptName, 'test' => $testProc, 'received' => $receivedAmt, 'due' => $dueAmt, 'share' => $shareAmt]);
+            audit_log('LAB_ENTRY_ADDED', 'laboratory', $id, $slipNo, null, ['patient' => $ptName, 'test' => $testProc, 'received' => $receivedAmt, 'due' => $dueAmt, 'ref_share' => $shareAmt, 'dr_share' => $drShareAmt]);
             set_flash('success', "Lab entry Slip #{$slipNo} ({$ptName} — {$testProc}) added.");
         } elseif ($action === 'collect_lab_due') {
             $eid = (int)($_POST['entry_id'] ?? 0);
@@ -133,8 +134,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new RuntimeException('Lab entry not found.');
             }
             db_exec("UPDATE lab_test_entries SET share_paid = 1 WHERE id = ?", [$eid], 'i');
-            audit_log('LAB_SHARE_PAID', 'laboratory', $eid, (string)$row['slip_no'], null, ['share' => (float)$row['share_amount']]);
-            set_flash('success', "Doctor/Ref Share (" . format_money($row['share_amount']) . ") marked Paid for Slip #{$row['slip_no']}.");
+            audit_log('LAB_SHARE_PAID', 'laboratory', $eid, (string)$row['slip_no'], null, ['ref_share' => (float)$row['share_amount']]);
+            set_flash('success', "Ref By Share (" . format_money($row['share_amount']) . ") marked Paid & deducted from Cash for Slip #{$row['slip_no']}.");
+        } elseif ($action === 'mark_dr_share_paid') {
+            $eid = (int)($_POST['entry_id'] ?? 0);
+            $row = db_fetch_one("SELECT * FROM lab_test_entries WHERE id = ? AND is_deleted = 0", [$eid], 'i');
+            if (!$row) {
+                throw new RuntimeException('Lab entry not found.');
+            }
+            db_exec("UPDATE lab_test_entries SET dr_share_paid = 1 WHERE id = ?", [$eid], 'i');
+            audit_log('LAB_DR_SHARE_PAID', 'laboratory', $eid, (string)$row['slip_no'], null, ['dr_share' => (float)($row['dr_share_amount'] ?? 0)]);
+            set_flash('success', "Doctor Share (" . format_money($row['dr_share_amount'] ?? 0) . ") marked Paid & deducted from Cash for Slip #{$row['slip_no']}.");
         } elseif ($action === 'void_lab_entry') {
             $eid = (int)($_POST['entry_id'] ?? 0);
             db_exec("UPDATE lab_test_entries SET is_deleted = 1 WHERE id = ?", [$eid], 'i');
@@ -195,12 +205,13 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
             $r['payment_status'],
             number_format((float)$r['due_amount'], 2, '.', ''),
             number_format((float)$r['share_amount'], 2, '.', ''),
+            number_format((float)($r['dr_share_amount'] ?? 0), 2, '.', ''),
             number_format((float)$r['received_amount'], 2, '.', ''),
         ];
     }
     stream_csv(
         'lab_register_' . $viewDate . '.csv',
-        ['Slip No', 'Pt Name', 'Age/Sex', 'Test / Procedure', 'Ref By', 'DR Name', 'Paid/Due', 'Due (Lenay Hain)', 'Share (Denay Hain)', 'Received Amount'],
+        ['Slip No', 'Pt Name', 'Age/Sex', 'Test / Procedure', 'Ref By', 'DR Name', 'Paid/Due', 'Due (Lenay Hain)', 'Ref Share (Denay Hain)', 'Doctor Share (Denay Hain)', 'Received Amount'],
         $csvRows
     );
 }
@@ -239,7 +250,7 @@ $waLabLines = [
     '*' . setting('report_center_title', setting('blood_bank_name', 'LIFE LINE BLOOD BANK')) . '*',
     'LAB REGISTER & CASH SHEET (' . format_date($viewDate) . ')',
     'Entries: ' . count($entries) . ' | Cash Received: ' . format_money($lt['cash_received']) . (($lt['online_received'] ?? 0) > 0 ? ' | Online: ' . format_money($lt['online_received']) : ''),
-    'Lab Expense: ' . format_money($lt['expense_total']) . ' | Share: ' . format_money($lt['share_total']) . ' | Due: ' . format_money($lt['due_amount']),
+    'Lab Expense: ' . format_money($lt['expense_total']) . ' | Ref Share: ' . format_money($lt['share_total']) . ' | Dr Share: ' . format_money($lt['dr_share_total'] ?? 0) . ' | Due: ' . format_money($lt['due_amount']),
     'Final Amount (Cash in Hand): ' . format_money($lt['final_amount']),
 ];
 if (!empty($entries)) {
@@ -374,8 +385,12 @@ include __DIR__ . '/../includes/layout_start.php';
             <input type="number" step="0.01" min="0" name="due_amount" id="lrDueAmt" class="form-control form-control-sm fw-bold border-primary" placeholder="0">
         </div>
         <div class="col-6 col-md-2">
-            <label class="form-label small fw-semibold mb-1">Share (دینے ہیں)</label>
+            <label class="form-label small fw-semibold mb-1">Share (Ref By — دینے ہیں)</label>
             <input type="number" step="0.01" min="0" name="share_amount" class="form-control form-control-sm" value="0">
+        </div>
+        <div class="col-6 col-md-2">
+            <label class="form-label small fw-semibold mb-1">Doctor Share (ڈاکٹر شیئر)</label>
+            <input type="number" step="0.01" min="0" name="dr_share_amount" class="form-control form-control-sm" value="0">
         </div>
         <div class="col-12 col-md-3 ms-auto">
             <button type="submit" class="btn btn-sm btn-primary w-100 fw-semibold"><i class="bi bi-check2-circle me-1"></i>Add to Lab Sheet</button>
@@ -404,15 +419,18 @@ include __DIR__ . '/../includes/layout_start.php';
                     <th class="text-start">Ref By</th>
                     <th class="text-start">DR Name</th>
                     <th>Paid / Due</th>
-                    <th class="text-end">Share</th>
+                    <th class="text-end">Share (Ref)</th>
+                    <th class="text-end">Dr Share</th>
                     <th class="text-end">Received Amount</th>
-                    <?php if (!$isClosedShiftReadOnly): ?><th class="bbms-no-print" style="width:110px;">Action</th><?php endif; ?>
+                    <?php if (!$isClosedShiftReadOnly): ?><th class="bbms-no-print" style="width:145px;">Action</th><?php endif; ?>
                 </tr>
             </thead>
             <tbody>
                 <?php foreach ($entries as $r):
                     $hasDue = (float)$r['due_amount'] > 0.009;
                     $hasUnpaidShare = (float)$r['share_amount'] > 0.009 && empty($r['share_paid']);
+                    $drShareVal = (float)($r['dr_share_amount'] ?? 0);
+                    $hasUnpaidDrShare = $drShareVal > 0.009 && empty($r['dr_share_paid']);
                 ?>
                 <tr>
                     <td class="text-center fw-bold"><code><?= e($r['slip_no']) ?></code></td>
@@ -435,10 +453,13 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td class="text-end <?= $hasUnpaidShare ? 'text-danger fw-semibold' : 'text-muted' ?>">
                         <?= (float)$r['share_amount'] > 0 ? format_money($r['share_amount']) . (!empty($r['share_paid']) ? ' ✓' : '') : '—' ?>
                     </td>
+                    <td class="text-end <?= $hasUnpaidDrShare ? 'text-danger fw-semibold' : 'text-muted' ?>">
+                        <?= $drShareVal > 0 ? format_money($drShareVal) . (!empty($r['dr_share_paid']) ? ' ✓' : '') : '—' ?>
+                    </td>
                     <td class="text-end fw-bold text-success"><?= format_money($r['received_amount']) ?></td>
                     <?php if (!$isClosedShiftReadOnly): ?>
                     <td class="text-end bbms-no-print">
-                        <div class="d-inline-flex gap-1 align-items-center">
+                        <div class="d-inline-flex gap-1 align-items-center flex-wrap justify-content-end">
                             <?php if ($hasDue): ?>
                             <form method="post" class="d-inline">
                                 <?= csrf_field() ?>
@@ -458,7 +479,18 @@ include __DIR__ . '/../includes/layout_start.php';
                                 <input type="hidden" name="ret_date" value="<?= e($viewDate) ?>">
                                 <input type="hidden" name="ret_scope" value="<?= $useShiftScope ? 'shift' : 'day' ?>">
                                 <input type="hidden" name="ret_shift_id" value="<?= (int)($scopeShiftId ?? 0) ?>">
-                                <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-1" title="Mark Share Paid">Pay Share</button>
+                                <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-1 text-nowrap" title="Mark Ref By Share Paid">Pay Ref</button>
+                            </form>
+                            <?php endif; ?>
+                            <?php if ($hasUnpaidDrShare): ?>
+                            <form method="post" class="d-inline">
+                                <?= csrf_field() ?>
+                                <input type="hidden" name="action" value="mark_dr_share_paid">
+                                <input type="hidden" name="entry_id" value="<?= (int)$r['id'] ?>">
+                                <input type="hidden" name="ret_date" value="<?= e($viewDate) ?>">
+                                <input type="hidden" name="ret_scope" value="<?= $useShiftScope ? 'shift' : 'day' ?>">
+                                <input type="hidden" name="ret_shift_id" value="<?= (int)($scopeShiftId ?? 0) ?>">
+                                <button type="submit" class="btn btn-sm btn-outline-warning text-dark py-0 px-1 text-nowrap" title="Mark Doctor Share Paid">Pay Dr</button>
                             </form>
                             <?php endif; ?>
                             <form method="post" class="d-inline" onsubmit="return confirm('Remove this lab entry?');">
@@ -476,7 +508,7 @@ include __DIR__ . '/../includes/layout_start.php';
                 </tr>
                 <?php endforeach; ?>
                 <?php if (empty($entries)): ?>
-                <tr><td colspan="<?= $isClosedShiftReadOnly ? 9 : 10 ?>" class="text-center text-muted py-4">No lab entries recorded for this period yet.</td></tr>
+                <tr><td colspan="<?= $isClosedShiftReadOnly ? 10 : 11 ?>" class="text-center text-muted py-4">No lab entries recorded for this period yet.</td></tr>
                 <?php endif; ?>
             </tbody>
             <tfoot class="table-light fw-bold">
@@ -484,6 +516,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td colspan="6" class="text-end">Totals:</td>
                     <td class="text-center text-primary">Due: <?= format_money($lt['due_amount']) ?></td>
                     <td class="text-end text-danger"><?= format_money($lt['share_total']) ?></td>
+                    <td class="text-end text-danger"><?= format_money($lt['dr_share_total'] ?? 0) ?></td>
                     <td class="text-end text-success"><?= format_money($lt['received_amount']) ?></td>
                     <?php if (!$isClosedShiftReadOnly): ?><td class="bbms-no-print"></td><?php endif; ?>
                 </tr>
@@ -601,7 +634,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         <div class="border rounded p-2 bg-danger-subtle bg-opacity-25">
                             <div class="small fw-bold text-danger">دینے ہیں (Payable Due)</div>
                             <div class="fs-5 fw-bold text-danger"><?= format_money($lt['total_denay_hain']) ?></div>
-                            <div class="text-muted" style="font-size:0.72rem;">Unpaid Share + Due Exp</div>
+                            <div class="text-muted" style="font-size:0.72rem;">Unpaid Ref/Dr Shares + Due Exp</div>
                         </div>
                     </div>
                     <div class="col-6">
@@ -635,8 +668,12 @@ include __DIR__ . '/../includes/layout_start.php';
                     </tr>
                     <?php endif; ?>
                     <tr>
-                        <td class="text-muted">Dr. Share (Paid)</td>
+                        <td class="text-muted">Ref By Share (Paid)</td>
                         <td class="text-end fw-semibold text-danger">- <?= format_money($lt['share_paid']) ?></td>
+                    </tr>
+                    <tr>
+                        <td class="text-muted">Doctor Share (Paid)</td>
+                        <td class="text-end fw-semibold text-danger">- <?= format_money($lt['dr_share_paid'] ?? 0) ?></td>
                     </tr>
                     <tr class="table-success border-top border-2">
                         <th class="fs-6">Final Amount (Cash in Hand)</th>

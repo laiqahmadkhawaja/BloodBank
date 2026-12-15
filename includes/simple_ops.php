@@ -2593,6 +2593,7 @@ function bbms_get_daily_working_summary(
 ): array {
     bbms_separation_ensure();
     bbms_consumables_ensure();
+    bbms_ensure_issue_donor_overrides_table();
 
     $useShiftWindow = ($sinceDt !== null && $sinceDt !== '');
     $endDt = ($untilDt !== null && $untilDt !== '') ? $untilDt : date('Y-m-d H:i:s');
@@ -4036,6 +4037,8 @@ function bbms_lab_register_ensure(): void
             `due_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
             `share_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
             `share_paid` TINYINT(1) NOT NULL DEFAULT 0,
+            `dr_share_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+            `dr_share_paid` TINYINT(1) NOT NULL DEFAULT 0,
             `notes` VARCHAR(255) NOT NULL DEFAULT '',
             `created_by` INT UNSIGNED DEFAULT NULL,
             `is_deleted` TINYINT(1) NOT NULL DEFAULT 0,
@@ -4071,6 +4074,12 @@ function bbms_lab_register_ensure(): void
     $expCol = db_fetch_one("SHOW COLUMNS FROM `lab_expenses` LIKE 'payment_status'");
     if ($expCol && stripos((string)($expCol['Type'] ?? ''), 'Online') === false) {
         db_exec("ALTER TABLE `lab_expenses` MODIFY COLUMN `payment_status` ENUM('Paid','Due','Online') NOT NULL DEFAULT 'Paid'");
+    }
+    if (!db_fetch_one("SHOW COLUMNS FROM `lab_test_entries` LIKE 'dr_share_amount'")) {
+        db_exec("ALTER TABLE `lab_test_entries` ADD COLUMN `dr_share_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00 AFTER `share_paid`");
+    }
+    if (!db_fetch_one("SHOW COLUMNS FROM `lab_test_entries` LIKE 'dr_share_paid'")) {
+        db_exec("ALTER TABLE `lab_test_entries` ADD COLUMN `dr_share_paid` TINYINT(1) NOT NULL DEFAULT 0 AFTER `dr_share_amount`");
     }
 }
 
@@ -4133,6 +4142,9 @@ function bbms_lab_get_summary(string $dateYmd, ?string $sinceDt = null, ?string 
         'share_total' => 0.0,
         'share_paid' => 0.0,
         'share_due' => 0.0,
+        'dr_share_total' => 0.0,
+        'dr_share_paid' => 0.0,
+        'dr_share_due' => 0.0,
         'expense_paid' => 0.0,
         'expense_online' => 0.0,
         'expense_due' => 0.0,
@@ -4160,6 +4172,13 @@ function bbms_lab_get_summary(string $dateYmd, ?string $sinceDt = null, ?string 
         } else {
             $totals['share_due'] += $sh;
         }
+        $dsh = (float)($e['dr_share_amount'] ?? 0);
+        $totals['dr_share_total'] += $dsh;
+        if (!empty($e['dr_share_paid'])) {
+            $totals['dr_share_paid'] += $dsh;
+        } else {
+            $totals['dr_share_due'] += $dsh;
+        }
     }
 
     foreach ($expenses as $ex) {
@@ -4176,9 +4195,9 @@ function bbms_lab_get_summary(string $dateYmd, ?string $sinceDt = null, ?string 
     }
 
     $totals['total_lenay_hain'] = round($totals['due_amount'], 2);
-    $totals['total_denay_hain'] = round($totals['share_due'] + $totals['expense_due'], 2);
+    $totals['total_denay_hain'] = round($totals['share_due'] + $totals['dr_share_due'] + $totals['expense_due'], 2);
     $totals['online_net'] = round($totals['online_received'] - $totals['expense_online'], 2);
-    $totals['final_amount'] = round($totals['cash_received'] - $totals['expense_paid'] - $totals['share_paid'], 2);
+    $totals['final_amount'] = round($totals['cash_received'] - $totals['expense_paid'] - $totals['share_paid'] - $totals['dr_share_paid'], 2);
 
     $todayMax = db_fetch_one(
         "SELECT MAX(CAST(slip_no AS UNSIGNED)) AS max_num

@@ -1182,6 +1182,8 @@ CREATE TABLE IF NOT EXISTS `lab_test_entries` (
   `due_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
   `share_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
   `share_paid` TINYINT(1) NOT NULL DEFAULT 0,
+  `dr_share_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  `dr_share_paid` TINYINT(1) NOT NULL DEFAULT 0,
   `notes` VARCHAR(255) NOT NULL DEFAULT '',
   `created_by` INT UNSIGNED DEFAULT NULL,
   `is_deleted` TINYINT(1) NOT NULL DEFAULT 0,
