@@ -173,13 +173,23 @@ function bbms_simple_defaults_ensure(): void
         load_settings(true);
     }
 
-    // Ensure 'Due' payment option exists in dynamic payment_method lookups
-    $dueExists = db_fetch_val("SELECT id FROM dynamic_lookup_items WHERE lookup_group = 'payment_method' AND item_code = 'DUE'");
-    if (!$dueExists) {
+    // Ensure 'Due' payment option exists in dynamic payment_method lookups and keep order: Cash, Due, Bank Transfer, Online, Cheque
+    $dueRow = db_fetch_one("SELECT id, sort_order FROM dynamic_lookup_items WHERE lookup_group = 'payment_method' AND item_code = 'DUE'");
+    if (!$dueRow) {
         db_exec(
             "INSERT IGNORE INTO dynamic_lookup_items (lookup_group, item_code, item_label, meta_json, sort_order, is_active, is_deleted)
-             VALUES ('payment_method', 'DUE', 'Due', NULL, 5, 1, 0)"
+             VALUES ('payment_method', 'DUE', 'Due', NULL, 2, 1, 0)"
         );
+    }
+    if (!$dueRow || (int)$dueRow['sort_order'] !== 2) {
+        $orderMap = ['CASH' => 1, 'DUE' => 2, 'BANK' => 3, 'ONLINE' => 4, 'CHEQUE' => 5];
+        foreach ($orderMap as $pCode => $pSort) {
+            db_exec(
+                "UPDATE dynamic_lookup_items SET sort_order = ? WHERE lookup_group = 'payment_method' AND item_code = ?",
+                [$pSort, $pCode],
+                'is'
+            );
+        }
     }
 
     // Switch legacy 'd M Y' to routine Pakistani DD/MM/YYYY ('d/m/Y') automatically

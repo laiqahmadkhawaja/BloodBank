@@ -425,7 +425,7 @@ include __DIR__ . '/../includes/layout_start.php';
                 <div class="row g-2 mb-2">
                     <div class="col-6">
                         <label class="form-label small mb-0">Discount</label>
-                        <input type="number" step="0.01" min="0" name="discount_amount" id="dbDiscount" class="form-control form-control-sm" value="0">
+                        <input type="number" step="0.01" min="0" name="discount_amount" id="dbDiscount" class="form-control form-control-sm" value="" placeholder="0">
                     </div>
                     <div class="col-6">
                         <label class="form-label small mb-0">Payment Method</label>

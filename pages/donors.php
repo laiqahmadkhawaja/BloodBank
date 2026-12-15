@@ -328,7 +328,7 @@ if ($actionMode === 'new' || ($actionMode === 'edit' && $editId > 0)) {
                 </div>
                 <div class="col-md-3">
                     <label class="form-label small fw-semibold">City (شہر) *</label>
-                    <input type="text" name="city" class="form-control" required placeholder="e.g. Islamabad" value="<?= e($editDonor['city'] ?? '') ?>">
+                    <input type="text" name="city" class="form-control" required placeholder="e.g. Gujranwala" value="<?= e($editDonor['city'] ?? 'Gujranwala') ?>">
                 </div>
                 <div class="col-md-2">
                     <label class="form-label small fw-semibold">Gender *</label>

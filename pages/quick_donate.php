@@ -262,7 +262,7 @@ include __DIR__ . '/../includes/layout_start.php';
                             </div>
                             <div class="col-md-4">
                                 <label class="form-label small fw-semibold">City</label>
-                                <input type="text" name="new_city" class="form-control" value="Islamabad">
+                                <input type="text" name="new_city" class="form-control" value="Gujranwala" placeholder="e.g. Gujranwala">
                             </div>
                             <div class="col-12">
                                 <label class="form-label small fw-semibold">Address</label>

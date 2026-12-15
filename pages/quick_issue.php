@@ -142,6 +142,14 @@ $prePatName = $linkedRequest ? (string)$linkedRequest['pat_name'] : '';
 $prePatAge = $linkedRequest ? ($linkedRequest['pat_age'] > 0 ? (string)(int)$linkedRequest['pat_age'] : '') : '';
 $prePatGender = $linkedRequest ? (string)($linkedRequest['pat_gender'] ?: 'Male') : 'Male';
 $prePatBg = $linkedRequest ? (string)$linkedRequest['blood_group'] : '';
+if ($prePatBg === '' && !empty($preselectUnitIds)) {
+    foreach ($availableUnits as $auPre) {
+        if (in_array((int)$auPre['id'], $preselectUnitIds, true) && in_array($auPre['_bg'], $bloodGroups, true)) {
+            $prePatBg = (string)$auPre['_bg'];
+            break;
+        }
+    }
+}
 $preHospId = $linkedRequest ? (int)$linkedRequest['hospital_id'] : 0;
 $preDoctor = $linkedRequest ? ((string)$linkedRequest['doctor_name'] ?: 'Attending Physician') : 'Attending Physician';
 $preDiag = $linkedRequest ? (string)($linkedRequest['clinical_indication'] ?: '') : '';
@@ -476,7 +484,7 @@ include __DIR__ . '/../includes/layout_start.php';
                 <div class="row g-2 mb-2">
                     <div class="col-6">
                         <label class="form-label small mb-0">Discount</label>
-                        <input type="number" step="0.01" min="0" name="discount_amount" id="inDiscount" class="form-control form-control-sm" value="0">
+                        <input type="number" step="0.01" min="0" name="discount_amount" id="inDiscount" class="form-control form-control-sm" value="" placeholder="0">
                     </div>
                     <div class="col-6">
                         <label class="form-label small mb-0">Payment Method</label>
@@ -837,7 +845,12 @@ document.addEventListener("DOMContentLoaded", function(){
     }
     if (patBg) {
         patBg.addEventListener("change", function(){
-            if (this.value && bgFilter) { bgFilter.value = this.value; filterBags(); }
+            if (this.value) {
+                this.dataset.manual = "1";
+                if (bgFilter) { bgFilter.value = this.value; filterBags(); }
+            } else {
+                delete this.dataset.manual;
+            }
         });
     }
 
@@ -932,6 +945,14 @@ document.addEventListener("DOMContentLoaded", function(){
         if (!detailWrap || !detailList) return;
         saveCurrentDrafts();
         const checked = Array.from(document.querySelectorAll(".bag-chk:checked"));
+        if (patBg && !patBg.dataset.manual && !wasAutoFilled) {
+            let firstBg = "";
+            for (const cb of checked) {
+                const bg = cb.getAttribute("data-bg") || "";
+                if (bg && bg !== "FFP") { firstBg = bg; break; }
+            }
+            patBg.value = firstBg;
+        }
         detailWrap.classList.toggle("d-none", checked.length === 0);
         detailList.innerHTML = "";
         checked.forEach(function(cb, idx){
@@ -1017,13 +1038,13 @@ document.addEventListener("DOMContentLoaded", function(){
             }
 
             row.appendChild(mkInput("col-12 col-md-5", "Donor Name", "donor_name_override[" + uid + "]", "ov-donor-name", dName, "Enter donor name", "text"));
-            row.appendChild(mkInput("col-6 col-md-3", "Age (Years)", "donor_age_override[" + uid + "]", "ov-donor-age", dAge, "e.g. 28", "number"));
-            row.appendChild(mkSelect("col-6 col-md-4", "Sex", "donor_sex_override[" + uid + "]", "ov-donor-sex", sexChoices, dSex, true));
+            row.appendChild(mkInput("col-4 col-md-2", "Age (Years)", "donor_age_override[" + uid + "]", "ov-donor-age", dAge, "28", "number"));
+            row.appendChild(mkSelect("col-4 col-md-2", "Sex", "donor_sex_override[" + uid + "]", "ov-donor-sex", sexChoices, dSex, true));
+            row.appendChild(mkSelect("col-4 col-md-3", "Blood Group", "donor_bg_override[" + uid + "]", "ov-donor-bg", bgChoices, dBg, false));
 
-            row.appendChild(mkSelect("col-6 col-md-3", "Blood Group", "donor_bg_override[" + uid + "]", "ov-donor-bg", bgChoices, dBg, false));
-            row.appendChild(mkSelect("col-6 col-md-3", "Type / Component", "component_override[" + uid + "]", "ov-comp-code", compChoices, dComp, true));
+            row.appendChild(mkSelect("col-12 col-md-5", "Type / Component", "component_override[" + uid + "]", "ov-comp-code", compChoices, dComp, true));
             row.appendChild(mkInput("col-6 col-md-3", "Issue Qty (mL)", "volume_ml_override[" + uid + "]", "ov-vol-ml", dVol, "Blank = 1 Pint", "number"));
-            row.appendChild(mkInput("col-6 col-md-3", "Blood Bag #", "bag_no_override[" + uid + "]", "ov-bag-no", dBag, "Enter bag #", "text"));
+            row.appendChild(mkInput("col-6 col-md-4", "Blood Bag #", "bag_no_override[" + uid + "]", "ov-bag-no", dBag, "Enter bag #", "text"));
 
             card.appendChild(row);
             detailList.appendChild(card);

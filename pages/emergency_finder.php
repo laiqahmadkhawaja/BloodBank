@@ -126,7 +126,7 @@ include __DIR__ . '/../includes/layout_start.php';
         </div>
         <div class="col-md-2">
             <label class="form-label small fw-semibold">City</label>
-            <input type="text" name="city" class="form-control form-control-sm" value="<?= e($cityFilter) ?>" placeholder="Islamabad, Lahore...">
+            <input type="text" name="city" class="form-control form-control-sm" value="<?= e($cityFilter) ?>" placeholder="Gujranwala, Lahore...">
         </div>
         <div class="col-md-2">
             <label class="form-label small fw-semibold">Area</label>
