@@ -10,7 +10,8 @@ bbms_ensure_issue_donor_overrides_table();
 
 $todayStr = date('Y-m-d');
 $viewDate = bbms_parse_date((string)($_GET['date'] ?? ''), $todayStr) ?: $todayStr;
-$shiftFilter = in_array($_GET['shift_filter'] ?? 'full_day', ['full_day', 'morning', 'night'], true) ? $_GET['shift_filter'] : 'full_day';
+$rawShiftFilter = (string)($_GET['shift_filter'] ?? 'full_day');
+$shiftFilter = in_array($rawShiftFilter, ['full_day', 'morning', 'night'], true) ? $rawShiftFilter : 'full_day';
 $explicitShiftId = (int)($_GET['shift_id'] ?? 0);
 
 $resolved = bbms_resolve_shift_report_scope($viewDate, $shiftFilter, $explicitShiftId);
@@ -31,29 +32,26 @@ $totals = $summary['totals'];
 $chronologicalRows = bbms_build_shift_chronological_log($summary);
 
 $stockNow = bbms_get_current_stock_snapshot();
-$openSnap = !empty($resolved['opening_stock_json']) ? (json_decode((string)$resolved['opening_stock_json'], true) ?: $stockNow) : $stockNow;
-$closeSnap = !empty($resolved['closing_stock_json']) ? (json_decode((string)$resolved['closing_stock_json'], true) ?: $stockNow) : $stockNow;
+$snaps = bbms_resolve_window_stock_snaps(
+    $stockNow,
+    $resolved['opening_stock_json'] ?? null,
+    $resolved['closing_stock_json'] ?? null,
+    $summary['group_movement'] ?? [],
+    $untilDt
+);
+$openSnap = $snaps['open'];
+$closeSnap = $snaps['close'];
 
 $consumableItems = bbms_get_consumables();
-$consShiftMov = [];
-foreach ($summary['consumable_movements'] ?? [] as $cm) {
-    $cid = (int)$cm['consumable_id'];
-    if (!isset($consShiftMov[$cid])) {
-        $consShiftMov[$cid] = ['in' => 0, 'used' => 0];
-    }
-    $chg = (int)$cm['qty_change'];
-    if ($chg >= 0) {
-        $consShiftMov[$cid]['in'] += $chg;
-    } else {
-        $consShiftMov[$cid]['used'] += abs($chg);
-    }
-}
+$consShiftMov = bbms_get_consumables_window_summary($consumableItems, $summary['consumable_movements'] ?? [], $untilDt);
 
 $labSummary = bbms_lab_get_summary($viewDate, $sinceDt, $untilDt, $resolved['shift_id'] > 0 ? $resolved['shift_id'] : null);
 $lt = $labSummary['totals'] ?? [];
 
 $netBankBalance = round((float)$totals['bank_in'] - (float)$totals['bank_refund'] - (float)$totals['bank_out'], 2);
 $grossCollected = round((float)$totals['cash_in'] + (float)$totals['bank_in'], 2);
+$combinedFinalCash = round((float)$totals['net_cash_hand'] + (float)($lt['final_amount'] ?? 0), 2);
+$combinedNetBank = round($netBankBalance + (float)($lt['online_net'] ?? ($lt['online_received'] ?? 0)), 2);
 $centerTitle = setting('report_center_title', setting('blood_bank_name', 'LIFE LINE BLOOD BANK'));
 $sheetFileSafe = preg_replace('/[^A-Za-z0-9_-]+/', '_', $viewDate . '_' . $shiftFilter);
 
@@ -80,15 +78,46 @@ $page_actions = '<div class="d-flex gap-2 flex-wrap bbms-no-print">'
 include __DIR__ . '/../includes/layout_start.php';
 ?>
 <style>
-@page { size: A4 landscape; margin: 7mm 8mm; }
+@page { size: A4 landscape; margin: 5mm 6mm; }
+.bbms-pdf-landscape #ssPrintHeader,
+.bbms-pdf-landscape #ssSectionStock .bbms-card,
+.bbms-pdf-landscape #ssSectionLog,
+.bbms-pdf-landscape #ssSectionFinance .bbms-card { margin-bottom: 4px !important; box-shadow: none !important; }
+.bbms-pdf-landscape #ssPrintHeader { padding: 4px 8px !important; }
+.bbms-pdf-landscape #ssPrintHeader h5 { font-size: 13px !important; }
+.bbms-pdf-landscape .bbms-card-header { padding: 2px 6px !important; font-size: 9.5px !important; }
+.bbms-pdf-landscape #ssSectionStock { display: grid !important; grid-template-columns: 1.32fr 1fr !important; gap: 6px !important; margin: 0 0 4px 0 !important; }
+.bbms-pdf-landscape #ssSectionStock > [class*="col-"] { width: 100% !important; max-width: 100% !important; padding: 0 !important; margin: 0 !important; }
+.bbms-pdf-landscape #ssSectionFinance { display: grid !important; grid-template-columns: 1.15fr 1fr !important; gap: 6px !important; margin: 0 !important; }
+.bbms-pdf-landscape #ssSectionFinance > .col-md-7,
+.bbms-pdf-landscape #ssSectionFinance > .col-md-5 { width: 100% !important; max-width: 100% !important; padding: 0 !important; margin: 0 !important; }
+.bbms-pdf-landscape #ssSectionFinance > .col-12 { grid-column: 1 / -1 !important; width: 100% !important; max-width: 100% !important; padding: 0 !important; margin: 0 !important; }
+.bbms-pdf-landscape #ssStockTable th, .bbms-pdf-landscape #ssStockTable td,
+.bbms-pdf-landscape #ssConsTable th, .bbms-pdf-landscape #ssConsTable td,
+.bbms-pdf-landscape #ssLogTable th, .bbms-pdf-landscape #ssLogTable td,
+.bbms-pdf-landscape #ssFinanceTable th, .bbms-pdf-landscape #ssFinanceTable td,
+.bbms-pdf-landscape #ssSectionFinance table th, .bbms-pdf-landscape #ssSectionFinance table td { padding: 1.5px 4px !important; font-size: 8.5px !important; line-height: 1.15 !important; border-color: #666 !important; }
+.bbms-pdf-landscape #ssLogTable .badge { font-size: 7.5px !important; padding: 1px 4px !important; }
 @media print {
-    html, body { font-size: 9.5px !important; background: #fff !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    html, body { font-size: 9px !important; background: #fff !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     .bbms-shell, .bbms-main, .bbms-content { display: block !important; margin: 0 !important; padding: 0 !important; animation: none !important; opacity: 1 !important; transform: none !important; }
+    #ssPrintHeader { padding: 4px 8px !important; margin-bottom: 4px !important; }
+    #ssPrintHeader h5 { font-size: 13px !important; }
+    .bbms-card-header { padding: 2px 6px !important; font-size: 9.5px !important; }
+    #ssSectionStock { display: grid !important; grid-template-columns: 1.32fr 1fr !important; gap: 6px !important; margin: 0 0 4px 0 !important; break-inside: avoid; page-break-inside: avoid; }
+    #ssSectionStock > [class*="col-"] { width: 100% !important; max-width: 100% !important; padding: 0 !important; margin: 0 !important; }
+    #ssSectionFinance { display: grid !important; grid-template-columns: 1.15fr 1fr !important; gap: 6px !important; margin: 0 !important; break-inside: avoid; page-break-inside: avoid; }
+    #ssSectionFinance > .col-md-7,
+    #ssSectionFinance > .col-md-5 { width: 100% !important; max-width: 100% !important; padding: 0 !important; margin: 0 !important; }
+    #ssSectionFinance > .col-12 { grid-column: 1 / -1 !important; width: 100% !important; max-width: 100% !important; padding: 0 !important; margin: 0 !important; }
     #ssStockTable th, #ssStockTable td,
     #ssConsTable th, #ssConsTable td,
     #ssLogTable th, #ssLogTable td,
-    #ssFinanceTable th, #ssFinanceTable td { padding: 2px 4px !important; font-size: 9px !important; border-color: #666 !important; }
-    .bbms-card { margin-bottom: 6px !important; box-shadow: none !important; }
+    #ssFinanceTable th, #ssFinanceTable td,
+    #ssSectionFinance table th, #ssSectionFinance table td { padding: 1.5px 4px !important; font-size: 8.5px !important; line-height: 1.15 !important; border-color: #666 !important; }
+    #ssLogTable .badge { font-size: 7.5px !important; padding: 1px 4px !important; }
+    .bbms-card { margin-bottom: 4px !important; box-shadow: none !important; }
+    #ssPrintSigs { margin-top: 8px !important; padding-top: 4px !important; font-size: 9px !important; }
 }
 </style>
 
@@ -143,14 +172,14 @@ include __DIR__ . '/../includes/layout_start.php';
 
 <!-- Section 1: Opening -> In -> Out -> Closing Blood Stock & Consumables Balance -->
 <div class="row g-2 mb-2" id="ssSectionStock">
-    <div class="col-lg-7">
-        <div class="bbms-card h-100">
+    <div class="col-12">
+        <div class="bbms-card">
             <div class="bbms-card-header py-1 px-2 small fw-bold bg-light">
                 <span><i class="bi bi-droplet-half text-danger me-1"></i>1. Blood Stock Balance (Opening &rarr; In / Out &rarr; Closing Ready)</span>
-                <span class="badge bg-dark">Total Ready: <?= (int)($closeSnap['total_ready'] ?? 0) ?></span>
+                <span class="badge bg-dark">Open: <?= (int)($openSnap['total_ready'] ?? 0) ?> &bull; Ready: <?= (int)($closeSnap['total_ready'] ?? 0) ?></span>
             </div>
             <div class="table-responsive">
-                <table class="table table-sm table-bordered text-center align-middle mb-0 small" id="ssStockTable">
+                <table class="table table-sm table-bordered text-center align-middle mb-0 small" id="ssStockTable" data-no-sort="1">
                     <thead class="table-light">
                         <tr>
                             <th>Status</th>
@@ -191,24 +220,25 @@ include __DIR__ . '/../includes/layout_start.php';
             </div>
         </div>
     </div>
-    <div class="col-lg-5">
-        <div class="bbms-card h-100">
+    <div class="col-12">
+        <div class="bbms-card">
             <div class="bbms-card-header py-1 px-2 small fw-bold bg-light">
-                <span><i class="bi bi-box2-heart text-primary me-1"></i>Consumables Stock (CPD 250/500, Tota &amp; Kits)</span>
+                <span><i class="bi bi-box2-heart text-primary me-1"></i>Consumables Stock (Opening &rarr; In / Used &rarr; Ready Balance)</span>
             </div>
             <div class="table-responsive">
                 <table class="table table-sm table-bordered align-middle mb-0 small" id="ssConsTable">
-                    <thead class="table-light"><tr><th>Item</th><th class="text-center">In (+)</th><th class="text-center">Used (-)</th><th class="text-end">Ready Balance</th></tr></thead>
+                    <thead class="table-light"><tr><th>Item</th><th class="text-center">Opening</th><th class="text-center">In (+)</th><th class="text-center">Used (-)</th><th class="text-end">Ready Balance</th></tr></thead>
                     <tbody>
                         <?php foreach ($consumableItems as $ci):
                             $cid = (int)$ci['id'];
-                            $cm = $consShiftMov[$cid] ?? ['in' => 0, 'used' => 0];
+                            $cm = $consShiftMov[$cid] ?? ['open' => (int)$ci['quantity'], 'in' => 0, 'used' => 0, 'close' => (int)$ci['quantity']];
                         ?>
                         <tr>
                             <td class="fw-semibold"><?= e($ci['item_name']) ?></td>
+                            <td class="text-center fw-semibold"><?= (int)$cm['open'] ?></td>
                             <td class="text-center text-primary"><?= $cm['in'] > 0 ? '+' . $cm['in'] : '0' ?></td>
                             <td class="text-center text-danger"><?= $cm['used'] > 0 ? '-' . $cm['used'] : '0' ?></td>
-                            <td class="text-end fw-bold"><?= (int)$ci['quantity'] ?> <?= e($ci['unit_label']) ?></td>
+                            <td class="text-end fw-bold"><?= (int)$cm['close'] ?> <?= e($ci['unit_label']) ?></td>
                         </tr>
                         <?php endforeach; ?>
                     </tbody>
@@ -287,33 +317,43 @@ include __DIR__ . '/../includes/layout_start.php';
             <div class="p-2">
                 <table class="table table-sm table-bordered mb-0 small" id="ssFinanceTable">
                     <tr>
-                        <td class="text-muted">Total Sales / Billed Amount (کل بلنگ)</td>
-                        <td class="text-end fw-bold"><?= format_money($totals['sales_billed']) ?></td>
-                        <td class="text-muted">Receivable Due (لینے ہیں)</td>
-                        <td class="text-end fw-bold text-primary"><?= format_money($totals['receivable_due']) ?></td>
+                        <td class="text-muted">Opening Cash Float (اوپننگ کیش)</td>
+                        <td class="text-end fw-semibold">+ <?= format_money($totals['opening_cash']) ?></td>
                     </tr>
                     <tr>
-                        <td class="text-muted">Opening Cash Float</td>
-                        <td class="text-end">+ <?= format_money($totals['opening_cash']) ?></td>
-                        <td class="text-muted">Payable Due (دینے ہیں)</td>
-                        <td class="text-end fw-bold text-danger"><?= format_money($totals['payable_due']) ?></td>
+                        <td class="text-muted">Total Sales / Billed Amount (کل بلنگ)</td>
+                        <td class="text-end fw-bold"><?= format_money($totals['sales_billed']) ?></td>
                     </tr>
                     <tr>
                         <td class="text-muted">Cash Received (نقد وصولی)</td>
                         <td class="text-end fw-bold text-success">+ <?= format_money($totals['cash_in']) ?></td>
+                    </tr>
+                    <tr>
+                        <td class="text-muted">Cash Expenses &amp; Cash Refunds (نقد خرچہ / واپسی)</td>
+                        <td class="text-end text-danger">- <?= format_money((float)$totals['cash_out'] + (float)$totals['cash_refund']) ?></td>
+                    </tr>
+                    <tr>
+                        <td class="text-muted">Receivable Due (لینے ہیں)</td>
+                        <td class="text-end fw-bold text-primary"><?= format_money($totals['receivable_due']) ?></td>
+                    </tr>
+                    <tr>
+                        <td class="text-muted">Payable Due (دینے ہیں)</td>
+                        <td class="text-end fw-bold text-danger"><?= format_money($totals['payable_due']) ?></td>
+                    </tr>
+                    <tr>
                         <td class="text-muted">Online / Bank In (آن لائن وصولی)</td>
                         <td class="text-end fw-bold text-info-emphasis">+ <?= format_money($totals['bank_in']) ?></td>
                     </tr>
                     <tr>
-                        <td class="text-muted">Cash Expenses &amp; Cash Refunds</td>
-                        <td class="text-end text-danger">- <?= format_money((float)$totals['cash_out'] + (float)$totals['cash_refund']) ?></td>
-                        <td class="text-muted">Bank Out &amp; Bank Refunds</td>
+                        <td class="text-muted">Bank Out &amp; Bank Refunds (بینک خرچہ / واپسی)</td>
                         <td class="text-end text-danger">- <?= format_money((float)$totals['bank_out'] + (float)$totals['bank_refund']) ?></td>
                     </tr>
                     <tr class="table-success fw-bold">
                         <td>Remaining Cash in Hand (بقایا نقد کیش)</td>
                         <td class="text-end fs-6 text-dark"><?= format_money($totals['net_cash_hand']) ?></td>
-                        <td>Net Online / Bank Balance</td>
+                    </tr>
+                    <tr class="table-info fw-bold">
+                        <td>Net Online / Bank Balance (بینک بیلنس)</td>
                         <td class="text-end fs-6 text-info-emphasis"><?= format_money($netBankBalance) ?></td>
                     </tr>
                 </table>
@@ -335,6 +375,20 @@ include __DIR__ . '/../includes/layout_start.php';
             </div>
         </div>
     </div>
+    <div class="col-12">
+        <div class="bbms-card border-dark-subtle" id="ssCombinedFinalCash">
+            <div class="p-2 px-3 bg-light d-flex flex-wrap justify-content-between align-items-center gap-2 small">
+                <div class="fw-bold text-dark">
+                    <i class="bi bi-wallet2 text-success me-1"></i>Combined Final Cash (بلڈ بینک + لیب مجموعی کیش):
+                    <span class="text-muted fw-normal ms-1">Blood Bank <?= format_money($totals['net_cash_hand']) ?> + Lab <?= format_money($lt['final_amount'] ?? 0) ?></span>
+                </div>
+                <div class="d-flex flex-wrap align-items-center gap-3">
+                    <span class="badge bg-success fs-6 px-3 py-1">Grand Cash in Hand: <?= format_money($combinedFinalCash) ?></span>
+                    <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle px-2 py-1">Grand Online / Bank: <?= format_money($combinedNetBank) ?></span>
+                </div>
+            </div>
+        </div>
+    </div>
 </div>
 
 <!-- Export / Share / Print Bar -->
@@ -343,19 +397,30 @@ include __DIR__ . '/../includes/layout_start.php';
     <div class="d-flex gap-2 flex-wrap">
         <button type="button" class="btn btn-sm btn-outline-primary fw-semibold" id="btnDownloadShiftSheet"
                 data-doc-download="1"
-                data-doc-selector="#ssPrintHeader, #ssSectionStock, #ssSectionLog, #ssSectionFinance"
-                data-doc-filename="<?= e('Shift_Sheet_' . $sheetFileSafe . '.html') ?>"
+                data-doc-selector="#ssPrintHeader, #ssSectionStock, #ssSectionLog, #ssSectionFinance, #ssPrintSigs"
+                data-doc-orientation="landscape"
+                data-doc-filename="<?= e('Shift_Sheet_' . $sheetFileSafe . '.pdf') ?>"
                 data-doc-title="<?= e('Shift Register Sheet - ' . format_date($viewDate)) ?>">
-            <i class="bi bi-download me-1"></i>Download
+            <i class="bi bi-file-earmark-pdf me-1"></i>Download PDF
         </button>
-        <a href="<?= e($waHref) ?>" target="_blank" rel="noopener" class="btn btn-sm btn-success fw-semibold">
-            <i class="bi bi-whatsapp me-1"></i>WhatsApp
+        <a href="<?= e($waHref) ?>" target="_blank" rel="noopener" class="btn btn-sm btn-success fw-semibold"
+                data-doc-whatsapp="1"
+                data-wa-url="<?= e($waHref) ?>"
+                data-doc-selector="#ssPrintHeader, #ssSectionStock, #ssSectionLog, #ssSectionFinance, #ssPrintSigs"
+                data-doc-orientation="landscape"
+                data-doc-filename="<?= e('Shift_Sheet_' . $sheetFileSafe . '.pdf') ?>"
+                data-share-title="<?= e('Shift Register Sheet - ' . format_date($viewDate)) ?>"
+                data-share-text="<?= e($waMsg) ?>">
+            <i class="bi bi-whatsapp me-1"></i>WhatsApp PDF
         </a>
         <button type="button" class="btn btn-sm btn-outline-secondary fw-semibold"
                 data-doc-share="1"
+                data-doc-selector="#ssPrintHeader, #ssSectionStock, #ssSectionLog, #ssSectionFinance, #ssPrintSigs"
+                data-doc-orientation="landscape"
+                data-doc-filename="<?= e('Shift_Sheet_' . $sheetFileSafe . '.pdf') ?>"
                 data-share-title="<?= e('Shift Register Sheet - ' . format_date($viewDate)) ?>"
                 data-share-text="<?= e($waMsg) ?>">
-            <i class="bi bi-share me-1"></i>Share
+            <i class="bi bi-share me-1"></i>Share PDF
         </button>
         <button type="button" onclick="window.print()" class="btn btn-sm btn-dark fw-semibold">
             <i class="bi bi-printer me-1"></i>Print Register Sheet
@@ -363,7 +428,7 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
 </div>
 
-<div class="d-none d-print-flex justify-content-between mt-4 pt-3 small">
+<div class="d-none d-print-flex justify-content-between mt-3 pt-2 small" id="ssPrintSigs">
     <div class="text-center" style="width:220px;border-top:1px solid #333;padding-top:4px;">Prepared / Handed Over By</div>
     <div class="text-center" style="width:220px;border-top:1px solid #333;padding-top:4px;">Verified By</div>
 </div>

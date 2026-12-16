@@ -12,6 +12,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verify_csrf();
     require_any_perm(['components.create', 'inventory.create', 'issues.issue']);
 
+    $uid = (int)current_user()['id'];
+    if (($_POST['action'] ?? '') === 'quick_add_hospital') {
+        header('Content-Type: application/json; charset=utf-8');
+        try {
+            $hName = trim((string)($_POST['hospital_name'] ?? ''));
+            if ($hName === '') {
+                throw new RuntimeException('Please enter Hospital Name.');
+            }
+            $hosp = bbms_create_or_update_quick_hospital($hName, '', $uid);
+            echo json_encode([
+                'ok' => true,
+                'id' => (int)$hosp['id'],
+                'hospital_name' => (string)$hosp['hospital_name'],
+                'hospital_code' => (string)$hosp['hospital_code'],
+            ]);
+        } catch (Throwable $e) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => $e->getMessage()]);
+        }
+        exit;
+    }
+
     $subToken = $_POST['sub_token'] ?? '';
     if (!consume_submission_token('separation_only', $subToken)) {
         set_flash('warning', 'Duplicate submission prevented.');
@@ -19,7 +41,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     try {
-        $uid = (int)current_user()['id'];
         $res = bbms_process_separation_only($_POST, $uid);
         $parts = [];
         if ($res['issued_count'] > 0) {
@@ -71,24 +92,26 @@ include __DIR__ . '/../includes/layout_start.php';
                 <input type="hidden" name="sub_token" value="<?= e(issue_submission_token('separation_only')) ?>">
 
                 <!-- Hospital Name -->
-                <div class="mb-3">
-                    <label class="form-label small fw-bold">1. Hospital Name *</label>
-                    <select name="hospital_id" id="sepHospSelect" class="form-select form-select-sm mb-2">
-                        <option value="0">-- Select Hospital / Party --</option>
-                        <option value="__custom__">+ Type New Hospital Name (نیا ہسپتال لکھیں)</option>
-                        <?php foreach ($hospitals as $hp):
-                            $ph = ($hp['contact_phone'] && $hp['contact_phone'] !== '—' && $hp['contact_phone'] !== '0000-0000000') ? " ({$hp['contact_phone']})" : '';
-                        ?>
-                        <option value="<?= (int)$hp['id'] ?>"><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= e($ph) ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                    <div class="row g-2">
-                        <div class="col-7">
-                            <input type="text" name="custom_hospital_name" id="sepCustomHosp" class="form-control form-control-sm" placeholder="Or type Hospital Name directly...">
+                <div class="mb-3" id="sepHospitalWrap">
+                    <label class="form-label small fw-bold">1. Hospital Name (ہسپتال کا نام) *</label>
+                    <div id="sepHospitalSelectWrap">
+                        <select name="hospital_id" id="sepHospSelect" class="form-select form-select-sm">
+                            <option value="0">-- Select Hospital / Party --</option>
+                            <option value="__custom__">+ Add New Hospital (ہسپتال شامل کریں)</option>
+                            <?php foreach ($hospitals as $hp):
+                                $ph = ($hp['contact_phone'] && $hp['contact_phone'] !== '—' && $hp['contact_phone'] !== '0000-0000000') ? " ({$hp['contact_phone']})" : '';
+                            ?>
+                            <option value="<?= (int)$hp['id'] ?>"><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= e($ph) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div id="sepCustomHospWrap" class="d-none">
+                        <div class="input-group input-group-sm">
+                            <input type="text" name="custom_hospital_name" id="sepCustomHosp" class="form-control form-control-sm border-primary" placeholder="Type new hospital name (e.g. GMHS)">
+                            <button type="button" id="btnQuickSaveHosp" class="btn btn-primary fw-semibold">+ Add</button>
+                            <button type="button" id="sepBtnCancelCustomHosp" class="btn btn-outline-secondary" title="Back to Hospital List"><i class="bi bi-x-lg"></i></button>
                         </div>
-                        <div class="col-5">
-                            <input type="text" name="custom_hospital_phone" class="form-control form-control-sm" placeholder="Phone (optional)">
-                        </div>
+                        <small class="text-muted">Click <strong>+ Add</strong> to save hospital now (or it auto-saves when you Save).</small>
                     </div>
                 </div>
 
@@ -253,19 +276,73 @@ document.addEventListener("DOMContentLoaded", function(){
     });
 
     const hospSel = document.getElementById("sepHospSelect");
+    const hospSelWrap = document.getElementById("sepHospitalSelectWrap");
     const hospCustom = document.getElementById("sepCustomHosp");
-    hospSel.addEventListener("change", function(){
-        if (this.value === "__custom__") {
-            hospCustom.focus();
-            hospCustom.classList.add("border-primary");
-        } else {
-            hospCustom.classList.remove("border-primary");
-            if (this.value !== "0") hospCustom.value = "";
+    const hospCustomWrap = document.getElementById("sepCustomHospWrap");
+    const btnQuickHosp = document.getElementById("btnQuickSaveHosp");
+    const btnCancelCustomHosp = document.getElementById("sepBtnCancelCustomHosp");
+
+    function syncHospInput() {
+        const isCustom = hospSel && hospSel.value === "__custom__";
+        if (hospSelWrap) hospSelWrap.classList.toggle("d-none", isCustom);
+        if (hospCustomWrap) hospCustomWrap.classList.toggle("d-none", !isCustom);
+        if (hospCustom) {
+            hospCustom.required = isCustom;
+            if (!isCustom) hospCustom.value = "";
         }
-    });
-    hospCustom.addEventListener("input", function(){
-        if (this.value.trim() !== "") hospSel.value = "__custom__";
-    });
+    }
+    if (btnCancelCustomHosp && hospSel) {
+        btnCancelCustomHosp.addEventListener("click", function(){
+            hospSel.value = "0";
+            hospSel.dispatchEvent(new Event("bbms:sync"));
+            syncHospInput();
+        });
+    }
+    if (hospSel) {
+        hospSel.addEventListener("change", function(){
+            syncHospInput();
+            if (this.value === "__custom__" && hospCustom) {
+                setTimeout(function(){ hospCustom.focus(); }, 0);
+            }
+        });
+    }
+    if (btnQuickHosp) {
+        btnQuickHosp.addEventListener("click", async function(){
+            const hName = (hospCustom ? hospCustom.value : "").trim();
+            if (!hName) { if (hospCustom) hospCustom.focus(); return; }
+            const origHtml = btnQuickHosp.innerHTML;
+            btnQuickHosp.disabled = true;
+            btnQuickHosp.textContent = "Saving...";
+            try {
+                const csrfInp = document.querySelector("#sepOnlyForm input[name=\"csrf_token\"]");
+                const fd = new FormData();
+                fd.append("csrf_token", csrfInp ? csrfInp.value : "");
+                fd.append("action", "quick_add_hospital");
+                fd.append("hospital_name", hName);
+                const resp = await fetch(window.location.href, { method: "POST", body: fd });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok) throw new Error(data.error || "Unable to save hospital.");
+                let opt = hospSel.querySelector("option[value=\"" + data.id + "\"]");
+                if (!opt) {
+                    opt = document.createElement("option");
+                    opt.value = String(data.id);
+                    opt.textContent = data.hospital_name + " [" + data.hospital_code + "]";
+                    hospSel.appendChild(opt);
+                }
+                hospSel.value = String(data.id);
+                hospSel.dispatchEvent(new Event("bbms:sync"));
+                syncHospInput();
+                if (window.bbmsToast) window.bbmsToast("success", "Hospital \"" + data.hospital_name + "\" added & selected!");
+            } catch (err) {
+                if (window.bbmsToast) window.bbmsToast("danger", err.message || "Error adding hospital.");
+                else alert(err.message || "Error adding hospital.");
+            } finally {
+                btnQuickHosp.disabled = false;
+                btnQuickHosp.innerHTML = origHtml;
+            }
+        });
+    }
+    syncHospInput();
 });
 </script>';
 include __DIR__ . '/../includes/layout_end.php';

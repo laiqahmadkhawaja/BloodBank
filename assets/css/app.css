@@ -399,6 +399,12 @@ th.bbms-th-sort {
 th.bbms-th-sort:hover {
     background-color: #e2e8f0 !important;
 }
+thead.table-dark th.bbms-th-sort:hover {
+    background-color: #334155 !important;
+}
+thead.table-warning th.bbms-th-sort:hover {
+    background-color: #fde68a !important;
+}
 .bbms-sort-icon {
     display: inline-block;
     margin-left: 0.3rem;
@@ -410,6 +416,11 @@ th.bbms-th-sort.sort-asc .bbms-sort-icon,
 th.bbms-th-sort.sort-desc .bbms-sort-icon {
     opacity: 1;
     color: #dc2626;
+}
+@media print {
+    .bbms-sort-icon {
+        display: none !important;
+    }
 }
 
 /* Scrollable Data Table Containers (sticky header on screen, full expansion on print) */
@@ -426,5 +437,25 @@ th.bbms-th-sort.sort-desc .bbms-sort-icon {
     .bbms-scroll-table {
         max-height: none !important;
         overflow: visible !important;
+    }
+}
+
+/* Mobile-Fit Document Stage (prevents clipping wide A4 reports/bills on narrow phones) */
+.bbms-doc-stage {
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+}
+.bbms-doc-scale {
+    transform-origin: top left;
+}
+@media print {
+    .bbms-doc-stage {
+        height: auto !important;
+        overflow: visible !important;
+    }
+    .bbms-doc-scale {
+        width: auto !important;
+        transform: none !important;
     }
 }

@@ -577,61 +577,128 @@
     };
     window.initPkDates(document);
 
-    // Lightweight Click-to-Sort DataTable Columns (table[data-sortable="1"])
+    // Global DataTable-like Click-to-Sort Columns (auto-applies across all data tables + explicit data-sortable="1")
     window.initSortableTables = function (root) {
-        (root || document).querySelectorAll('table[data-sortable="1"]').forEach(function (tbl) {
+        (root || document).querySelectorAll('table.table, table[data-sortable="1"]').forEach(function (tbl) {
             if (tbl.dataset.sortWired === '1') return;
-            tbl.dataset.sortWired = '1';
+            if (tbl.getAttribute('data-no-sort') === '1') return;
+            if (tbl.closest('[data-no-sort="1"], .bill-sheet, .a4-sheet, .cert-sheet')) return;
 
             const thead = tbl.tHead;
             const tbody = tbl.tBodies && tbl.tBodies[0];
             if (!thead || !tbody) return;
+            const explicitOptIn = tbl.getAttribute('data-sortable') === '1';
+            if (!explicitOptIn && thead.rows.length > 1) return;
             const hdrRow = thead.rows[thead.rows.length - 1];
-            if (!hdrRow) return;
+            if (!hdrRow || hdrRow.cells.length < 2) return;
+            if (!explicitOptIn && Array.from(hdrRow.cells).some(function (c) { return c.colSpan > 1 || c.rowSpan > 1; })) return;
+            if (!explicitOptIn && tbody.querySelector('input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), select, textarea')) return;
+
+            tbl.dataset.sortWired = '1';
 
             const ths = Array.from(hdrRow.cells);
             const initCol = tbl.hasAttribute('data-init-sort-col') ? parseInt(tbl.getAttribute('data-init-sort-col'), 10) : -1;
             const initDir = tbl.getAttribute('data-init-sort-dir') === 'desc' ? 'desc' : 'asc';
+            const skipLabels = { pick: 1, action: 1, actions: 1, print: 1, remove: 1, view: 1 };
+
+            function parsePkOrIsoDate(raw) {
+                const mIso = raw.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?)?(?:\s|$)/);
+                if (mIso) {
+                    return Date.UTC(
+                        parseInt(mIso[1], 10),
+                        parseInt(mIso[2], 10) - 1,
+                        parseInt(mIso[3], 10),
+                        parseInt(mIso[4] || '0', 10),
+                        parseInt(mIso[5] || '0', 10),
+                        parseInt(mIso[6] || '0', 10)
+                    );
+                }
+                const mPk = raw.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?(?:\s|$)/i);
+                if (mPk) {
+                    let y = parseInt(mPk[3], 10);
+                    if (y < 100) y += 2000;
+                    const mo = parseInt(mPk[2], 10);
+                    const dy = parseInt(mPk[1], 10);
+                    if (mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31) {
+                        let hh = parseInt(mPk[4] || '0', 10);
+                        const mm = parseInt(mPk[5] || '0', 10);
+                        const ss = parseInt(mPk[6] || '0', 10);
+                        const ap = (mPk[7] || '').toUpperCase();
+                        if (ap === 'PM' && hh < 12) hh += 12;
+                        if (ap === 'AM' && hh === 12) hh = 0;
+                        return Date.UTC(y, mo - 1, dy, hh, mm, ss);
+                    }
+                }
+                const mTime = raw.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?$/i);
+                if (mTime) {
+                    let hh = parseInt(mTime[1], 10);
+                    const mm = parseInt(mTime[2], 10);
+                    const ss = parseInt(mTime[3] || '0', 10);
+                    const ap = (mTime[4] || '').toUpperCase();
+                    if (ap === 'PM' && hh < 12) hh += 12;
+                    if (ap === 'AM' && hh === 12) hh = 0;
+                    return (hh * 3600) + (mm * 60) + ss;
+                }
+                return NaN;
+            }
 
             function extractVal(td) {
-                if (!td) return { num: NaN, str: '' };
-                const raw = td.hasAttribute('data-sort-val')
+                if (!td) return { empty: true, num: NaN, str: '' };
+                const raw = (td.hasAttribute('data-sort-val')
                     ? td.getAttribute('data-sort-val')
-                    : td.textContent.trim();
+                    : td.textContent).replace(/\s+/g, ' ').trim();
+                if (!raw || raw === '—' || raw === '-') {
+                    return { empty: true, num: NaN, str: '' };
+                }
                 const cleaned = raw.replace(/,/g, '').trim();
-                if (/^[+-]?\d+(\.\d+)?$/.test(cleaned)) {
-                    return { num: parseFloat(cleaned), str: raw.toLowerCase() };
+                if (/^[+-]?\d+(?:\.\d+)?$/.test(cleaned)) {
+                    return { empty: false, num: parseFloat(cleaned), str: raw.toLowerCase() };
+                }
+                const dtNum = parsePkOrIsoDate(raw);
+                if (!isNaN(dtNum)) {
+                    return { empty: false, num: dtNum, str: raw.toLowerCase() };
                 }
                 const moneyMatch = cleaned.match(/^(?:PKR|Rs\.?|USD|\$)?\s*([+-]?\d+(?:\.\d+)?)(?:\s|$)/i);
                 if (moneyMatch) {
-                    return { num: parseFloat(moneyMatch[1]), str: raw.toLowerCase() };
+                    return { empty: false, num: parseFloat(moneyMatch[1]), str: raw.toLowerCase() };
                 }
-                return { num: NaN, str: raw.toLowerCase() };
+                return { empty: false, num: NaN, str: raw.toLowerCase() };
             }
+
+            function isFixedRow(r) {
+                if (r.getAttribute('data-sort-fixed') === '1') return true;
+                return Array.from(r.cells).some(function (c) { return c.colSpan > 1; });
+            }
+
+            Array.from(tbody.rows).forEach(function (r, i) {
+                if (typeof r._bbmsOrigIdx === 'undefined') r._bbmsOrigIdx = i;
+            });
 
             function sortByColumn(colIdx, dir) {
                 const allRows = Array.from(tbody.rows);
-                const emptyRows = allRows.filter(function (r) {
-                    return r.cells.length === 1 && r.cells[0].colSpan > 1;
-                });
-                const dataRows = allRows.filter(function (r) {
-                    return !(r.cells.length === 1 && r.cells[0].colSpan > 1);
-                });
+                const fixedRows = allRows.filter(isFixedRow);
+                const dataRows = allRows.filter(function (r) { return !isFixedRow(r); });
 
                 dataRows.sort(function (a, b) {
                     const va = extractVal(a.cells[colIdx]);
                     const vb = extractVal(b.cells[colIdx]);
+                    if (va.empty !== vb.empty) {
+                        return va.empty ? 1 : -1;
+                    }
                     let cmp = 0;
                     if (!isNaN(va.num) && !isNaN(vb.num)) {
                         cmp = va.num - vb.num;
                     } else {
                         cmp = va.str.localeCompare(vb.str, undefined, { numeric: true, sensitivity: 'base' });
                     }
+                    if (cmp === 0) {
+                        return (a._bbmsOrigIdx || 0) - (b._bbmsOrigIdx || 0);
+                    }
                     return dir === 'desc' ? -cmp : cmp;
                 });
 
                 dataRows.forEach(function (r) { tbody.appendChild(r); });
-                emptyRows.forEach(function (r) { tbody.appendChild(r); });
+                fixedRows.forEach(function (r) { tbody.appendChild(r); });
 
                 ths.forEach(function (th, i) {
                     const icon = th.querySelector('.bbms-sort-icon');
@@ -651,9 +718,14 @@
 
             ths.forEach(function (th, idx) {
                 if (th.getAttribute('data-no-sort') === '1') return;
+                if (th.querySelector('input, select, button')) return;
+                const hdrTxt = th.textContent.replace(/\s+/g, ' ').trim().toLowerCase();
+                if (th.getAttribute('data-sort-col') !== '1' && (hdrTxt === '' || skipLabels[hdrTxt])) return;
+
                 th.classList.add('bbms-th-sort');
                 th.setAttribute('role', 'button');
                 th.setAttribute('tabindex', '0');
+                if (!th.title) th.title = 'Click to sort column';
                 const icon = document.createElement('span');
                 icon.className = 'bbms-sort-icon';
                 if (idx === initCol) {
@@ -665,7 +737,8 @@
                 }
                 th.appendChild(icon);
 
-                function trigger() {
+                function trigger(e) {
+                    if (e && e.target && e.target.closest('a, button, input, select')) return;
                     const nextDir = th.dataset.sortDir === 'asc' ? 'desc' : 'asc';
                     sortByColumn(idx, nextDir);
                 }
@@ -673,7 +746,7 @@
                 th.addEventListener('keydown', function (e) {
                     if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        trigger();
+                        trigger(e);
                     }
                 });
             });
@@ -681,7 +754,45 @@
     };
     window.initSortableTables(document);
 
-    // Downloadable Standalone Document & Share / WhatsApp Helpers (Bills & Reports)
+    // Mobile-Fit Document Stage Scaling (keeps full A4 Report / Bill visible on narrow phones without right-edge clipping)
+    function fitDocStages() {
+        document.querySelectorAll('.bbms-doc-stage').forEach(function (stage) {
+            const scaleEl = stage.querySelector('.bbms-doc-scale');
+            if (!scaleEl) return;
+            const targetW = parseInt(stage.getAttribute('data-doc-width') || '790', 10);
+            scaleEl.style.transform = '';
+            scaleEl.style.width = '';
+            stage.style.height = '';
+            stage.style.overflowX = '';
+
+            const availW = stage.clientWidth;
+            if (availW > 0 && availW < targetW) {
+                const ratio = availW / targetW;
+                scaleEl.style.width = targetW + 'px';
+                scaleEl.style.transform = 'scale(' + ratio.toFixed(4) + ')';
+                stage.style.height = Math.ceil(scaleEl.scrollHeight * ratio + 6) + 'px';
+                stage.style.overflowX = 'hidden';
+            }
+        });
+    }
+    window.bbmsFitDocStages = fitDocStages;
+    fitDocStages();
+    window.addEventListener('resize', fitDocStages);
+    window.addEventListener('load', fitDocStages);
+    window.addEventListener('beforeprint', function () {
+        document.querySelectorAll('.bbms-doc-stage').forEach(function (stage) {
+            const scaleEl = stage.querySelector('.bbms-doc-scale');
+            stage.style.height = '';
+            stage.style.overflowX = '';
+            if (scaleEl) {
+                scaleEl.style.width = '';
+                scaleEl.style.transform = '';
+            }
+        });
+    });
+    window.addEventListener('afterprint', fitDocStages);
+
+    // Real A4 PDF Generator & Mobile/Desktop Share / WhatsApp Helpers (Bills, Reports, Shift & Lab Sheets)
     function collectDocumentCss() {
         const parts = [];
         Array.from(document.styleSheets || []).forEach(function (sheet) {
@@ -711,59 +822,306 @@
         });
     }
 
-    document.addEventListener('click', function (e) {
-        const dlBtn = e.target.closest('[data-doc-download]');
-        if (dlBtn) {
-            const selector = dlBtn.getAttribute('data-doc-selector') || '.bill-sheet, .a4-sheet';
-            const filename = dlBtn.getAttribute('data-doc-filename') || 'document.html';
-            const title = dlBtn.getAttribute('data-doc-title') || document.title;
-            const nodes = Array.from(document.querySelectorAll(selector));
-            if (!nodes.length) return;
+    function setBtnBusy(btn, busy, busyLabel) {
+        if (!btn) return;
+        if (busy) {
+            if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+            btn.classList.add('disabled');
+            if (btn.tagName === 'BUTTON') btn.disabled = true;
+            btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>' + (busyLabel || 'Preparing PDF...');
+        } else {
+            btn.classList.remove('disabled');
+            if (btn.tagName === 'BUTTON') btn.disabled = false;
+            if (btn.dataset.origHtml) btn.innerHTML = btn.dataset.origHtml;
+        }
+    }
+
+    function triggerBlobDownload(blob, filename) {
+        const urlObj = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = urlObj;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(function () { URL.revokeObjectURL(urlObj); }, 2500);
+    }
+
+    function copyTextQuiet(text) {
+        if (!text) return;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).catch(function () {});
+            return;
+        }
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.cssText = 'position:fixed;left:-9999px;';
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); } catch (_) {}
+        ta.remove();
+    }
+
+    function sanitizeCloneForPdf(rootEl) {
+        inlineImages(rootEl);
+        rootEl.querySelectorAll('.no-print, .bbms-no-print, .bbms-sort-icon').forEach(function (el) {
+            el.style.display = 'none';
+        });
+        rootEl.querySelectorAll('.d-none.d-print-block').forEach(function (el) {
+            el.classList.remove('d-none');
+            el.style.display = 'block';
+        });
+        rootEl.querySelectorAll('.d-none.d-print-flex').forEach(function (el) {
+            el.classList.remove('d-none');
+            el.style.display = 'flex';
+        });
+        rootEl.querySelectorAll('.bbms-scroll-table').forEach(function (el) {
+            el.style.maxHeight = 'none';
+            el.style.overflow = 'visible';
+        });
+        rootEl.querySelectorAll('.table-responsive').forEach(function (el) {
+            el.style.overflow = 'visible';
+        });
+    }
+
+    function addSlicedCanvasToPdf(pdf, srcCanvas, pageW, pageH, marginMm, startFreshPage) {
+        const contentW = pageW - marginMm * 2;
+        const maxContentH = pageH - marginMm * 2;
+        const pxPerMm = srcCanvas.width / contentW;
+        const pageSlicePx = Math.floor(maxContentH * pxPerMm);
+
+        if (srcCanvas.height <= pageSlicePx + 4) {
+            if (startFreshPage) pdf.addPage();
+            const imgH = (srcCanvas.height / srcCanvas.width) * contentW;
+            pdf.addImage(srcCanvas.toDataURL('image/png'), 'PNG', marginMm, marginMm, contentW, imgH, undefined, 'FAST');
+            return;
+        }
+
+        // If a single sheet only slightly exceeds 1 page height (e.g. 9-15 rows), fit cleanly on 1 A4 page
+        if (srcCanvas.height <= pageSlicePx * 1.45) {
+            if (startFreshPage) pdf.addPage();
+            const drawH = maxContentH;
+            const drawW = (srcCanvas.width / srcCanvas.height) * drawH;
+            const offsetX = marginMm + Math.max(0, (contentW - drawW) / 2);
+            pdf.addImage(srcCanvas.toDataURL('image/png'), 'PNG', offsetX, marginMm, drawW, drawH, undefined, 'FAST');
+            return;
+        }
+
+        let offsetY = 0;
+        let pageNum = 0;
+        while (offsetY < srcCanvas.height) {
+            if (startFreshPage || pageNum > 0) pdf.addPage();
+            const sliceH = Math.min(pageSlicePx, srcCanvas.height - offsetY);
+            const sliceCanvas = document.createElement('canvas');
+            sliceCanvas.width = srcCanvas.width;
+            sliceCanvas.height = sliceH;
+            sliceCanvas.getContext('2d').drawImage(srcCanvas, 0, offsetY, srcCanvas.width, sliceH, 0, 0, srcCanvas.width, sliceH);
+            const sliceMmH = (sliceH / srcCanvas.width) * contentW;
+            pdf.addImage(sliceCanvas.toDataURL('image/png'), 'PNG', marginMm, marginMm, contentW, sliceMmH, undefined, 'FAST');
+            offsetY += sliceH;
+            pageNum++;
+        }
+    }
+
+    async function generateDocumentPdf(btn) {
+        const selector = btn.getAttribute('data-doc-selector') || '.a4-sheet, .bill-sheet';
+        const rawName = btn.getAttribute('data-doc-filename') || 'document.pdf';
+        const pdfFilename = rawName.replace(/\.html?$/i, '') + (/\.[a-z0-9]+$/i.test(rawName.replace(/\.html?$/i, '')) ? '' : '.pdf');
+        const orientation = (btn.getAttribute('data-doc-orientation') === 'landscape') ? 'landscape' : 'portrait';
+        const isLandscape = orientation === 'landscape';
+        const nodes = Array.from(document.querySelectorAll(selector));
+        if (!nodes.length) {
+            throw new Error('Document content not found');
+        }
+
+        if (typeof window.html2canvas !== 'function' || !window.jspdf || !window.jspdf.jsPDF) {
+            // Fallback only if local PDF vendor libraries are missing
             const wrap = document.createElement('div');
             nodes.forEach(function (n) { wrap.appendChild(n.cloneNode(true)); });
-            inlineImages(wrap);
+            sanitizeCloneForPdf(wrap);
             const htmlDoc = '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-                + '<title>' + title.replace(/</g, '&lt;') + '</title>'
-                + '<style>' + collectDocumentCss() + '\nbody{background:#fff;padding:14px;margin:0;}\n.no-print,.bbms-no-print{display:none!important;}\n.d-none.d-print-block{display:block!important;}\n.d-none.d-print-flex{display:flex!important;}</style>'
+                + '<title>' + pdfFilename + '</title>'
+                + '<style>' + collectDocumentCss() + '\nhtml,body{overflow-x:auto!important;background:#fff;padding:12px;margin:0;}\n.a4-sheet,.bill-sheet{max-width:790px;width:790px;margin:0 auto;}</style>'
                 + '</head><body>' + wrap.innerHTML + '</body></html>';
-            const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8' });
-            const urlObj = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = urlObj;
-            a.download = filename;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            setTimeout(function () { URL.revokeObjectURL(urlObj); }, 1500);
-            if (window.bbmsToast) window.bbmsToast('success', 'Downloaded ' + filename + ' (Open in browser or Print -> Save as PDF).');
+            return {
+                blob: new Blob([htmlDoc], { type: 'text/html;charset=utf-8' }),
+                filename: pdfFilename.replace(/\.pdf$/i, '.html'),
+                isPdf: false
+            };
+        }
+
+        const renderW = isLandscape ? 1120 : 794;
+        const winW = isLandscape ? 1180 : 840;
+        const perNodePage = (btn.getAttribute('data-doc-per-page') === '1')
+            || nodes.every(function (n) { return n.classList.contains('a4-sheet'); });
+
+        const stage = document.createElement('div');
+        stage.style.cssText = 'position:fixed;left:-100000px;top:0;width:' + renderW + 'px;background:#ffffff;color:#111;z-index:-1;padding:0;margin:0;';
+        document.body.appendChild(stage);
+
+        try {
+            if (document.fonts && document.fonts.ready) {
+                try { await document.fonts.ready; } catch (_) {}
+            }
+
+            const { jsPDF } = window.jspdf;
+            const pdf = new jsPDF({ orientation: isLandscape ? 'l' : 'p', unit: 'mm', format: 'a4', compress: true });
+            const pageW = pdf.internal.pageSize.getWidth();
+            const pageH = pdf.internal.pageSize.getHeight();
+            const marginMm = isLandscape ? 7 : 8;
+            const contentW = pageW - marginMm * 2;
+            const maxContentH = pageH - marginMm * 2;
+
+            if (perNodePage) {
+                for (let idx = 0; idx < nodes.length; idx++) {
+                    stage.innerHTML = '';
+                    const wrap = document.createElement('div');
+                    wrap.style.cssText = 'width:' + renderW + 'px;background:#ffffff;padding:4px 6px;margin:0;';
+                    const clone = nodes[idx].cloneNode(true);
+                    clone.style.maxWidth = '100%';
+                    clone.style.width = '100%';
+                    clone.style.margin = '0';
+                    clone.style.boxShadow = 'none';
+                    wrap.appendChild(clone);
+                    sanitizeCloneForPdf(wrap);
+                    stage.appendChild(wrap);
+
+                    const canvas = await window.html2canvas(wrap, {
+                        scale: 2,
+                        useCORS: true,
+                        backgroundColor: '#ffffff',
+                        width: renderW,
+                        windowWidth: winW,
+                        logging: false
+                    });
+
+                    if (idx > 0) pdf.addPage();
+                    let drawW = contentW;
+                    let drawH = (canvas.height / canvas.width) * drawW;
+                    if (drawH > maxContentH) {
+                        const shrink = maxContentH / drawH;
+                        drawH = maxContentH;
+                        drawW = drawW * shrink;
+                    }
+                    const offsetX = marginMm + (contentW - drawW) / 2;
+                    pdf.addImage(canvas.toDataURL('image/png'), 'PNG', offsetX, marginMm, drawW, drawH, undefined, 'FAST');
+                }
+            } else {
+                const wrap = document.createElement('div');
+                wrap.className = 'bbms-pdf-capture ' + (isLandscape ? 'bbms-pdf-landscape' : 'bbms-pdf-portrait');
+                wrap.style.cssText = 'width:' + renderW + 'px;background:#ffffff;padding:8px 10px;margin:0;';
+                nodes.forEach(function (n, idx) {
+                    const clone = n.cloneNode(true);
+                    clone.style.maxWidth = '100%';
+                    clone.style.width = '100%';
+                    clone.style.margin = idx > 0 ? '10px 0 0 0' : '0';
+                    clone.style.boxShadow = 'none';
+                    wrap.appendChild(clone);
+                });
+                sanitizeCloneForPdf(wrap);
+                stage.appendChild(wrap);
+
+                const canvas = await window.html2canvas(wrap, {
+                    scale: 2,
+                    useCORS: true,
+                    backgroundColor: '#ffffff',
+                    width: renderW,
+                    windowWidth: winW,
+                    logging: false
+                });
+                addSlicedCanvasToPdf(pdf, canvas, pageW, pageH, marginMm, false);
+            }
+
+            return {
+                blob: pdf.output('blob'),
+                filename: pdfFilename,
+                isPdf: true
+            };
+        } finally {
+            stage.remove();
+        }
+    }
+
+    document.addEventListener('click', async function (e) {
+        const dlBtn = e.target.closest('[data-doc-download]');
+        if (dlBtn) {
+            e.preventDefault();
+            setBtnBusy(dlBtn, true, 'Generating PDF...');
+            try {
+                const res = await generateDocumentPdf(dlBtn);
+                triggerBlobDownload(res.blob, res.filename);
+                if (window.bbmsToast) window.bbmsToast('success', 'Downloaded ' + res.filename);
+            } catch (err) {
+                if (window.bbmsToast) window.bbmsToast('danger', 'Could not generate PDF: ' + (err && err.message ? err.message : 'error'));
+            } finally {
+                setBtnBusy(dlBtn, false);
+            }
+            return;
+        }
+
+        const waBtn = e.target.closest('[data-doc-whatsapp]');
+        if (waBtn) {
+            e.preventDefault();
+            const title = waBtn.getAttribute('data-share-title') || document.title;
+            const text = waBtn.getAttribute('data-share-text') || '';
+            const waUrl = waBtn.getAttribute('data-wa-url') || '';
+            setBtnBusy(waBtn, true, 'Preparing PDF...');
+            try {
+                const res = await generateDocumentPdf(waBtn);
+                const file = new File([res.blob], res.filename, { type: res.isPdf ? 'application/pdf' : 'text/html' });
+                if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+                    await navigator.share({ files: [file], title: title, text: text }).catch(function () {});
+                    return;
+                }
+                // Desktop / browser without Web Share File support: download PDF & open WhatsApp so staff can drop the PDF directly
+                triggerBlobDownload(res.blob, res.filename);
+                copyTextQuiet(text);
+                if (waUrl) window.open(waUrl, '_blank', 'noopener');
+                if (window.bbmsToast) {
+                    window.bbmsToast('success', 'PDF downloaded (' + res.filename + '). Attach it in the opened WhatsApp chat!');
+                }
+            } catch (err) {
+                if (waUrl) window.open(waUrl, '_blank', 'noopener');
+                if (window.bbmsToast) window.bbmsToast('warning', 'Opened WhatsApp text fallback (' + (err && err.message ? err.message : 'PDF error') + ')');
+            } finally {
+                setBtnBusy(waBtn, false);
+            }
             return;
         }
 
         const shareBtn = e.target.closest('[data-doc-share]');
         if (shareBtn) {
+            e.preventDefault();
             const title = shareBtn.getAttribute('data-share-title') || document.title;
             const text = shareBtn.getAttribute('data-share-text') || '';
+            const hasDocSelector = !!shareBtn.getAttribute('data-doc-selector');
+            if (hasDocSelector) {
+                setBtnBusy(shareBtn, true, 'Preparing PDF...');
+                try {
+                    const res = await generateDocumentPdf(shareBtn);
+                    const file = new File([res.blob], res.filename, { type: res.isPdf ? 'application/pdf' : 'text/html' });
+                    if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+                        await navigator.share({ files: [file], title: title, text: text }).catch(function () {});
+                        return;
+                    }
+                    triggerBlobDownload(res.blob, res.filename);
+                    copyTextQuiet(text);
+                    if (window.bbmsToast) {
+                        window.bbmsToast('success', 'Downloaded ' + res.filename + ' and copied caption — ready to share on WhatsApp!');
+                    }
+                    return;
+                } catch (_) {
+                    // Fall through to text share below
+                } finally {
+                    setBtnBusy(shareBtn, false);
+                }
+            }
             if (navigator.share) {
                 navigator.share({ title: title, text: text }).catch(function () {});
                 return;
             }
-            const copyFallback = function () {
-                const ta = document.createElement('textarea');
-                ta.value = text;
-                ta.style.cssText = 'position:fixed;left:-9999px;';
-                document.body.appendChild(ta);
-                ta.select();
-                try { document.execCommand('copy'); } catch (_) {}
-                ta.remove();
-                if (window.bbmsToast) window.bbmsToast('success', 'Summary copied to clipboard — ready to share!');
-            };
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-                navigator.clipboard.writeText(text).then(function () {
-                    if (window.bbmsToast) window.bbmsToast('success', 'Summary copied to clipboard — ready to share!');
-                }).catch(copyFallback);
-            } else {
-                copyFallback();
-            }
+            copyTextQuiet(text);
+            if (window.bbmsToast) window.bbmsToast('success', 'Summary copied to clipboard — ready to share!');
         }
     });
 })();

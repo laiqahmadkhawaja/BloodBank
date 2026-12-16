@@ -244,14 +244,15 @@ include __DIR__ . '/../includes/layout_start.php';
                     <div id="bsSelectedChips" class="d-flex flex-wrap gap-1"></div>
                 </div>
                 <div class="table-responsive" style="max-height: 360px; overflow-y: auto;">
-                    <table class="table table-sm table-hover align-middle mb-0 small" id="bsBagsTable">
+                    <table class="table table-sm table-hover align-middle mb-0 small" id="bsBagsTable" data-sortable="1" data-init-sort-col="5" data-init-sort-dir="asc">
                         <thead class="table-light sticky-top">
                             <tr>
-                                <th style="width:32px;">Pick</th>
+                                <th style="width:32px;" data-no-sort="1">Pick</th>
                                 <th>Bag #</th>
                                 <th>Group</th>
                                 <th>Component</th>
                                 <th>Screening</th>
+                                <th>Collected</th>
                                 <th>Expiry</th>
                                 <th class="text-end">Rate</th>
                             </tr>
@@ -264,14 +265,15 @@ include __DIR__ . '/../includes/layout_start.php';
                                 </td>
                                 <td><?= $dispBag !== '' ? '<code>' . e($dispBag) . '</code>' : '<span class="text-muted">—</span>' ?></td>
                                 <td><?= blood_group_badge($au['_bg']) ?></td>
-                                <td><?= e($au['comp_code']) ?> <span class="text-muted">(<?= (int)$au['volume_ml'] ?>mL)</span></td>
+                                <td data-sort-val="<?= e($au['comp_code'] . ' ' . sprintf('%05d', (int)$au['volume_ml'])) ?>"><?= e($au['comp_code']) ?> <span class="text-muted">(<?= (int)$au['volume_ml'] ?>mL)</span></td>
                                 <td><span class="badge bg-light text-dark border"><?= e($au['_method']) ?></span></td>
-                                <td><?= e(format_date($au['expiry_date'])) ?></td>
-                                <td class="text-end fw-semibold"><?= number_format($au['_price'], 0) ?></td>
+                                <td data-sort-val="<?= (int)strtotime((string)($au['collection_datetime'] ?? '')) ?>"><?= !empty($au['collection_datetime']) ? e(format_date($au['collection_datetime'])) : '<span class="text-muted">—</span>' ?></td>
+                                <td data-sort-val="<?= (int)strtotime((string)$au['expiry_date']) ?>"><?= e(format_date($au['expiry_date'])) ?></td>
+                                <td class="text-end fw-semibold" data-sort-val="<?= e(number_format((float)$au['_price'], 2, '.', '')) ?>"><?= number_format($au['_price'], 0) ?></td>
                             </tr>
                             <?php endforeach; ?>
                             <?php if (empty($availableUnits)): ?>
-                            <tr><td colspan="7" class="text-center text-muted py-4">No available blood bags in stock.</td></tr>
+                            <tr><td colspan="8" class="text-center text-muted py-4">No available blood bags in stock.</td></tr>
                             <?php endif; ?>
                         </tbody>
                     </table>

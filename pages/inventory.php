@@ -350,7 +350,15 @@ $statusFilter = trim((string)($_GET['status'] ?? ''));
 $locFilter = (int)($_GET['location_id'] ?? 0);
 $barcodeFilter = trim((string)($_GET['barcode'] ?? ''));
 $expWindow = trim((string)($_GET['expiring'] ?? ''));
-$sortMode = ($_GET['sort'] ?? 'fefo') === 'newest' ? 'newest' : 'fefo';
+$rawSort = trim((string)($_GET['sort'] ?? 'collected_asc'));
+$sortMode = in_array($rawSort, ['collected_asc', 'collected_desc', 'fefo', 'newest'], true) ? $rawSort : 'collected_asc';
+$orderMap = [
+    'collected_asc'  => "DATE(bu.collection_datetime) ASC, bu.collection_datetime ASC, bu.expiry_date ASC, bu.id ASC",
+    'collected_desc' => "DATE(bu.collection_datetime) DESC, bu.collection_datetime DESC, bu.id DESC",
+    'fefo'           => "bu.expiry_date ASC, bu.collection_datetime ASC, bu.id ASC",
+    'newest'         => "bu.id DESC",
+];
+$orderSql = $orderMap[$sortMode];
 
 $where = ["bu.is_deleted = 0"];
 $params = [];
@@ -392,7 +400,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
          INNER JOIN donors dnr ON dnr.id = bu.donor_id
          INNER JOIN donations don ON don.id = bu.donation_id
          LEFT JOIN storage_locations sl ON sl.id = bu.storage_location_id
-         WHERE {$whereSql} ORDER BY bu.expiry_date ASC",
+         WHERE {$whereSql} ORDER BY {$orderSql}",
         $params
     );
     stream_csv('blood_inventory_' . date('Ymd') . '.csv', ['Barcode', 'Blood Group', 'Component', 'Volume (mL)', 'Collected', 'Expiry Date', 'Storage', 'Status', 'Lab Status'], $expRows, 'inventory');
@@ -403,7 +411,6 @@ $total = (int)db_fetch_val(
     $params
 );
 $pg = paginate_params($total, 25);
-$orderSql = $sortMode === 'fefo' ? "bu.expiry_date ASC, bu.id ASC" : "bu.id DESC";
 $units = db_fetch_all(
     "SELECT bu.*, bc.short_code, bc.name AS component_name, sl.location_code, sl.location_name, dnr.donor_code, don.donation_code
      FROM blood_units bu
@@ -480,8 +487,10 @@ include __DIR__ . '/../includes/layout_start.php';
         <div class="col-6 col-md-1">
             <label class="form-label small fw-semibold">Order</label>
             <select name="sort" class="form-select form-select-sm" data-no-search="1">
-                <option value="fefo" <?= $sortMode === 'fefo' ? 'selected' : '' ?>>FEFO</option>
-                <option value="newest" <?= $sortMode === 'newest' ? 'selected' : '' ?>>Newest</option>
+                <option value="collected_asc" <?= $sortMode === 'collected_asc' ? 'selected' : '' ?>>Collected ↑</option>
+                <option value="collected_desc" <?= $sortMode === 'collected_desc' ? 'selected' : '' ?>>Collected ↓</option>
+                <option value="fefo" <?= $sortMode === 'fefo' ? 'selected' : '' ?>>FEFO (Exp)</option>
+                <option value="newest" <?= $sortMode === 'newest' ? 'selected' : '' ?>>Entry ↓</option>
             </select>
         </div>
         <div class="col-12 col-md-2 d-flex gap-1">
@@ -515,11 +524,23 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
     <?php endif; ?>
     <div class="table-responsive">
-        <table class="table table-hover align-middle mb-0 small" id="invUnitsTable">
+        <?php
+            $colIdxOffset = $showInvCheckCol ? 1 : 0;
+            $initSortColAttr = '';
+            $initSortDirAttr = '';
+            if ($sortMode === 'collected_asc') {
+                $initSortColAttr = ' data-init-sort-col="' . (4 + $colIdxOffset) . '" data-init-sort-dir="asc"';
+            } elseif ($sortMode === 'collected_desc') {
+                $initSortColAttr = ' data-init-sort-col="' . (4 + $colIdxOffset) . '" data-init-sort-dir="desc"';
+            } elseif ($sortMode === 'fefo') {
+                $initSortColAttr = ' data-init-sort-col="' . (5 + $colIdxOffset) . '" data-init-sort-dir="asc"';
+            }
+        ?>
+        <table class="table table-hover align-middle mb-0 small" id="invUnitsTable" data-sortable="1"<?= $initSortColAttr ?>>
             <thead>
                 <tr>
                     <?php if ($showInvCheckCol): ?>
-                    <th style="width:36px;" class="text-center">
+                    <th style="width:36px;" class="text-center" data-no-sort="1">
                         <input type="checkbox" class="form-check-input" id="invPickAll" title="Select all eligible bags on this page">
                     </th>
                     <?php endif; ?>
@@ -530,7 +551,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <th>Collected</th>
                     <th>Expiry (FEFO)</th>
                     <th>Status</th>
-                    <th>Action</th>
+                    <th data-no-sort="1">Action</th>
                 </tr>
             </thead>
             <tbody>
@@ -560,15 +581,15 @@ include __DIR__ . '/../includes/layout_start.php';
                         <?php endif; ?>
                     </td>
                     <?php endif; ?>
-                    <td>
+                    <td data-sort-val="<?= e(strtolower($invBag !== '' ? $invBag : $u['donation_code'])) ?>">
                         <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="fw-bold text-decoration-none"><?= $invBag !== '' ? '<code>' . e($invBag) . '</code>' : '<span class="text-muted">No Bag #</span>' ?></a>
                         <div class="text-muted"><?= e($u['donation_code']) ?></div>
                     </td>
-                    <td><?= blood_group_badge($u['confirmed_blood_group'] ?: $u['initial_blood_group']) ?></td>
-                    <td><strong><?= e($u['short_code']) ?></strong> (<?= (int)$u['volume_ml'] ?> mL)</td>
-                    <td><?= e($u['location_code'] ?: '—') ?><br><span class="text-muted"><?= e($u['shelf_rack'] ?: '') ?></span></td>
-                    <td><?= format_date($u['collection_datetime']) ?></td>
-                    <td>
+                    <td data-sort-val="<?= e($grpDispLbl) ?>"><?= blood_group_badge($u['confirmed_blood_group'] ?: $u['initial_blood_group']) ?></td>
+                    <td data-sort-val="<?= e($u['short_code'] . ' ' . sprintf('%05d', (int)$u['volume_ml'])) ?>"><strong><?= e($u['short_code']) ?></strong> (<?= (int)$u['volume_ml'] ?> mL)</td>
+                    <td data-sort-val="<?= e(strtolower(($u['location_code'] ?: '') . ' ' . ($u['shelf_rack'] ?: ''))) ?>"><?= e($u['location_code'] ?: '—') ?><br><span class="text-muted"><?= e($u['shelf_rack'] ?: '') ?></span></td>
+                    <td data-sort-val="<?= (int)strtotime((string)$u['collection_datetime']) ?>"><?= format_date($u['collection_datetime']) ?></td>
+                    <td data-sort-val="<?= (int)strtotime((string)$u['expiry_date']) ?>">
                         <strong><?= $expDispLbl ?></strong>
                         <?php if ($daysLeft < 0): ?>
                             <div class="text-danger fw-semibold">Expired</div>
@@ -628,7 +649,7 @@ include __DIR__ . '/../includes/layout_start.php';
         </div>
     </div>
     <div class="table-responsive">
-        <table class="table table-sm table-hover align-middle mb-0 small" id="invPendingTable">
+        <table class="table table-sm table-hover align-middle mb-0 small" id="invPendingTable" data-sortable="1">
             <thead class="table-warning">
                 <tr>
                     <th>Unit Barcode / Supplier</th>
@@ -637,7 +658,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <th>Collected</th>
                     <th>Expiry</th>
                     <th>Status</th>
-                    <th>Action</th>
+                    <th data-no-sort="1">Action</th>
                 </tr>
             </thead>
             <tbody>
@@ -654,8 +675,8 @@ include __DIR__ . '/../includes/layout_start.php';
                     </td>
                     <td><?= blood_group_badge($pBg) ?></td>
                     <td><strong><?= e($pu['comp_code']) ?></strong> (<?= (int)$pu['volume_ml'] ?> mL)</td>
-                    <td><?= e(format_date($pu['collection_datetime'])) ?></td>
-                    <td><strong><?= e(format_date($pu['expiry_date'])) ?></strong></td>
+                    <td data-sort-val="<?= e((string)strtotime((string)$pu['collection_datetime'])) ?>"><?= e(format_date($pu['collection_datetime'])) ?></td>
+                    <td data-sort-val="<?= e((string)strtotime((string)$pu['expiry_date'])) ?>"><strong><?= e(format_date($pu['expiry_date'])) ?></strong></td>
                     <td><span class="badge bg-warning text-dark">Pending Stock</span></td>
                     <td>
                         <div class="d-inline-flex gap-1 align-items-center">

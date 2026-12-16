@@ -69,6 +69,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $payStat = in_array($payStatRaw, ['Paid', 'Due', 'Partial', 'Online'], true) ? $payStatRaw : 'Paid';
             $receivedAmt = max(0.0, round((float)($_POST['received_amount'] ?? 0), 2));
             $dueAmt = max(0.0, round((float)($_POST['due_amount'] ?? 0), 2));
+            $postedTotalFee = max(0.0, round((float)($_POST['total_fee'] ?? 0), 2));
             $shareAmt = max(0.0, round((float)($_POST['share_amount'] ?? 0), 2));
             $drShareAmt = max(0.0, round((float)($_POST['dr_share_amount'] ?? 0), 2));
             $entryDate = bbms_parse_date($retDate, $todayStr) ?: $todayStr;
@@ -80,12 +81,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $dueAmt = 0.0;
             } elseif ($payStat === 'Due') {
                 $receivedAmt = 0.0;
+                if ($dueAmt <= 0 && $postedTotalFee > 0) {
+                    $dueAmt = $postedTotalFee;
+                }
                 if ($dueAmt <= 0) {
                     throw new RuntimeException('Please enter Due Amount (لینے ہیں) when Payment Status is Due.');
                 }
             } else {
+                if ($dueAmt <= 0 && $postedTotalFee > $receivedAmt) {
+                    $dueAmt = round($postedTotalFee - $receivedAmt, 2);
+                }
                 if ($dueAmt <= 0 && $receivedAmt <= 0) {
-                    throw new RuntimeException('Please enter Received and/or Due amount.');
+                    throw new RuntimeException('Please enter Total Fee / Received / Due amount.');
                 }
                 if ($dueAmt <= 0) {
                     $payStat = 'Paid';
@@ -373,8 +380,12 @@ include __DIR__ . '/../includes/layout_start.php';
                 <option value="Paid">Paid (نقد)</option>
                 <option value="Due">Due (لینے ہیں)</option>
                 <option value="Online">Online (آن لائن)</option>
-                <option value="Partial">Partial (کچھ بقایا)</option>
+                <option value="Partial">Partial (کچھ نقد + کچھ بقایا)</option>
             </select>
+        </div>
+        <div class="col-6 col-md-2 d-none" id="lrTotalWrap">
+            <label class="form-label small fw-semibold text-dark mb-1">Total Fee * (کل فیس)</label>
+            <input type="number" step="0.01" min="0" name="total_fee" id="lrTotalFee" class="form-control form-control-sm fw-bold border-dark-subtle" placeholder="e.g. 2000">
         </div>
         <div class="col-6 col-md-2" id="lrRecWrap">
             <label class="form-label small fw-semibold mb-1">Received Amt *</label>
@@ -418,6 +429,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <th class="text-start">Test / Procedure</th>
                     <th class="text-start">Ref By</th>
                     <th class="text-start">DR Name</th>
+                    <th class="text-end">Total Fee</th>
                     <th>Paid / Due</th>
                     <th class="text-end">Share (Ref)</th>
                     <th class="text-end">Dr Share</th>
@@ -439,6 +451,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td><?= e($r['test_procedure']) ?></td>
                     <td><?= e($r['ref_by'] ?: '—') ?></td>
                     <td><?= e($r['dr_name'] ?: '—') ?></td>
+                    <td class="text-end fw-semibold"><?= format_money(((float)$r['total_fee'] > 0) ? (float)$r['total_fee'] : ((float)$r['received_amount'] + (float)$r['due_amount'])) ?></td>
                     <td class="text-center">
                         <?php if ($r['payment_status'] === 'Paid'): ?>
                             <span class="badge bg-success-subtle text-success">Paid</span>
@@ -447,7 +460,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         <?php elseif ($r['payment_status'] === 'Due'): ?>
                             <span class="badge bg-primary-subtle text-primary">Due (<?= format_money($r['due_amount']) ?>)</span>
                         <?php else: ?>
-                            <span class="badge bg-warning-subtle text-dark">Due: <?= format_money($r['due_amount']) ?></span>
+                            <span class="badge bg-warning-subtle text-dark border border-warning-subtle">Partial &bull; Due: <?= format_money($r['due_amount']) ?></span>
                         <?php endif; ?>
                     </td>
                     <td class="text-end <?= $hasUnpaidShare ? 'text-danger fw-semibold' : 'text-muted' ?>">
@@ -508,12 +521,13 @@ include __DIR__ . '/../includes/layout_start.php';
                 </tr>
                 <?php endforeach; ?>
                 <?php if (empty($entries)): ?>
-                <tr><td colspan="<?= $isClosedShiftReadOnly ? 10 : 11 ?>" class="text-center text-muted py-4">No lab entries recorded for this period yet.</td></tr>
+                <tr><td colspan="<?= $isClosedShiftReadOnly ? 11 : 12 ?>" class="text-center text-muted py-4">No lab entries recorded for this period yet.</td></tr>
                 <?php endif; ?>
             </tbody>
             <tfoot class="table-light fw-bold">
                 <tr>
                     <td colspan="6" class="text-end">Totals:</td>
+                    <td class="text-end"><?= format_money($lt['total_fee']) ?></td>
                     <td class="text-center text-primary">Due: <?= format_money($lt['due_amount']) ?></td>
                     <td class="text-end text-danger"><?= format_money($lt['share_total']) ?></td>
                     <td class="text-end text-danger"><?= format_money($lt['dr_share_total'] ?? 0) ?></td>
@@ -700,18 +714,29 @@ include __DIR__ . '/../includes/layout_start.php';
         <button type="button" class="btn btn-sm btn-outline-primary fw-semibold" id="btnDownloadLab"
                 data-doc-download="1"
                 data-doc-selector="#lrPrintHeader, #lrMainSheetCard, #lrBottomSummaryRow"
-                data-doc-filename="<?= e('Lab_Sheet_' . $labFileSafe . '.html') ?>"
+                data-doc-orientation="landscape"
+                data-doc-filename="<?= e('Lab_Sheet_' . $labFileSafe . '.pdf') ?>"
                 data-doc-title="<?= e('Lab Register & Cash Sheet - ' . format_date($viewDate)) ?>">
-            <i class="bi bi-download me-1"></i>Download
+            <i class="bi bi-file-earmark-pdf me-1"></i>Download PDF
         </button>
-        <a href="<?= e($waLabHref) ?>" target="_blank" rel="noopener" class="btn btn-sm btn-success fw-semibold" id="btnWaLab">
-            <i class="bi bi-whatsapp me-1"></i>WhatsApp
+        <a href="<?= e($waLabHref) ?>" target="_blank" rel="noopener" class="btn btn-sm btn-success fw-semibold" id="btnWaLab"
+                data-doc-whatsapp="1"
+                data-wa-url="<?= e($waLabHref) ?>"
+                data-doc-selector="#lrPrintHeader, #lrMainSheetCard, #lrBottomSummaryRow"
+                data-doc-orientation="landscape"
+                data-doc-filename="<?= e('Lab_Sheet_' . $labFileSafe . '.pdf') ?>"
+                data-share-title="<?= e('Lab Register & Cash Sheet - ' . format_date($viewDate)) ?>"
+                data-share-text="<?= e($waLabMsg) ?>">
+            <i class="bi bi-whatsapp me-1"></i>WhatsApp PDF
         </a>
         <button type="button" class="btn btn-sm btn-outline-secondary fw-semibold" id="btnShareLab"
                 data-doc-share="1"
+                data-doc-selector="#lrPrintHeader, #lrMainSheetCard, #lrBottomSummaryRow"
+                data-doc-orientation="landscape"
+                data-doc-filename="<?= e('Lab_Sheet_' . $labFileSafe . '.pdf') ?>"
                 data-share-title="<?= e('Lab Register & Cash Sheet - ' . format_date($viewDate)) ?>"
                 data-share-text="<?= e($waLabMsg) ?>">
-            <i class="bi bi-share me-1"></i>Share
+            <i class="bi bi-share me-1"></i>Share PDF
         </button>
         <button type="button" onclick="window.print()" class="btn btn-sm btn-outline-dark fw-semibold">
             <i class="bi bi-printer me-1"></i>Print Lab Sheet
@@ -723,30 +748,65 @@ include __DIR__ . '/../includes/layout_start.php';
 $extra_scripts = '<script>
 document.addEventListener("DOMContentLoaded", function(){
     const paySel = document.getElementById("lrPayStatus");
+    const totalWrap = document.getElementById("lrTotalWrap");
     const recWrap = document.getElementById("lrRecWrap");
     const dueWrap = document.getElementById("lrDueWrap");
+    const totalIn = document.getElementById("lrTotalFee");
     const recIn = document.getElementById("lrRecAmt");
     const dueIn = document.getElementById("lrDueAmt");
     if (paySel && recWrap && dueWrap) {
         function syncPay() {
             const v = paySel.value;
             if (v === "Paid" || v === "Online") {
+                if (totalWrap) totalWrap.classList.add("d-none");
                 recWrap.classList.remove("d-none");
                 dueWrap.classList.add("d-none");
+                if (totalIn) { totalIn.required = false; totalIn.value = ""; }
                 if (recIn) recIn.required = true;
                 if (dueIn) { dueIn.required = false; dueIn.value = ""; }
             } else if (v === "Due") {
+                if (totalWrap) totalWrap.classList.add("d-none");
                 recWrap.classList.add("d-none");
                 dueWrap.classList.remove("d-none");
+                if (totalIn) { totalIn.required = false; totalIn.value = ""; }
                 if (recIn) { recIn.required = false; recIn.value = "0"; }
                 if (dueIn) dueIn.required = true;
             } else {
+                if (totalWrap) totalWrap.classList.remove("d-none");
                 recWrap.classList.remove("d-none");
                 dueWrap.classList.remove("d-none");
+                if (totalIn) totalIn.required = true;
                 if (recIn) recIn.required = true;
                 if (dueIn) dueIn.required = true;
+                const tVal = parseFloat(totalIn ? totalIn.value : "") || 0;
+                const rVal = parseFloat(recIn ? recIn.value : "") || 0;
+                const dVal = parseFloat(dueIn ? dueIn.value : "") || 0;
+                if (tVal <= 0 && (rVal > 0 || dVal > 0) && totalIn) {
+                    totalIn.value = (rVal + dVal).toFixed(2).replace(/\.00$/, "");
+                }
             }
         }
+        function recalcFromTotalOrRec() {
+            if (paySel.value !== "Partial" || !totalIn || !recIn || !dueIn) return;
+            const tot = parseFloat(totalIn.value);
+            const rec = parseFloat(recIn.value);
+            if (!isNaN(tot) && tot >= 0) {
+                const r = isNaN(rec) ? 0 : rec;
+                const rem = Math.max(0, tot - r);
+                dueIn.value = (Math.round(rem * 100) / 100).toString();
+            }
+        }
+        function recalcFromDue() {
+            if (paySel.value !== "Partial" || !totalIn || !recIn || !dueIn) return;
+            const rec = parseFloat(recIn.value);
+            const due = parseFloat(dueIn.value);
+            const r = isNaN(rec) ? 0 : rec;
+            const d = isNaN(due) ? 0 : due;
+            totalIn.value = (Math.round((r + d) * 100) / 100).toString();
+        }
+        if (totalIn) totalIn.addEventListener("input", recalcFromTotalOrRec);
+        if (recIn) recIn.addEventListener("input", recalcFromTotalOrRec);
+        if (dueIn) dueIn.addEventListener("input", recalcFromDue);
         paySel.addEventListener("change", syncPay);
         syncPay();
     }

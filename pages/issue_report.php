@@ -576,18 +576,29 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
         <button type="button" class="btn btn-sm btn-outline-primary fw-semibold" id="btnDownloadReport"
                 data-doc-download="1"
                 data-doc-selector=".a4-sheet"
-                data-doc-filename="<?= e('Report_' . $repFileSafe . '.html') ?>"
+                data-doc-per-page="1"
+                data-doc-filename="<?= e('Report_' . $repFileSafe . '.pdf') ?>"
                 data-doc-title="<?= e('Cross Match Report - ' . ($issue['voucher_number'] ?: $issue['issue_code'])) ?>">
-            <i class="bi bi-download me-1"></i>Download
+            <i class="bi bi-file-earmark-pdf me-1"></i>Download PDF
         </button>
-        <a href="<?= e($waRepHref) ?>" target="_blank" rel="noopener" class="btn btn-sm btn-success fw-semibold" id="btnWaReport">
-            <i class="bi bi-whatsapp me-1"></i>WhatsApp
+        <a href="<?= e($waRepHref) ?>" target="_blank" rel="noopener" class="btn btn-sm btn-success fw-semibold" id="btnWaReport"
+                data-doc-whatsapp="1"
+                data-wa-url="<?= e($waRepHref) ?>"
+                data-doc-selector=".a4-sheet"
+                data-doc-per-page="1"
+                data-doc-filename="<?= e('Report_' . $repFileSafe . '.pdf') ?>"
+                data-share-title="<?= e('Cross Match Report - ' . ($issue['voucher_number'] ?: $issue['issue_code'])) ?>"
+                data-share-text="<?= e($waRepMsg) ?>">
+            <i class="bi bi-whatsapp me-1"></i>WhatsApp PDF
         </a>
         <button type="button" class="btn btn-sm btn-outline-secondary fw-semibold" id="btnShareReport"
                 data-doc-share="1"
+                data-doc-selector=".a4-sheet"
+                data-doc-per-page="1"
+                data-doc-filename="<?= e('Report_' . $repFileSafe . '.pdf') ?>"
                 data-share-title="<?= e('Cross Match Report - ' . ($issue['voucher_number'] ?: $issue['issue_code'])) ?>"
                 data-share-text="<?= e($waRepMsg) ?>">
-            <i class="bi bi-share me-1"></i>Share
+            <i class="bi bi-share me-1"></i>Share PDF
         </button>
         <a href="<?= e(url('pages/issue_bill.php?id=' . $issueId)) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-receipt me-1"></i>Print Bill</a>
         <a href="<?= e(url('pages/rates_settings.php')) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-sliders me-1"></i>Edit Header / Consent Text</a>
@@ -595,6 +606,8 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
     </div>
 </div>
 
+<div class="bbms-doc-stage" data-doc-width="790">
+<div class="bbms-doc-scale">
 <?php foreach ($reportSheets as $sheetIdx => $sheetItems):
     $sd = $prepareSheetData($sheetItems, $sheetIdx, $totalSheets);
 ?>
@@ -756,5 +769,7 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
     </div>
 </div>
 <?php endforeach; ?>
+</div>
+</div>
 
 <?php include __DIR__ . '/../includes/layout_end.php'; ?>

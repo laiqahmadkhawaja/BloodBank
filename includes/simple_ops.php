@@ -2021,7 +2021,7 @@ function bbms_get_issue_donor_overrides(int $issueId): array
 function bbms_load_issue_form_data(): array
 {
     $availableUnits = db_fetch_all(
-        "SELECT bu.id, bu.barcode, bu.confirmed_blood_group, bu.initial_blood_group, bu.expiry_date, bu.volume_ml,
+        "SELECT bu.id, bu.barcode, bu.confirmed_blood_group, bu.initial_blood_group, bu.collection_datetime, bu.expiry_date, bu.volume_ml,
                 bc.short_code AS comp_code, bc.name AS comp_name, bc.default_price,
                 d.full_name AS donor_name, d.gender AS donor_gender, d.dob AS donor_dob, d.donor_type
          FROM blood_units bu
@@ -2029,7 +2029,7 @@ function bbms_load_issue_form_data(): array
          INNER JOIN donors d ON d.id = bu.donor_id
          WHERE bu.is_deleted = 0 AND bu.inventory_status = 'Available' AND bu.testing_status = 'Approved'
            AND bu.is_quarantined = 0 AND bu.expiry_date >= CURDATE()
-         ORDER BY bu.expiry_date ASC, bu.id ASC"
+         ORDER BY DATE(bu.collection_datetime) ASC, bu.collection_datetime ASC, bu.expiry_date ASC, bu.id ASC"
     );
     foreach ($availableUnits as &$au) {
         $au['_method'] = bbms_unit_screening_method((int)$au['id']);
@@ -4780,6 +4780,113 @@ function bbms_deduct_consumables_for_issue($consPost, string $noteText, int $uid
         $consUsedList[] = $cRow['item_name'] . ' x' . $cQty;
     }
     return $consUsedList;
+}
+
+/**
+ * Reconstruct exact Opening & Closing stock snapshots for a shift/day window
+ * when stored JSON snapshots are absent (e.g. unlogged shifts or past calendar views).
+ */
+function bbms_resolve_window_stock_snaps(
+    array $stockNow,
+    $openSnapJson,
+    $closeSnapJson,
+    array $groupMovement,
+    ?string $untilDt = null,
+    bool $skipReconstruct = false
+): array {
+    $openSnap = !empty($openSnapJson) ? (is_array($openSnapJson) ? $openSnapJson : (json_decode((string)$openSnapJson, true) ?: null)) : null;
+    $closeSnap = !empty($closeSnapJson) ? (is_array($closeSnapJson) ? $closeSnapJson : (json_decode((string)$closeSnapJson, true) ?: null)) : null;
+
+    if (!$closeSnap) {
+        $closeSnap = $stockNow;
+        $nowStr = date('Y-m-d H:i:s');
+        if (!$skipReconstruct && $untilDt !== null && $untilDt !== '' && $untilDt < $nowStr) {
+            $afterStart = date('Y-m-d H:i:s', strtotime($untilDt) + 1);
+            if ($afterStart <= $nowStr) {
+                $afterSummary = bbms_get_daily_working_summary(substr($afterStart, 0, 10), null, $afterStart, $nowStr, 0.0);
+                $afterGm = $afterSummary['group_movement'] ?? [];
+                $sumReady = 0;
+                foreach (get_blood_groups() as $bg) {
+                    $aIn = (int)($afterGm[$bg]['in'] ?? 0);
+                    $aOut = (int)($afterGm[$bg]['out'] ?? 0);
+                    $val = max(0, (int)($stockNow['groups'][$bg] ?? 0) - $aIn + $aOut);
+                    $closeSnap['groups'][$bg] = $val;
+                    $sumReady += $val;
+                }
+                $aFfpIn = (int)($afterGm['FFP']['in'] ?? 0);
+                $aFfpOut = (int)($afterGm['FFP']['out'] ?? 0);
+                $closeSnap['ffp'] = max(0, (int)($stockNow['ffp'] ?? 0) - $aFfpIn + $aFfpOut);
+                $closeSnap['total_ready'] = $sumReady + $closeSnap['ffp'];
+            }
+        }
+    }
+
+    if (!$openSnap) {
+        $openSnap = $closeSnap;
+        if (!$skipReconstruct) {
+            $sumOpenReady = 0;
+            foreach (get_blood_groups() as $bg) {
+                $wIn = (int)($groupMovement[$bg]['in'] ?? 0);
+                $wOut = (int)($groupMovement[$bg]['out'] ?? 0);
+                $val = max(0, (int)($closeSnap['groups'][$bg] ?? 0) - $wIn + $wOut);
+                $openSnap['groups'][$bg] = $val;
+                $sumOpenReady += $val;
+            }
+            $wFfpIn = (int)($groupMovement['FFP']['in'] ?? 0);
+            $wFfpOut = (int)($groupMovement['FFP']['out'] ?? 0);
+            $openSnap['ffp'] = max(0, (int)($closeSnap['ffp'] ?? 0) - $wFfpIn + $wFfpOut);
+            $openSnap['total_ready'] = $sumOpenReady + $openSnap['ffp'];
+        }
+    }
+
+    return ['open' => $openSnap, 'close' => $closeSnap];
+}
+
+/**
+ * Compute per-consumable Opening, In (+), Used (-), and Ready Balance for a window.
+ */
+function bbms_get_consumables_window_summary(array $consumableItems, array $consumableMovements, ?string $untilDt = null): array
+{
+    $byId = [];
+    foreach ($consumableMovements as $cm) {
+        $cid = (int)$cm['consumable_id'];
+        if (!isset($byId[$cid])) {
+            $byId[$cid] = ['open' => 0, 'in' => 0, 'used' => 0, 'close' => 0];
+        }
+        $chg = (int)$cm['qty_change'];
+        if ($chg >= 0) {
+            $byId[$cid]['in'] += $chg;
+        } else {
+            $byId[$cid]['used'] += abs($chg);
+        }
+    }
+
+    $afterNet = [];
+    $nowStr = date('Y-m-d H:i:s');
+    if ($untilDt !== null && $untilDt !== '' && $untilDt < $nowStr) {
+        $rows = db_fetch_all(
+            "SELECT consumable_id, COALESCE(SUM(qty_change), 0) AS net_after FROM consumable_movements WHERE created_at > ? GROUP BY consumable_id",
+            [$untilDt],
+            's'
+        );
+        foreach ($rows as $r) {
+            $afterNet[(int)$r['consumable_id']] = (int)$r['net_after'];
+        }
+    }
+
+    foreach ($consumableItems as $ci) {
+        $cid = (int)$ci['id'];
+        if (!isset($byId[$cid])) {
+            $byId[$cid] = ['open' => 0, 'in' => 0, 'used' => 0, 'close' => 0];
+        }
+        $closeQty = max(0, (int)$ci['quantity'] - ($afterNet[$cid] ?? 0));
+        $inQty = $byId[$cid]['in'];
+        $usedQty = $byId[$cid]['used'];
+        $byId[$cid]['close'] = $closeQty;
+        $byId[$cid]['open'] = max(0, $closeQty - $inQty + $usedQty);
+    }
+
+    return $byId;
 }
 
 

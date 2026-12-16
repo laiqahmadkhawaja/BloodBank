@@ -131,24 +131,34 @@ $waBillHref = ($waPhoneDigits !== '' && strlen($waPhoneDigits) >= 10)
         <button type="button" class="btn btn-sm btn-outline-primary fw-semibold" id="btnDownloadBill"
                 data-doc-download="1"
                 data-doc-selector=".bill-sheet"
-                data-doc-filename="<?= e('Bill_' . $billFileSafe . '.html') ?>"
+                data-doc-filename="<?= e('Bill_' . $billFileSafe . '.pdf') ?>"
                 data-doc-title="<?= e('Blood Issue Bill - ' . $billNo) ?>">
-            <i class="bi bi-download me-1"></i>Download
+            <i class="bi bi-file-earmark-pdf me-1"></i>Download PDF
         </button>
-        <a href="<?= e($waBillHref) ?>" target="_blank" rel="noopener" class="btn btn-sm btn-success fw-semibold" id="btnWaBill">
-            <i class="bi bi-whatsapp me-1"></i>WhatsApp
+        <a href="<?= e($waBillHref) ?>" target="_blank" rel="noopener" class="btn btn-sm btn-success fw-semibold" id="btnWaBill"
+                data-doc-whatsapp="1"
+                data-wa-url="<?= e($waBillHref) ?>"
+                data-doc-selector=".bill-sheet"
+                data-doc-filename="<?= e('Bill_' . $billFileSafe . '.pdf') ?>"
+                data-share-title="<?= e('Blood Issue Bill - ' . $billNo) ?>"
+                data-share-text="<?= e($waBillMsg) ?>">
+            <i class="bi bi-whatsapp me-1"></i>WhatsApp PDF
         </a>
         <button type="button" class="btn btn-sm btn-outline-secondary fw-semibold" id="btnShareBill"
                 data-doc-share="1"
+                data-doc-selector=".bill-sheet"
+                data-doc-filename="<?= e('Bill_' . $billFileSafe . '.pdf') ?>"
                 data-share-title="<?= e('Blood Issue Bill - ' . $billNo) ?>"
                 data-share-text="<?= e($waBillMsg) ?>">
-            <i class="bi bi-share me-1"></i>Share
+            <i class="bi bi-share me-1"></i>Share PDF
         </button>
         <a href="<?= e(url('pages/issue_report.php?id=' . $issueId)) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-file-earmark-medical me-1"></i>Cross Match Report + Consent</a>
         <button type="button" onclick="window.print()" class="btn btn-blood"><i class="bi bi-printer me-1"></i>Print Bill</button>
     </div>
 </div>
 
+<div class="bbms-doc-stage" data-doc-width="760">
+<div class="bbms-doc-scale">
 <div class="bill-sheet">
     <div class="d-flex justify-content-between align-items-start border-bottom border-dark pb-2 mb-3">
         <div class="d-flex align-items-center gap-2">
@@ -246,6 +256,8 @@ $waBillHref = ($waPhoneDigits !== '' && strlen($waPhoneDigits) >= 10)
             <div class="border-top pt-1 text-center ms-auto" style="max-width:220px;">Issued By: <?= e($issue['issued_by_name'] ?? 'Staff') ?></div>
         </div>
     </div>
+</div>
+</div>
 </div>
 
 <?php include __DIR__ . '/../includes/layout_end.php'; ?>

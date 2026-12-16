@@ -179,6 +179,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <th>Test / Procedure</th>
                     <th>Ref By / DR</th>
                     <th class="text-center">Status</th>
+                    <th class="text-end">Total Fee</th>
                     <th class="text-end">Due</th>
                     <th class="text-end">Ref Share</th>
                     <th class="text-end">Dr Share</th>
@@ -212,6 +213,7 @@ include __DIR__ . '/../includes/layout_start.php';
                             <span class="badge bg-warning-subtle text-dark"><?= e($r['payment_status']) ?></span>
                         <?php endif; ?>
                     </td>
+                    <td class="text-end fw-semibold"><?= format_money(((float)$r['total_fee'] > 0) ? (float)$r['total_fee'] : ((float)$r['received_amount'] + (float)$r['due_amount'])) ?></td>
                     <td class="text-end <?= (float)$r['due_amount'] > 0 ? 'text-primary fw-semibold' : 'text-muted' ?>">
                         <?= (float)$r['due_amount'] > 0 ? format_money($r['due_amount']) : '—' ?>
                     </td>
@@ -228,7 +230,7 @@ include __DIR__ . '/../includes/layout_start.php';
                 </tr>
                 <?php endforeach; ?>
                 <?php if (empty($entries)): ?>
-                <tr><td colspan="13" class="text-center text-muted py-4">No lab entries match these search filters.</td></tr>
+                <tr><td colspan="14" class="text-center text-muted py-4">No lab entries match these search filters.</td></tr>
                 <?php endif; ?>
             </tbody>
         </table>

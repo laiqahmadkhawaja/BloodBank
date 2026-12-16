@@ -233,12 +233,16 @@ $totals = $summary['totals'];
 $stockNow = bbms_get_current_stock_snapshot();
 $openSnapJson = $useShiftMode ? ($selectedShift['opening_stock_json'] ?? '') : ($resolvedScope['opening_stock_json'] ?? '');
 $closeSnapJson = $useShiftMode ? ($selectedShift['closing_stock_json'] ?? '') : ($resolvedScope['closing_stock_json'] ?? '');
-$openingStockSnap = $openSnapJson !== '' ? (json_decode((string)$openSnapJson, true) ?: null) : null;
-$closingStockSnap = $closeSnapJson !== '' ? (json_decode((string)$closeSnapJson, true) ?: null) : null;
-$effectiveEndStock = $closingStockSnap ?: $stockNow;
-
-// When waiting to start shift, Opening Stock displays live ready stock so incoming staff see what they start with
-$displayOpeningSnap = $openingStockSnap ?: $stockNow;
+$snaps = bbms_resolve_window_stock_snaps(
+    $stockNow,
+    $openSnapJson,
+    $closeSnapJson,
+    $summary['group_movement'] ?? [],
+    $untilDt,
+    $awaitingShiftStart
+);
+$displayOpeningSnap = $snaps['open'];
+$effectiveEndStock = $snaps['close'];
 
 $dailyExpenseRows = array_values(array_filter(
     $summary['expense_rows'] ?? [],
@@ -253,19 +257,9 @@ $consumableItems = $awaitingShiftStart ? [] : bbms_get_consumables();
 $labSummary = $awaitingShiftStart
     ? null
     : bbms_lab_get_summary($reportDate, $sinceDt, $untilDt, $useShiftMode ? (int)$selectedShift['id'] : null);
-$consShiftMov = [];
-foreach ($summary['consumable_movements'] as $cm) {
-    $cid = (int)$cm['consumable_id'];
-    if (!isset($consShiftMov[$cid])) {
-        $consShiftMov[$cid] = ['in' => 0, 'used' => 0];
-    }
-    $chg = (int)$cm['qty_change'];
-    if ($chg >= 0) {
-        $consShiftMov[$cid]['in'] += $chg;
-    } else {
-        $consShiftMov[$cid]['used'] += abs($chg);
-    }
-}
+$consShiftMov = $awaitingShiftStart
+    ? []
+    : bbms_get_consumables_window_summary($consumableItems, $summary['consumable_movements'] ?? [], $untilDt);
 
 $shiftSchedules = bbms_get_shift_schedules();
 $detectedSlotKey = bbms_detect_shift_slot();
@@ -686,10 +680,10 @@ $pendingNow = (int)($effectiveEndStock['pending'] ?? 0);
         <div class="row g-2">
             <?php foreach ($consumableItems as $ci):
                 $cid = (int)$ci['id'];
-                $cQty = (int)$ci['quantity'];
+                $cm = $consShiftMov[$cid] ?? ['open' => (int)$ci['quantity'], 'in' => 0, 'used' => 0, 'close' => (int)$ci['quantity']];
+                $cQty = (int)$cm['close'];
                 $cLow = (int)$ci['low_threshold'];
                 $cColor = $cQty === 0 ? 'text-danger' : ($cQty <= $cLow ? 'text-warning' : 'text-success');
-                $cm = $consShiftMov[$cid] ?? ['in' => 0, 'used' => 0];
             ?>
             <div class="col-6 col-sm-4 col-md-2">
                 <div class="border rounded p-2 text-center bg-light-subtle h-100">
@@ -697,12 +691,11 @@ $pendingNow = (int)($effectiveEndStock['pending'] ?? 0);
                     <div class="fs-4 fw-bold <?= $cColor ?> lh-sm my-1"><?= $cQty ?></div>
                     <div class="text-muted" style="font-size:0.7rem;">
                         <?= e($ci['unit_label']) ?>
-                        <?php if ($cm['in'] > 0 || $cm['used'] > 0): ?>
                         <span class="d-block">
-                            <?= $cm['in'] > 0 ? '<span class="text-primary">+' . $cm['in'] . '</span> ' : '' ?>
-                            <?= $cm['used'] > 0 ? '<span class="text-danger">-' . $cm['used'] . '</span>' : '' ?>
+                            Open: <strong><?= (int)$cm['open'] ?></strong>
+                            <?= $cm['in'] > 0 ? ' &bull; <span class="text-primary">+' . $cm['in'] . '</span>' : '' ?>
+                            <?= $cm['used'] > 0 ? ' &bull; <span class="text-danger">-' . $cm['used'] . '</span>' : '' ?>
                         </span>
-                        <?php endif; ?>
                     </div>
                 </div>
             </div>
