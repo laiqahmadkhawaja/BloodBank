@@ -127,6 +127,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             set_flash('danger', $e->getMessage());
             redirect('pages/daily_report.php');
         }
+    } elseif ($postAction === 'mark_issue_share_paid') {
+        try {
+            $res = bbms_mark_issue_share_paid((int)($_POST['issue_id'] ?? 0), $uid);
+            set_flash('success', "Share (" . format_money($res['share_amount']) . ") marked Paid in Cash for {$res['issue_code']}.");
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+        }
+        $retShift = (int)($_POST['ret_shift_id'] ?? 0);
+        redirect($retShift > 0 ? ('pages/daily_report.php?scope=shift&shift_id=' . $retShift) : 'pages/daily_report.php');
     }
 }
 
@@ -195,6 +204,8 @@ if ($awaitingShiftStart) {
             'cash_out' => 0.0,
             'bank_out' => 0.0,
             'payable_due' => 0.0,
+            'issue_share_unpaid' => 0.0,
+            'issue_share_paid' => 0.0,
             'separation_count' => 0,
             'separation_fees' => 0.0,
             'net_cash_hand' => 0.0,
@@ -513,7 +524,7 @@ $renderShiftBgTile = function (string $bg) use ($summary, $displayOpeningSnap, $
 
     if (!$isReadOnlyReport) {
         $html .= '<div class="d-flex gap-1 mt-2 bbms-no-print">';
-        $html .= '<a href="' . e(url('pages/inventory.php?blood_group=' . urlencode($bg) . '&status=Available')) . '" class="btn btn-sm btn-outline-dark flex-fill py-0 px-1" style="font-size:0.74rem;">Bags</a>';
+        $html .= '<a href="' . e(url('pages/inventory.php?blood_group=' . urlencode($bg) . '&status=Available')) . '" class="btn btn-sm btn-outline-dark flex-fill py-0 px-1" style="font-size:0.74rem;">Issue</a>';
         if (has_perm('emergency_finder.view') || has_perm('donations.create')) {
             $findHref = has_perm('emergency_finder.view')
                 ? url('pages/emergency_finder.php?blood_group=' . urlencode($bg))
@@ -812,6 +823,57 @@ $labSheetUrl = 'pages/lab_register.php?date=' . urlencode($reportDate) . '&scope
         </div>
     </div>
 </div>
+
+<!-- 4C. Issue Referral / Dr Shares (Only shown if any issue in this shift/date has Share > 0) -->
+<?php
+$drShareRows = array_values(array_filter(
+    array_merge($summary['stock_out_rows'] ?? [], $summary['direct_bleed_rows'] ?? []),
+    fn($r) => (float)($r['share_amount'] ?? 0) > 0.009
+));
+?>
+<?php if (!empty($drShareRows)): ?>
+<div class="bbms-card mb-3" id="drIssueShareBox">
+    <div class="bbms-card-header py-2">
+        <span><i class="bi bi-person-badge text-danger me-2"></i>Issue Referral / Doctor Shares (دینے ہیں)</span>
+        <span class="small">
+            Unpaid: <strong class="text-danger"><?= format_money($totals['issue_share_unpaid'] ?? 0) ?></strong>
+            &bull; Paid: <strong class="text-success"><?= format_money($totals['issue_share_paid'] ?? 0) ?></strong>
+        </span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0 small">
+            <thead class="table-light"><tr><th>Issue #</th><th>Patient</th><th>Ref By</th><th class="text-end">Share</th><th>Status / Action</th></tr></thead>
+            <tbody>
+                <?php foreach ($drShareRows as $srRow):
+                    $isPaidSh = !empty($srRow['share_paid']);
+                ?>
+                <tr>
+                    <td><code><?= e($srRow['issue_code']) ?></code></td>
+                    <td><?= e($srRow['patient_name']) ?></td>
+                    <td><?= e($srRow['ref_by'] ?: '—') ?></td>
+                    <td class="text-end fw-bold <?= $isPaidSh ? 'text-success' : 'text-danger' ?>"><?= format_money($srRow['share_amount']) ?></td>
+                    <td>
+                        <?php if ($isPaidSh): ?>
+                            <span class="badge bg-success-subtle text-success">Paid ✓</span>
+                        <?php elseif (!$isReadOnlyReport): ?>
+                            <form method="post" class="d-inline bbms-no-print" onsubmit="return confirm('Mark Share (<?= e(format_money($srRow['share_amount'])) ?>) Paid in Cash?');">
+                                <?= csrf_field() ?>
+                                <input type="hidden" name="action" value="mark_issue_share_paid">
+                                <input type="hidden" name="issue_id" value="<?= (int)$srRow['issue_id'] ?>">
+                                <input type="hidden" name="ret_shift_id" value="<?= $useShiftMode && $selectedShift ? (int)$selectedShift['id'] : 0 ?>">
+                                <button type="submit" class="btn btn-sm btn-outline-success py-0 px-2">Pay Share</button>
+                            </form>
+                        <?php else: ?>
+                            <span class="badge bg-danger-subtle text-danger">Unpaid</span>
+                        <?php endif; ?>
+                    </td>
+                </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+    </div>
+</div>
+<?php endif; ?>
 
 <!-- 5. Bottom Handover Summary: Total Cash & Total Due (Linked to Detailed Breakdown) -->
 <?php

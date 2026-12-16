@@ -199,6 +199,105 @@ function bbms_simple_defaults_ensure(): void
         db_exec("UPDATE system_settings SET setting_value = 'd/m/Y h:i A' WHERE setting_key = 'datetime_format' AND setting_value = 'd M Y h:i A'");
         load_settings(true);
     }
+
+    bbms_ensure_issue_share_columns();
+}
+
+function bbms_ensure_issue_share_columns(): void
+{
+    static $done = false;
+    if ($done) {
+        return;
+    }
+    $done = true;
+
+    $cols = [
+        'ref_by' => "ALTER TABLE `blood_issues` ADD COLUMN `ref_by` VARCHAR(120) NOT NULL DEFAULT '' AFTER `notes`",
+        'share_amount' => "ALTER TABLE `blood_issues` ADD COLUMN `share_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00 AFTER `ref_by`",
+        'share_paid' => "ALTER TABLE `blood_issues` ADD COLUMN `share_paid` TINYINT(1) NOT NULL DEFAULT 0 AFTER `share_amount`",
+        'share_paid_at' => "ALTER TABLE `blood_issues` ADD COLUMN `share_paid_at` DATETIME NULL DEFAULT NULL AFTER `share_paid`",
+        'share_paid_by' => "ALTER TABLE `blood_issues` ADD COLUMN `share_paid_by` INT(10) UNSIGNED NULL DEFAULT NULL AFTER `share_paid_at`",
+        'share_expense_id' => "ALTER TABLE `blood_issues` ADD COLUMN `share_expense_id` INT(10) UNSIGNED NULL DEFAULT NULL AFTER `share_paid_by`",
+    ];
+    foreach ($cols as $colName => $alterSql) {
+        $exists = db_fetch_val(
+            "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'blood_issues' AND COLUMN_NAME = ?",
+            [$colName],
+            's'
+        );
+        if ((int)$exists === 0) {
+            try {
+                db()->query($alterSql);
+            } catch (Throwable $e) {
+                error_log('[BBMS Issue Share Column] ' . $e->getMessage());
+            }
+        }
+    }
+}
+
+function bbms_mark_issue_share_paid(int $issueId, int $uid): array
+{
+    bbms_ensure_issue_share_columns();
+    if ($issueId <= 0) {
+        throw new RuntimeException('Invalid Issue ID.');
+    }
+    db_begin();
+    try {
+        $iss = db_fetch_one(
+            "SELECT bi.*, p.full_name AS patient_name
+             FROM blood_issues bi
+             LEFT JOIN patients p ON p.id = bi.patient_id
+             WHERE bi.id = ? FOR UPDATE",
+            [$issueId],
+            'i'
+        );
+        if (!$iss || ($iss['status'] ?? '') === 'Voided') {
+            throw new RuntimeException('Issue record not found or cancelled.');
+        }
+        $shareAmt = round((float)($iss['share_amount'] ?? 0), 2);
+        if ($shareAmt <= 0.009) {
+            throw new RuntimeException('No Referral / Doctor Share amount set on this issue.');
+        }
+        if (!empty($iss['share_paid'])) {
+            throw new RuntimeException('Share has already been marked Paid for ' . $iss['issue_code'] . '.');
+        }
+
+        $refBy = trim((string)($iss['ref_by'] ?? ''));
+        $patName = trim((string)($iss['patient_name'] ?? 'Patient'));
+        $expCode = next_document_number('expense');
+        $expDesc = "Issue Share Paid ({$iss['issue_code']}) — {$patName}" . ($refBy !== '' ? " | Ref: {$refBy}" : '');
+        $expId = db_insert(
+            "INSERT INTO expenses (expense_code, expense_date, category, amount, payment_method, vendor_name, reference_no, description, created_by, approved_by, approved_at, status)
+             VALUES (?, CURDATE(), 'Referral / Dr Share', ?, 'Cash', ?, ?, ?, ?, ?, NOW(), 'Approved')",
+            [$expCode, $shareAmt, ($refBy !== '' ? $refBy : 'Referral Share'), (string)$iss['issue_code'], $expDesc, $uid, $uid]
+        );
+
+        db_exec(
+            "UPDATE blood_issues
+             SET share_paid = 1, share_paid_at = NOW(), share_paid_by = ?, share_expense_id = ?
+             WHERE id = ?",
+            [$uid, $expId, $issueId],
+            'iii'
+        );
+
+        audit_log('ISSUE_SHARE_PAID', 'blood_issues', $issueId, (string)$iss['issue_code'], null, [
+            'ref_by' => $refBy,
+            'share_amount' => $shareAmt,
+            'expense_code' => $expCode,
+        ]);
+        db_commit();
+        return [
+            'issue_id' => $issueId,
+            'issue_code' => (string)$iss['issue_code'],
+            'ref_by' => $refBy,
+            'share_amount' => $shareAmt,
+            'expense_id' => $expId,
+            'expense_code' => $expCode,
+        ];
+    } catch (Throwable $e) {
+        db_rollback();
+        throw $e;
+    }
 }
 
 function bbms_get_screening_methods(): array
@@ -1868,6 +1967,7 @@ function bbms_ensure_receiver_relation_column(): void
 function bbms_save_issue_donor_override(int $issueId, int $unitId, array $data): void
 {
     bbms_ensure_issue_donor_overrides_table();
+    bbms_ensure_issue_share_columns();
     $name = trim((string)($data['donor_name'] ?? ''));
     $ageSex = trim((string)($data['donor_age_sex'] ?? ''));
     $bg = trim((string)($data['donor_blood_group'] ?? ''));
@@ -1905,6 +2005,7 @@ function bbms_save_issue_donor_override(int $issueId, int $unitId, array $data):
 function bbms_get_issue_donor_overrides(int $issueId): array
 {
     bbms_ensure_issue_donor_overrides_table();
+    bbms_ensure_issue_share_columns();
     $rows = db_fetch_all(
         "SELECT * FROM issue_unit_donor_overrides WHERE issue_id = ?",
         [$issueId],
@@ -1969,8 +2070,11 @@ function bbms_load_issue_form_data(): array
          WHERE h.is_deleted = 0 AND h.status = 'Active'
          ORDER BY h.hospital_name ASC"
     );
+    bbms_ensure_issue_share_columns();
     $recentIssues = db_fetch_all(
-        "SELECT bi.id, bi.issue_code, bi.voucher_number, bi.issue_datetime, bi.received_by, p.full_name AS patient_name,
+        "SELECT bi.id, bi.issue_code, bi.voucher_number, bi.issue_datetime, bi.received_by,
+                bi.ref_by, bi.share_amount, bi.share_paid,
+                p.full_name AS patient_name,
                 h.hospital_name,
                 (SELECT COUNT(*) FROM blood_issue_items bii WHERE bii.issue_id = bi.id) AS qty,
                 (SELECT total_amount FROM invoices inv WHERE inv.issue_id = bi.id AND inv.is_deleted = 0 LIMIT 1) AS total_amount,
@@ -2031,6 +2135,7 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
 {
     bbms_ensure_issue_donor_overrides_table();
     bbms_ensure_receiver_relation_column();
+    bbms_ensure_issue_share_columns();
 
     $patientMode = $post['patient_mode'] ?? 'new'; // new | existing | bulk_sale
     $linkedReqId = max(0, (int)($post['linked_request_id'] ?? 0));
@@ -2224,10 +2329,12 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
         $voucherNo = next_document_number('voucher');
         $receiverPhone = trim((string)($post['receiver_phone'] ?? ''));
         $receiverRelation = trim((string)($post['receiver_relation'] ?? ''));
+        $refBy = trim((string)($post['ref_by'] ?? ''));
+        $shareAmt = max(0.0, round((float)($post['share_amount'] ?? 0), 2));
         $issueId = db_insert(
-            "INSERT INTO blood_issues (issue_code, voucher_number, request_id, patient_id, hospital_id, issue_datetime, issued_by, received_by, receiver_id_no, receiver_relation, transport_details, status, notes)
-             VALUES (?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, 'Insulated Cold Box (2-6C)', 'Issued', ?)",
-            [$issueCode, $voucherNo, $reqId, $patientId, $hospitalId, $uid, $receiverName, ($receiverPhone !== '' ? $receiverPhone : null), ($receiverRelation !== '' ? $receiverRelation : null), $notes]
+            "INSERT INTO blood_issues (issue_code, voucher_number, request_id, patient_id, hospital_id, issue_datetime, issued_by, received_by, receiver_id_no, receiver_relation, transport_details, status, notes, ref_by, share_amount, share_paid)
+             VALUES (?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, 'Insulated Cold Box (2-6C)', 'Issued', ?, ?, ?, 0)",
+            [$issueCode, $voucherNo, $reqId, $patientId, $hospitalId, $uid, $receiverName, ($receiverPhone !== '' ? $receiverPhone : null), ($receiverRelation !== '' ? $receiverRelation : null), $notes, $refBy, $shareAmt]
         );
 
         $xmHours = max(1, (int)setting('crossmatch_validity_hours', 72));
@@ -2654,6 +2761,7 @@ function bbms_get_daily_working_summary(
     bbms_separation_ensure();
     bbms_consumables_ensure();
     bbms_ensure_issue_donor_overrides_table();
+    bbms_ensure_issue_share_columns();
 
     $useShiftWindow = ($sinceDt !== null && $sinceDt !== '');
     $endDt = ($untilDt !== null && $untilDt !== '') ? $untilDt : date('Y-m-d H:i:s');
@@ -2671,6 +2779,7 @@ function bbms_get_daily_working_summary(
     // 1. Stock Out (Issued / Sold Bags) + Direct Replacement Bleeds (activity only, excluded from Stock Out counts)
     [$outWhere, $outParams] = $buildTimeWhere('bi.issue_datetime', 'bi.issue_datetime');
     $issueSelectSql = "SELECT bi.id AS issue_id, bi.issue_code, bi.voucher_number, bi.issue_datetime, bi.received_by, bi.notes,
+                      bi.ref_by, bi.share_amount, bi.share_paid,
                       p.full_name AS patient_name, p.contact_phone, h.hospital_name,
                       COALESCE(u.full_name, 'Staff') AS staff_name,
                       sol.sep_code,
@@ -2861,6 +2970,8 @@ function bbms_get_daily_working_summary(
         'cash_out' => 0.0,
         'bank_out' => 0.0,
         'payable_due' => 0.0,
+        'issue_share_unpaid' => 0.0,
+        'issue_share_paid' => 0.0,
         'separation_count' => count($separationRows),
         'separation_fees' => 0.0,
         'net_cash_hand' => 0.0,
@@ -2910,6 +3021,26 @@ function bbms_get_daily_working_summary(
     foreach ($stockOutRows as $so) {
         $totals['bags_out'] += (int)$so['bag_qty'];
         $totals['sales_billed'] += (float)$so['total_amount'];
+        $shAmt = (float)($so['share_amount'] ?? 0);
+        if ($shAmt > 0.009) {
+            if (!empty($so['share_paid'])) {
+                $totals['issue_share_paid'] += $shAmt;
+            } else {
+                $totals['issue_share_unpaid'] += $shAmt;
+                $totals['payable_due'] += $shAmt;
+            }
+        }
+    }
+    foreach ($directBleedRows as $dbRow) {
+        $shAmt = (float)($dbRow['share_amount'] ?? 0);
+        if ($shAmt > 0.009) {
+            if (!empty($dbRow['share_paid'])) {
+                $totals['issue_share_paid'] += $shAmt;
+            } else {
+                $totals['issue_share_unpaid'] += $shAmt;
+                $totals['payable_due'] += $shAmt;
+            }
+        }
     }
 
     foreach ($paymentRows as $py) {
@@ -3736,6 +3867,15 @@ function bbms_cancel_or_return_issue(int $issueId, string $reason, int $uid): ar
             );
         }
 
+        $shareExpId = (int)($issue['share_expense_id'] ?? 0);
+        if ($shareExpId > 0) {
+            db_exec(
+                "UPDATE expenses SET status = 'Voided', is_deleted = 1, deleted_at = NOW(), deleted_by = ? WHERE id = ? AND is_deleted = 0",
+                [$uid, $shareExpId],
+                'ii'
+            );
+        }
+
         db_exec(
             "UPDATE blood_issues
              SET status = 'Voided',
@@ -3917,6 +4057,7 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
     bbms_simple_defaults_ensure();
     bbms_consumables_ensure();
     bbms_ensure_issue_donor_overrides_table();
+    bbms_ensure_issue_share_columns();
     bbms_ensure_receiver_relation_column();
 
     $patientMode = (($post['patient_mode'] ?? 'new') === 'existing') ? 'existing' : 'new';

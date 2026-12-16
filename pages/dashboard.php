@@ -46,6 +46,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'cance
         set_flash('danger', $e->getMessage());
     }
     redirect('pages/dashboard.php?progress_date=' . urlencode($pDate));
+} elseif ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'mark_issue_share_paid') {
+    verify_csrf();
+    require_any_perm(['issues.issue', 'finance.create', 'dashboard.view']);
+    $pDate = bbms_parse_date((string)($_POST['progress_date'] ?? ''), date('Y-m-d')) ?: date('Y-m-d');
+    try {
+        $res = bbms_mark_issue_share_paid((int)($_POST['issue_id'] ?? 0), (int)current_user()['id']);
+        set_flash('success', "Share (" . format_money($res['share_amount']) . ") marked Paid in Cash for {$res['issue_code']}.");
+    } catch (Throwable $e) {
+        set_flash('danger', $e->getMessage());
+    }
+    redirect('pages/dashboard.php?progress_date=' . urlencode($pDate));
 }
 
 $simpleMode = is_simple_mode();
@@ -293,7 +304,7 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
     $html .= $badge . '</div>';
     $html .= '<div class="fs-5 fw-bold my-1">' . $avail . ' <span class="small fw-normal text-muted">Bag' . ($avail === 1 ? '' : 's') . ' Ready</span></div>';
     $html .= '<div class="d-flex gap-1 mt-2">';
-    $html .= '<a href="' . e(url('pages/inventory.php?blood_group=' . urlencode($bgCode) . '&status=Available')) . '" class="btn btn-sm btn-outline-dark flex-fill">Bags</a>';
+    $html .= '<a href="' . e(url('pages/inventory.php?blood_group=' . urlencode($bgCode) . '&status=Available')) . '" class="btn btn-sm btn-outline-dark flex-fill">Issue</a>';
     if (has_perm('emergency_finder.view') || has_perm('donations.create')) {
         $findHref = has_perm('emergency_finder.view')
             ? url('pages/emergency_finder.php?blood_group=' . urlencode($bgCode))
@@ -569,12 +580,27 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                                 <?= e($po['hospital_name']) ?>
                                 <?= $donorStr !== '' ? ' &bull; Donor: ' . e($donorStr) : '' ?>
                                 <?= !empty($po['sep_code']) ? ' &bull; ' . e($po['sep_code']) : '' ?>
+                                <?= !empty($po['ref_by']) ? ' &bull; Ref: ' . e($po['ref_by']) : '' ?>
                             </small>
                         </td>
                         <td data-sort-val="<?= e(strtolower($bagsStr)) ?>"><?= (int)$po['bag_qty'] ?> Bag(s) &bull; <small><?= e($bagsStr) ?></small></td>
                         <td class="text-end fw-semibold" data-sort-val="<?= e(number_format((float)$po['total_amount'], 2, '.', '')) ?>">
                             <div><?= format_money($po['total_amount']) ?><?= (float)$po['balance_amount'] > 0 ? ' <span class="text-danger">(Due ' . format_money($po['balance_amount']) . ')</span>' : '' ?></div>
+                            <?php $poShare = (float)($po['share_amount'] ?? 0); $poSharePaid = !empty($po['share_paid']); if ($poShare > 0.009): ?>
+                            <div class="small <?= $poSharePaid ? 'text-success' : 'text-danger' ?>" style="font-size:0.72rem;">
+                                Share: <?= format_money($poShare) ?> <?= $poSharePaid ? '✓ Paid' : '(Unpaid)' ?>
+                            </div>
+                            <?php endif; ?>
                             <div class="mt-1 d-flex justify-content-end flex-wrap gap-1 bbms-no-print">
+                                <?php if ($poShare > 0.009 && !$poSharePaid): ?>
+                                <form method="post" class="d-inline" onsubmit="return confirm('Mark Share (<?= e(format_money($poShare)) ?>) Paid in Cash?');">
+                                    <?= csrf_field() ?>
+                                    <input type="hidden" name="action" value="mark_issue_share_paid">
+                                    <input type="hidden" name="issue_id" value="<?= $issId ?>">
+                                    <input type="hidden" name="progress_date" value="<?= e($progressDate) ?>">
+                                    <button type="submit" class="btn btn-sm btn-outline-success py-0 px-2">Pay Share</button>
+                                </form>
+                                <?php endif; ?>
                                 <?php if (!$act['is_sep']): ?>
                                 <a href="<?= e(url('pages/issue_report.php?id=' . $issId)) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" title="Open Cross Match Report & Consent"><i class="bi bi-file-earmark-medical me-1"></i>Report</a>
                                 <?php endif; ?>

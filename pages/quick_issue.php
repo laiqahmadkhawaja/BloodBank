@@ -76,6 +76,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 
+    if (($_POST['action'] ?? '') === 'mark_issue_share_paid') {
+        try {
+            $res = bbms_mark_issue_share_paid((int)($_POST['issue_id'] ?? 0), $uid);
+            set_flash('success', "Share (" . format_money($res['share_amount']) . ") marked Paid in Cash for {$res['issue_code']}.");
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+        }
+        redirect('pages/quick_issue.php');
+    }
+
     $postUnitIds = array_values(array_unique(array_filter(array_map('intval', $_POST['unit_ids'] ?? []))));
     $errParams = [];
     if (!empty($postUnitIds)) {
@@ -350,18 +360,21 @@ include __DIR__ . '/../includes/layout_start.php';
 
                 <div class="mt-2" id="qiHospitalWrap">
                     <label class="form-label small fw-semibold mb-1">Hospital Name (ہسپتال کا نام)</label>
-                    <select name="hospital_id" id="qiHospitalSelect" class="form-select form-select-sm mb-1">
-                        <option value="0">Pvt Hospital</option>
-                        <option value="__custom__">+ Add New Hospital (ہسپتال شامل کریں)</option>
-                        <?php foreach ($hospitals as $hp):
-                            if (strcasecmp(trim((string)$hp['hospital_name']), 'Pvt Hospital') === 0 || strcasecmp(trim((string)$hp['hospital_name']), 'Walk-In / Direct Counter') === 0) continue;
-                            $hpDue = (float)($hp['due_balance'] ?? 0);
-                        ?><option value="<?= (int)$hp['id'] ?>" <?= $preHospId === (int)$hp['id'] ? 'selected' : '' ?>><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= $hpDue > 0 ? ' (Due: PKR ' . number_format($hpDue, 0) . ')' : '' ?></option><?php endforeach; ?>
-                    </select>
-                    <div id="qiCustomHospWrap" class="d-none mt-1">
+                    <div id="qiHospitalSelectWrap">
+                        <select name="hospital_id" id="qiHospitalSelect" class="form-select form-select-sm">
+                            <option value="0">Pvt Hospital</option>
+                            <option value="__custom__">+ Add New Hospital (ہسپتال شامل کریں)</option>
+                            <?php foreach ($hospitals as $hp):
+                                if (strcasecmp(trim((string)$hp['hospital_name']), 'Pvt Hospital') === 0 || strcasecmp(trim((string)$hp['hospital_name']), 'Walk-In / Direct Counter') === 0) continue;
+                                $hpDue = (float)($hp['due_balance'] ?? 0);
+                            ?><option value="<?= (int)$hp['id'] ?>" <?= $preHospId === (int)$hp['id'] ? 'selected' : '' ?>><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= $hpDue > 0 ? ' (Due: PKR ' . number_format($hpDue, 0) . ')' : '' ?></option><?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div id="qiCustomHospWrap" class="d-none">
                         <div class="input-group input-group-sm">
                             <input type="text" name="custom_hospital_name" id="qiCustomHospital" class="form-control form-control-sm border-primary" placeholder="Type new hospital name (e.g. GMHS)">
                             <button type="button" id="btnQuickSaveHosp" class="btn btn-primary fw-semibold">+ Add</button>
+                            <button type="button" id="btnCancelCustomHosp" class="btn btn-outline-secondary" title="Back to Hospital List"><i class="bi bi-x-lg"></i></button>
                         </div>
                         <small class="text-muted">Click <strong>+ Add</strong> to save hospital now (or it auto-saves when you Issue).</small>
                     </div>
@@ -541,7 +554,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         </select>
                     </div>
                 </div>
-                <div class="row g-2 mb-3">
+                <div class="row g-2 mb-2">
                     <div class="col-6">
                         <label class="form-label small fw-semibold mb-1">Paid Amount</label>
                         <input type="number" step="0.01" min="0" name="paid_amount" id="inPaid" class="form-control form-control-sm fw-bold" value="0">
@@ -549,6 +562,19 @@ include __DIR__ . '/../includes/layout_start.php';
                     <div class="col-6">
                         <label class="form-label small fw-semibold mb-1 text-danger">Due / Balance</label>
                         <input type="text" id="sumDue" class="form-control form-control-sm fw-bold text-danger bg-light" value="0.00" readonly>
+                    </div>
+                </div>
+                <div class="row g-2 mb-3 bg-light border rounded p-2 mx-0">
+                    <div class="col-6">
+                        <label class="form-label small fw-semibold mb-1" for="inRefBy">Ref By</label>
+                        <input type="text" name="ref_by" id="inRefBy" class="form-control form-control-sm" placeholder="Dr / Referral (Optional)">
+                    </div>
+                    <div class="col-6">
+                        <label class="form-label small fw-semibold mb-1 text-danger" for="inShareAmt">Share (دینے ہیں)</label>
+                        <input type="number" step="0.01" min="0" name="share_amount" id="inShareAmt" class="form-control form-control-sm" value="0" placeholder="0">
+                    </div>
+                    <div class="col-12 text-muted" style="font-size:0.68rem;">
+                        <i class="bi bi-lock me-1"></i>Private Khata only (hidden from Patient Report &amp; Bill). Cash deducts only when marked Paid later.
                     </div>
                 </div>
                 <div class="d-grid gap-2">
@@ -579,10 +605,21 @@ include __DIR__ . '/../includes/layout_start.php';
                     <table class="table table-sm align-middle mb-0 small">
                         <thead><tr><th>Issue #</th><th>Patient / Buyer</th><th>Bags</th><th>Bill / Due</th><th>Print</th></tr></thead>
                         <tbody>
-                            <?php foreach ($recentIssues as $ri): ?>
+                            <?php foreach ($recentIssues as $ri):
+                                $riShare = (float)($ri['share_amount'] ?? 0);
+                                $riSharePaid = !empty($ri['share_paid']);
+                            ?>
                             <tr>
                                 <td><code><?= e($ri['issue_code']) ?></code><div class="text-muted" style="font-size:0.7rem;"><?= e(format_date($ri['issue_datetime'])) ?></div></td>
-                                <td><?= e($ri['patient_name']) ?></td>
+                                <td>
+                                    <?= e($ri['patient_name']) ?>
+                                    <?php if (!empty($ri['ref_by']) || $riShare > 0): ?>
+                                    <div class="text-muted" style="font-size:0.7rem;">
+                                        <?= !empty($ri['ref_by']) ? 'Ref: ' . e($ri['ref_by']) : '' ?>
+                                        <?= ($riShare > 0) ? ((!empty($ri['ref_by']) ? ' &bull; ' : '') . 'Share: ' . format_money($riShare) . ($riSharePaid ? ' <span class="text-success fw-semibold">✓ Paid</span>' : ' <span class="text-danger">(Unpaid)</span>')) : '' ?>
+                                    </div>
+                                    <?php endif; ?>
+                                </td>
                                 <td><span class="badge bg-primary-subtle text-primary"><?= (int)$ri['qty'] ?></span></td>
                                 <td>
                                     <?= format_money($ri['total_amount'] ?? 0) ?>
@@ -594,6 +631,9 @@ include __DIR__ . '/../includes/layout_start.php';
                                     <div class="d-flex gap-1">
                                         <a href="<?= e(url('pages/issue_bill.php?id=' . (int)$ri['id'])) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" title="Print Bill"><i class="bi bi-receipt"></i></a>
                                         <a href="<?= e(url('pages/issue_report.php?id=' . (int)$ri['id'])) ?>" class="btn btn-sm btn-outline-danger py-0 px-2" title="Print Cross Match Report"><i class="bi bi-printer"></i></a>
+                                        <?php if ($riShare > 0.009 && !$riSharePaid): ?>
+                                        <button type="submit" form="qiPayShareForm<?= (int)$ri['id'] ?>" class="btn btn-sm btn-outline-success py-0 px-2 text-nowrap" title="Mark Share Paid in Cash">Pay Share</button>
+                                        <?php endif; ?>
                                     </div>
                                 </td>
                             </tr>
@@ -606,6 +646,15 @@ include __DIR__ . '/../includes/layout_start.php';
         </div>
     </div>
 </form>
+
+<?php foreach ($recentIssues as $ri):
+    if ((float)($ri['share_amount'] ?? 0) > 0.009 && empty($ri['share_paid'])): ?>
+<form method="post" id="qiPayShareForm<?= (int)$ri['id'] ?>" class="d-none" onsubmit="return confirm('Mark Share (<?= e(format_money($ri['share_amount'])) ?>) Paid in Cash for <?= e($ri['issue_code']) ?>?');">
+    <?= csrf_field() ?>
+    <input type="hidden" name="action" value="mark_issue_share_paid">
+    <input type="hidden" name="issue_id" value="<?= (int)$ri['id'] ?>">
+</form>
+<?php endif; endforeach; ?>
 
 <?php
 $extra_scripts = '<script>
@@ -749,16 +798,28 @@ document.addEventListener("DOMContentLoaded", function(){
 
     function syncHospInput() {
         const isCustom = hospSel && hospSel.value === "__custom__";
+        const hospSelWrap = document.getElementById("qiHospitalSelectWrap");
+        if (hospSelWrap) hospSelWrap.classList.toggle("d-none", isCustom);
         if (hospCustomWrap) hospCustomWrap.classList.toggle("d-none", !isCustom);
         if (hospCustom) {
             hospCustom.required = isCustom;
             if (!isCustom) hospCustom.value = "";
         }
     }
+    const btnCancelCustomHosp = document.getElementById("btnCancelCustomHosp");
+    if (btnCancelCustomHosp && hospSel) {
+        btnCancelCustomHosp.addEventListener("click", function(){
+            hospSel.value = "0";
+            hospSel.dispatchEvent(new Event("bbms:sync"));
+            syncHospInput();
+        });
+    }
     if (hospSel) {
         hospSel.addEventListener("change", function(){
             syncHospInput();
-            if (this.value === "__custom__" && hospCustom) hospCustom.focus();
+            if (this.value === "__custom__" && hospCustom) {
+                setTimeout(function(){ hospCustom.focus(); }, 0);
+            }
         });
     }
     if (btnQuickHosp) {

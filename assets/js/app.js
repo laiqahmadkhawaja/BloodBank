@@ -251,8 +251,11 @@
                     sel.value = opt.value;
                     syncLabel();
                     closeMenu();
+                    const prevActive = document.activeElement;
                     sel.dispatchEvent(new Event('change', { bubbles: true }));
-                    btn.focus();
+                    if (wrap.offsetParent !== null && (document.activeElement === prevActive || document.activeElement === document.body || wrap.contains(document.activeElement))) {
+                        btn.focus();
+                    }
                 });
                 listEl.appendChild(item);
                 if (!isPlaceholder) matchedCount++;

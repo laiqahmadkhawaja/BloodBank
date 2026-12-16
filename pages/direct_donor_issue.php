@@ -204,20 +204,23 @@ include __DIR__ . '/../includes/layout_start.php';
 
                 <div class="mt-2">
                     <label class="form-label small fw-semibold mb-1">Hospital Name (ہسپتال کا نام)</label>
-                    <select name="hospital_id" id="dbHospSelect" class="form-select form-select-sm mb-1">
-                        <option value="0">Pvt Hospital</option>
-                        <option value="__custom__">+ Add New Hospital (ہسپتال شامل کریں)</option>
-                        <?php foreach ($hospitals as $hp):
-                            if (strcasecmp(trim((string)$hp['hospital_name']), 'Pvt Hospital') === 0 || strcasecmp(trim((string)$hp['hospital_name']), 'Walk-In / Direct Patient Sale') === 0) continue;
-                            $hpDue = (float)($hp['due_balance'] ?? 0);
-                        ?>
-                        <option value="<?= (int)$hp['id'] ?>"><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= $hpDue > 0 ? ' (Due: PKR ' . number_format($hpDue, 0) . ')' : '' ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                    <div id="dbCustomHospWrap" class="d-none mt-1">
+                    <div id="dbHospSelectWrap">
+                        <select name="hospital_id" id="dbHospSelect" class="form-select form-select-sm">
+                            <option value="0">Pvt Hospital</option>
+                            <option value="__custom__">+ Add New Hospital (ہسپتال شامل کریں)</option>
+                            <?php foreach ($hospitals as $hp):
+                                if (strcasecmp(trim((string)$hp['hospital_name']), 'Pvt Hospital') === 0 || strcasecmp(trim((string)$hp['hospital_name']), 'Walk-In / Direct Patient Sale') === 0) continue;
+                                $hpDue = (float)($hp['due_balance'] ?? 0);
+                            ?>
+                            <option value="<?= (int)$hp['id'] ?>"><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= $hpDue > 0 ? ' (Due: PKR ' . number_format($hpDue, 0) . ')' : '' ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div id="dbCustomHospWrap" class="d-none">
                         <div class="input-group input-group-sm">
                             <input type="text" name="custom_hospital_name" id="dbCustomHosp" class="form-control form-control-sm border-primary" placeholder="Type new hospital name (e.g. GMHS)">
                             <button type="button" id="btnQuickSaveHosp" class="btn btn-primary fw-semibold">+ Add</button>
+                            <button type="button" id="dbBtnCancelCustomHosp" class="btn btn-outline-secondary" title="Back to Hospital List"><i class="bi bi-x-lg"></i></button>
                         </div>
                         <small class="text-muted">Click <strong>+ Add</strong> to save hospital now (or it auto-saves when you Issue).</small>
                     </div>
@@ -670,17 +673,29 @@ document.addEventListener("DOMContentLoaded", function(){
         });
     }
 
+    const hospSelWrap = document.getElementById("dbHospSelectWrap");
     const hospCustomWrap = document.getElementById("dbCustomHospWrap");
     const btnQuickHosp = document.getElementById("btnQuickSaveHosp");
+    const btnCancelCustomHosp = document.getElementById("dbBtnCancelCustomHosp");
     function syncHospInput() {
         const isCustom = (hospSel.value === "__custom__");
+        if (hospSelWrap) hospSelWrap.classList.toggle("d-none", isCustom);
         if (hospCustomWrap) hospCustomWrap.classList.toggle("d-none", !isCustom);
         hospCustom.required = isCustom;
         if (!isCustom) hospCustom.value = "";
     }
+    if (btnCancelCustomHosp) {
+        btnCancelCustomHosp.addEventListener("click", function(){
+            hospSel.value = "0";
+            hospSel.dispatchEvent(new Event("bbms:sync"));
+            syncHospInput();
+        });
+    }
     hospSel.addEventListener("change", function(){
         syncHospInput();
-        if (this.value === "__custom__") hospCustom.focus();
+        if (this.value === "__custom__") {
+            setTimeout(function(){ hospCustom.focus(); }, 0);
+        }
     });
     if (btnQuickHosp) {
         btnQuickHosp.addEventListener("click", async function(){

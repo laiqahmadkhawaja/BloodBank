@@ -7,10 +7,33 @@ $bloodGroups = get_blood_groups();
 $components = db_fetch_all("SELECT * FROM blood_components WHERE is_deleted = 0 ORDER BY id ASC");
 $locations = db_fetch_all("SELECT * FROM storage_locations WHERE is_deleted = 0 AND is_active = 1 ORDER BY id ASC");
 $canDiscardInv = has_any_perm(['discards.create', 'inventory.adjust_stock', 'inventory.edit']);
+$canVerifyPendingInv = has_any_perm(['inventory.create', 'inventory.approve', 'laboratory.approve']);
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verify_csrf();
     $action = $_POST['action'] ?? '';
+
+    if ($action === 'approve_pending_unit' || $action === 'discard_pending_unit') {
+        $returnQs = ltrim(trim((string)($_POST['return_qs'] ?? '')), '?');
+        $redirectTo = 'pages/inventory.php' . ($returnQs !== '' ? '?' . $returnQs : '');
+        if (!$canVerifyPendingInv) {
+            set_flash('danger', 'You do not have permission to approve or discard pending stock.');
+            redirect($redirectTo);
+        }
+        $pUid = (int)($_POST['unit_id'] ?? 0);
+        try {
+            if ($action === 'approve_pending_unit') {
+                $cnt = bbms_approve_pending_purchase_units([$pUid], (int)current_user()['id']);
+                set_flash('success', "Approved {$cnt} Pending Stock bag into Available Stock. You can now Issue it above.");
+            } else {
+                $cnt = bbms_discard_pending_purchase_units([$pUid], (int)current_user()['id']);
+                set_flash('warning', "Discarded {$cnt} Pending Stock bag.");
+            }
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+        }
+        redirect($redirectTo);
+    }
 
     if ($action === 'discard_bulk') {
         require_any_perm(['discards.create', 'inventory.adjust_stock', 'inventory.edit']);
@@ -395,6 +418,9 @@ $units = db_fetch_all(
 
 $exp3 = (int)db_fetch_val("SELECT COUNT(*) FROM blood_units WHERE is_deleted=0 AND inventory_status IN ('Available','Reserved') AND expiry_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 3 DAY)");
 $exp7 = (int)db_fetch_val("SELECT COUNT(*) FROM blood_units WHERE is_deleted=0 AND inventory_status IN ('Available','Reserved') AND expiry_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 7 DAY)");
+$invPendingUnits = ($statusFilter !== 'Testing Pending')
+    ? bbms_get_pending_stock_units($bgFilter !== '' ? $bgFilter : null)
+    : [];
 
 $page_title = 'Blood Inventory Management';
 $page_subtitle = 'Bag-level blood and component stock with FEFO sorting, storage locations, and traceability ledger';
@@ -553,7 +579,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td><?= status_badge($u['inventory_status']) ?></td>
                     <td>
                         <div class="d-inline-flex gap-1 align-items-center">
-                            <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="btn btn-sm btn-outline-primary py-0 px-2">Trace</a>
+                            <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="btn btn-sm btn-outline-primary py-0 px-2">Label</a>
                             <?php if ($canPickIssue): ?>
                             <button type="button"
                                     class="btn btn-sm btn-blood py-0 px-2 btn-inv-issue"
@@ -585,6 +611,80 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
     <div class="p-3 pt-0"><?= render_pagination($pg, 'pages/inventory.php') ?></div>
 </div>
+
+<?php if (!empty($invPendingUnits)): ?>
+<div class="bbms-card mt-3 border border-warning" id="invPendingSection">
+    <div class="bbms-card-header bg-warning-subtle text-dark fw-bold d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <span>
+            <i class="bi bi-hourglass-split text-warning me-2"></i>
+            Pending Stock (پینڈنگ اسٹاک<?= $bgFilter !== '' ? ' — ' . e(format_blood_group($bgFilter)) : '' ?>)
+            <span class="small fw-normal text-muted ms-1">Approve before issuing to a patient</span>
+        </span>
+        <div class="d-flex align-items-center gap-2">
+            <span class="badge bg-warning text-dark"><?= count($invPendingUnits) ?> Pending</span>
+            <a href="<?= e(url('pages/pending_stock.php' . ($bgFilter !== '' ? '?blood_group=' . urlencode($bgFilter) : ''))) ?>" class="btn btn-sm btn-warning text-dark fw-semibold py-0 px-2">
+                Pending Stock Page
+            </a>
+        </div>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-0 small" id="invPendingTable">
+            <thead class="table-warning">
+                <tr>
+                    <th>Unit Barcode / Supplier</th>
+                    <th>Group</th>
+                    <th>Component</th>
+                    <th>Collected</th>
+                    <th>Expiry</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php foreach ($invPendingUnits as $pu):
+                    $pBag = bbms_display_bag_no($pu['barcode']);
+                    $pBg = (string)($pu['confirmed_blood_group'] ?: $pu['initial_blood_group']);
+                ?>
+                <tr class="table-warning">
+                    <td>
+                        <a href="<?= e(url('pages/inventory.php?view=' . (int)$pu['id'])) ?>" class="fw-bold text-decoration-none">
+                            <?= $pBag !== '' ? '<code>' . e($pBag) . '</code>' : '<span class="text-muted">No Bag #</span>' ?>
+                        </a>
+                        <div class="text-muted"><?= e($pu['supplier_name'] ?: '—') ?></div>
+                    </td>
+                    <td><?= blood_group_badge($pBg) ?></td>
+                    <td><strong><?= e($pu['comp_code']) ?></strong> (<?= (int)$pu['volume_ml'] ?> mL)</td>
+                    <td><?= e(format_date($pu['collection_datetime'])) ?></td>
+                    <td><strong><?= e(format_date($pu['expiry_date'])) ?></strong></td>
+                    <td><span class="badge bg-warning text-dark">Pending Stock</span></td>
+                    <td>
+                        <div class="d-inline-flex gap-1 align-items-center">
+                            <a href="<?= e(url('pages/inventory.php?view=' . (int)$pu['id'])) ?>" class="btn btn-sm btn-outline-primary py-0 px-2">Label</a>
+                            <?php if ($canVerifyPendingInv): ?>
+                            <form method="post" class="d-inline">
+                                <?= csrf_field() ?>
+                                <input type="hidden" name="action" value="approve_pending_unit">
+                                <input type="hidden" name="unit_id" value="<?= (int)$pu['id'] ?>">
+                                <input type="hidden" name="return_qs" value="<?= e($_SERVER['QUERY_STRING'] ?? '') ?>">
+                                <button type="submit" class="btn btn-sm btn-success py-0 px-2 fw-semibold">Approve</button>
+                            </form>
+                            <form method="post" class="d-inline" onsubmit="return confirm('Reject and discard this pending bag?');">
+                                <?= csrf_field() ?>
+                                <input type="hidden" name="action" value="discard_pending_unit">
+                                <input type="hidden" name="unit_id" value="<?= (int)$pu['id'] ?>">
+                                <input type="hidden" name="return_qs" value="<?= e($_SERVER['QUERY_STRING'] ?? '') ?>">
+                                <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-2">Discard</button>
+                            </form>
+                            <?php endif; ?>
+                        </div>
+                    </td>
+                </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+    </div>
+</div>
+<?php endif; ?>
 
 <!-- Bag Issue Type Choice Modal -->
 <div class="modal fade" id="invIssueModal" tabindex="-1" aria-hidden="true">

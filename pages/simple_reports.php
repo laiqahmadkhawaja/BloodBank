@@ -105,6 +105,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             set_flash('danger', $e->getMessage());
         }
         redirect('pages/simple_reports.php?tab=' . urlencode($retTab) . '&from=' . urlencode($retFrom) . '&to=' . urlencode($retTo));
+    } elseif ($action === 'mark_issue_share_paid') {
+        require_any_perm(['issues.issue', 'finance.create', 'reports.view']);
+        $retTab = in_array((string)($_POST['return_tab'] ?? 'sales'), ['sales', 'due'], true) ? (string)$_POST['return_tab'] : 'sales';
+        $retFrom = bbms_parse_date((string)($_POST['return_from'] ?? ''), date('Y-m-01')) ?: date('Y-m-01');
+        $retTo = bbms_parse_date((string)($_POST['return_to'] ?? ''), date('Y-m-d')) ?: date('Y-m-d');
+        try {
+            $res = bbms_mark_issue_share_paid((int)($_POST['issue_id'] ?? 0), $uid);
+            set_flash('success', "Share (" . format_money($res['share_amount']) . ") marked Paid in Cash for {$res['issue_code']}.");
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+        }
+        redirect('pages/simple_reports.php?tab=' . urlencode($retTab) . '&from=' . urlencode($retFrom) . '&to=' . urlencode($retTo));
     }
 }
 
@@ -118,6 +130,7 @@ $openingCashParam = max(0.0, (float)($_GET['opening'] ?? 0));
 // Sales / Issues Summary (ONLY_FULL_GROUP_BY safe)
 $salesRows = db_fetch_all(
     "SELECT bi.id AS issue_id, bi.issue_code, bi.voucher_number, bi.issue_datetime, bi.received_by,
+            bi.ref_by, bi.share_amount, bi.share_paid,
             p.full_name AS patient_name, p.contact_phone, h.hospital_name,
             COALESCE((SELECT GROUP_CONCAT(CONCAT(bii.unit_barcode, ' (', bii.blood_group, ')') SEPARATOR ', ')
                       FROM blood_issue_items bii WHERE bii.issue_id = bi.id), '') AS bags_list,
@@ -166,9 +179,21 @@ $duePurchases = db_fetch_all(
      WHERE is_deleted = 0 AND payment_method LIKE '%Due%' AND status != 'Voided'
      ORDER BY expense_date DESC, id DESC"
 );
+$unpaidIssueShares = db_fetch_all(
+    "SELECT bi.id AS issue_id, bi.issue_code, bi.voucher_number, bi.issue_datetime, bi.ref_by, bi.share_amount,
+            p.full_name AS patient_name, h.hospital_name
+     FROM blood_issues bi
+     INNER JOIN patients p ON p.id = bi.patient_id
+     INNER JOIN hospitals h ON h.id = bi.hospital_id
+     WHERE bi.status != 'Voided' AND bi.share_amount > 0 AND bi.share_paid = 0
+     ORDER BY bi.issue_datetime DESC, bi.id DESC"
+);
 $totalDuePayable = 0.0;
 foreach ($duePurchases as $dp) {
     $totalDuePayable += (float)$dp['amount'];
+}
+foreach ($unpaidIssueShares as $us) {
+    $totalDuePayable += (float)$us['share_amount'];
 }
 
 $cashMethods = array_values(array_filter(get_lookups('payment_method'), fn($pm) => stripos($pm['item_label'], 'Due') === false));
@@ -311,7 +336,7 @@ include __DIR__ . '/../includes/layout_start.php';
     </li>
     <li class="nav-item">
         <a class="nav-link <?= $tab === 'due' ? 'active fw-bold text-danger' : 'text-danger' ?>" href="<?= e(url('pages/simple_reports.php?tab=due&from=' . urlencode($fromDate) . '&to=' . urlencode($toDate))) ?>">
-            <i class="bi bi-exclamation-circle me-1"></i>Due Payments Record (<?= count($dueInvoices) + count($duePurchases) ?>)
+            <i class="bi bi-exclamation-circle me-1"></i>Due Payments Record (<?= count($dueInvoices) + count($duePurchases) + count($unpaidIssueShares) ?>)
         </a>
     </li>
     <li class="nav-item">
@@ -341,9 +366,12 @@ include __DIR__ . '/../includes/layout_start.php';
 <div class="bbms-card">
     <div class="table-responsive">
         <table class="table table-sm table-hover align-middle mb-0 small" id="srSalesTable" data-sortable="1">
-            <thead class="table-light"><tr><th>Date</th><th>Voucher #</th><th>Patient / Hospital</th><th>Bags Issued</th><th>Qty</th><th class="text-end">Total</th><th class="text-end">Paid</th><th class="text-end">Due</th><th data-no-sort="1">Report</th></tr></thead>
+            <thead class="table-light"><tr><th>Date</th><th>Voucher #</th><th>Patient / Hospital</th><th>Bags Issued</th><th>Qty</th><th class="text-end">Total</th><th class="text-end">Paid</th><th class="text-end">Due</th><th>Ref / Share</th><th data-no-sort="1">Report</th></tr></thead>
             <tbody>
-                <?php foreach ($salesRows as $sr): ?>
+                <?php foreach ($salesRows as $sr):
+                    $srShare = (float)($sr['share_amount'] ?? 0);
+                    $srSharePaid = !empty($sr['share_paid']);
+                ?>
                 <tr>
                     <td><?= e(format_datetime($sr['issue_datetime'])) ?></td>
                     <td><code><?= e($sr['voucher_number']) ?></code></td>
@@ -353,6 +381,27 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td class="text-end fw-semibold"><?= format_money($sr['total_amount']) ?></td>
                     <td class="text-end text-success"><?= format_money($sr['paid_amount']) ?></td>
                     <td class="text-end fw-bold <?= (float)$sr['balance_amount'] > 0 ? 'text-danger' : 'text-muted' ?>"><?= (float)$sr['balance_amount'] > 0 ? format_money($sr['balance_amount']) : '—' ?></td>
+                    <td>
+                        <?php if (!empty($sr['ref_by'])): ?><div class="small fw-semibold text-dark"><?= e($sr['ref_by']) ?></div><?php endif; ?>
+                        <?php if ($srShare > 0.009): ?>
+                        <div class="d-inline-flex align-items-center gap-1">
+                            <span class="badge <?= $srSharePaid ? 'bg-success-subtle text-success' : 'bg-danger-subtle text-danger' ?>">
+                                <?= format_money($srShare) ?><?= $srSharePaid ? ' ✓' : '' ?>
+                            </span>
+                            <?php if (!$srSharePaid): ?>
+                            <form method="post" class="d-inline" onsubmit="return confirm('Mark Share (<?= e(format_money($srShare)) ?>) Paid in Cash?');">
+                                <?= csrf_field() ?>
+                                <input type="hidden" name="action" value="mark_issue_share_paid">
+                                <input type="hidden" name="issue_id" value="<?= (int)$sr['issue_id'] ?>">
+                                <input type="hidden" name="return_tab" value="sales">
+                                <input type="hidden" name="return_from" value="<?= e($fromDate) ?>">
+                                <input type="hidden" name="return_to" value="<?= e($toDate) ?>">
+                                <button type="submit" class="btn btn-sm btn-outline-success py-0 px-1 text-nowrap" style="font-size:0.72rem;">Pay Share</button>
+                            </form>
+                            <?php endif; ?>
+                        </div>
+                        <?php elseif (empty($sr['ref_by'])): ?><span class="text-muted">—</span><?php endif; ?>
+                    </td>
                     <td>
                         <div class="d-flex gap-1">
                             <a href="<?= e(url('pages/issue_bill.php?id=' . (int)$sr['issue_id'])) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" title="Print Bill"><i class="bi bi-receipt"></i></a>
@@ -370,7 +419,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     </td>
                 </tr>
                 <?php endforeach; ?>
-                <?php if (empty($salesRows)): ?><tr><td colspan="9" class="text-center text-muted py-4">No sales/issues in selected date range.</td></tr><?php endif; ?>
+                <?php if (empty($salesRows)): ?><tr><td colspan="10" class="text-center text-muted py-4">No sales/issues in selected date range.</td></tr><?php endif; ?>
             </tbody>
         </table>
     </div>
@@ -438,8 +487,8 @@ include __DIR__ . '/../includes/layout_start.php';
     <div class="col-md-4">
         <div class="bbms-stat-card py-2 px-3 border-start border-4 border-danger bg-danger-subtle bg-opacity-10">
             <div class="small fw-bold text-danger"><i class="bi bi-arrow-up-right-circle me-1"></i>PAYABLE DUE (پیسے دینے ہیں)</div>
-            <div class="fs-4 fw-bold text-danger"><?= format_money($totalDuePayable) ?> <span class="fs-6 text-muted fw-normal">(<?= count($duePurchases) ?> purchases)</span></div>
-            <div class="text-muted" style="font-size:0.74rem;">Blood Bank owes this to Suppliers (Stock In)</div>
+            <div class="fs-4 fw-bold text-danger"><?= format_money($totalDuePayable) ?> <span class="fs-6 text-muted fw-normal">(<?= count($duePurchases) ?> purchases<?= count($unpaidIssueShares) > 0 ? ' + ' . count($unpaidIssueShares) . ' shares' : '' ?>)</span></div>
+            <div class="text-muted" style="font-size:0.74rem;">Suppliers &amp; Unpaid Referral Shares</div>
         </div>
     </div>
     <div class="col-md-4">
@@ -574,7 +623,7 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
 </div>
 
-<div class="bbms-card border border-danger-subtle">
+<div class="bbms-card border border-danger-subtle mb-3">
     <div class="bbms-card-header bg-danger-subtle text-danger fw-bold">
         <span><i class="bi bi-arrow-up-right-circle-fill me-2"></i>PAYABLE DUE — پیسے دینے ہیں (Stock In / Purchases from Suppliers)</span>
         <span class="badge bg-danger"><?= count($duePurchases) ?> Pending</span>
@@ -610,6 +659,44 @@ include __DIR__ . '/../includes/layout_start.php';
         </table>
     </div>
 </div>
+
+<?php if (!empty($unpaidIssueShares)): ?>
+<div class="bbms-card border border-warning-subtle">
+    <div class="bbms-card-header bg-warning-subtle text-dark fw-bold">
+        <span><i class="bi bi-person-badge text-danger me-2"></i>REFERRAL / DOCTOR SHARES PAYABLE (ریفرل شیئر — پیسے دینے ہیں)</span>
+        <span class="badge bg-danger"><?= count($unpaidIssueShares) ?> Unpaid</span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-0 small">
+            <thead class="table-light"><tr><th>Issue / Voucher #</th><th>Date</th><th>Ref By</th><th>Patient / Hospital</th><th class="text-end text-danger">Share (دینے ہیں)</th><th class="bbms-no-print">Action</th></tr></thead>
+            <tbody>
+                <?php foreach ($unpaidIssueShares as $us):
+                    $usSearch = strtolower(trim(($us['ref_by'] ?? '') . ' ' . $us['patient_name'] . ' ' . $us['hospital_name'] . ' ' . $us['issue_code']));
+                ?>
+                <tr class="due-filter-row" data-due-section="payable" data-due-amt="<?= e($us['share_amount']) ?>" data-due-search="<?= e($usSearch) ?>">
+                    <td><code><?= e($us['issue_code']) ?></code></td>
+                    <td><?= e(format_datetime($us['issue_datetime'])) ?></td>
+                    <td class="fw-bold"><?= e($us['ref_by'] ?: '—') ?></td>
+                    <td><?= e($us['patient_name']) ?> <span class="text-muted">(<?= e($us['hospital_name']) ?>)</span></td>
+                    <td class="text-end fw-bold text-danger"><?= format_money($us['share_amount']) ?></td>
+                    <td class="bbms-no-print">
+                        <form method="post" class="d-inline" onsubmit="return confirm('Pay Share (<?= e(format_money($us['share_amount'])) ?>) in Cash for <?= e($us['issue_code']) ?>?');">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="action" value="mark_issue_share_paid">
+                            <input type="hidden" name="issue_id" value="<?= (int)$us['issue_id'] ?>">
+                            <input type="hidden" name="return_tab" value="due">
+                            <input type="hidden" name="return_from" value="<?= e($fromDate) ?>">
+                            <input type="hidden" name="return_to" value="<?= e($toDate) ?>">
+                            <button type="submit" class="btn btn-sm btn-danger text-nowrap">Pay Share (Cash)</button>
+                        </form>
+                    </td>
+                </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+    </div>
+</div>
+<?php endif; ?>
 
 <?php elseif ($tab === 'stock'): ?>
 <?php if (!empty($pendingStockRows)): ?>
