@@ -4825,8 +4825,8 @@ function bbms_lab_register_ensure(): void
         db_exec("ALTER TABLE `lab_test_entries` MODIFY COLUMN `payment_status` ENUM('Paid','Due','Partial','Online') NOT NULL DEFAULT 'Paid'");
     }
     $expCol = db_fetch_one("SHOW COLUMNS FROM `lab_expenses` LIKE 'payment_status'");
-    if ($expCol && stripos((string)($expCol['Type'] ?? ''), 'Online') === false) {
-        db_exec("ALTER TABLE `lab_expenses` MODIFY COLUMN `payment_status` ENUM('Paid','Due','Online') NOT NULL DEFAULT 'Paid'");
+    if ($expCol && (stripos((string)($expCol['Type'] ?? ''), 'Online') === false || stripos((string)($expCol['Type'] ?? ''), 'Settled') === false)) {
+        db_exec("ALTER TABLE `lab_expenses` MODIFY COLUMN `payment_status` ENUM('Paid','Due','Online','Settled') NOT NULL DEFAULT 'Paid'");
     }
     if (!db_fetch_one("SHOW COLUMNS FROM `lab_test_entries` LIKE 'dr_share_amount'")) {
         db_exec("ALTER TABLE `lab_test_entries` ADD COLUMN `dr_share_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00 AFTER `share_paid`");
@@ -4920,24 +4920,32 @@ function bbms_lab_get_summary(string $dateYmd, ?string $sinceDt = null, ?string 
         $totals['due_amount'] += (float)$e['due_amount'];
         $sh = (float)$e['share_amount'];
         $totals['share_total'] += $sh;
-        if (!empty($e['share_paid'])) {
+        $shState = (int)($e['share_paid'] ?? 0);
+        if ($shState === 1) {
             $totals['share_paid'] += $sh;
-        } else {
+        } elseif ($shState === 0) {
             $totals['share_due'] += $sh;
         }
+        // $shState === 2 means Settled Later on another date/shift or Online: neither due here nor deducted from this sheet's cash.
+
         $dsh = (float)($e['dr_share_amount'] ?? 0);
         $totals['dr_share_total'] += $dsh;
-        if (!empty($e['dr_share_paid'])) {
+        $dshState = (int)($e['dr_share_paid'] ?? 0);
+        if ($dshState === 1) {
             $totals['dr_share_paid'] += $dsh;
-        } else {
+        } elseif ($dshState === 0) {
             $totals['dr_share_due'] += $dsh;
         }
     }
 
     foreach ($expenses as $ex) {
         $amt = (float)$ex['amount'];
-        $totals['expense_total'] += $amt;
         $exStat = $ex['payment_status'] ?? 'Paid';
+        if ($exStat === 'Settled') {
+            // Settled on a later date/shift: excluded from original sheet's cash out and due.
+            continue;
+        }
+        $totals['expense_total'] += $amt;
         if ($exStat === 'Due') {
             $totals['expense_due'] += $amt;
         } elseif ($exStat === 'Online') {

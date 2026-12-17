@@ -122,36 +122,188 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!$row) {
                 throw new RuntimeException('Lab entry not found.');
             }
-            $collect = round((float)$row['due_amount'], 2);
-            if ($collect <= 0.009) {
+            $remDue = round((float)$row['due_amount'], 2);
+            if ($remDue <= 0.009) {
                 throw new RuntimeException('No due remaining on this slip.');
             }
-            $newRec = round((float)$row['received_amount'] + $collect, 2);
-            db_exec(
-                "UPDATE lab_test_entries SET received_amount = ?, due_amount = 0.00, payment_status = 'Paid' WHERE id = ?",
-                [$newRec, $eid],
-                'di'
+            $reqAmt = isset($_POST['collect_amount']) && $_POST['collect_amount'] !== ''
+                ? round((float)$_POST['collect_amount'], 2)
+                : $remDue;
+            $collect = min($remDue, max(0.0, $reqAmt));
+            if ($collect <= 0.009) {
+                throw new RuntimeException('Please enter a valid collection amount greater than 0.');
+            }
+            $collectModeRaw = (string)($_POST['collect_mode'] ?? 'Paid');
+            $collectMode = in_array($collectModeRaw, ['Paid', 'Online'], true) ? $collectModeRaw : 'Paid';
+            $collectDate = bbms_parse_date((string)($_POST['collect_date'] ?? ''), $todayStr) ?: $todayStr;
+            $newDue = round(max(0.0, $remDue - $collect), 2);
+            $sameDayShift = ($row['entry_date'] === $collectDate)
+                && (!$openShift || (int)($row['shift_id'] ?? 0) === (int)$openShift['id'])
+                && ($collectMode === 'Paid' || $row['payment_status'] === 'Online' || (float)$row['received_amount'] == 0.0);
+
+            db_begin();
+            try {
+                if ($sameDayShift) {
+                    $newRec = round((float)$row['received_amount'] + $collect, 2);
+                    $newStat = ($newDue <= 0.009) ? $collectMode : 'Partial';
+                    db_exec(
+                        "UPDATE lab_test_entries SET received_amount = ?, due_amount = ?, payment_status = ? WHERE id = ?",
+                        [$newRec, $newDue, $newStat, $eid],
+                        'ddsi'
+                    );
+                } else {
+                    // Past date or closed shift: keep original sheet's Cash Received locked; credit collection on $collectDate / active shift!
+                    $newStat = ($newDue <= 0.009) ? 'Paid' : 'Partial';
+                    $notePart = "Due " . format_money($collect) . " collected on " . format_date($collectDate) . " (" . ($collectMode === 'Online' ? 'Online' : 'Cash') . ")";
+                    $mergedNotes = trim((string)($row['notes'] ?? ''));
+                    $mergedNotes = mb_substr($mergedNotes !== '' ? ($mergedNotes . ' | ' . $notePart) : $notePart, 0, 250);
+                    db_exec(
+                        "UPDATE lab_test_entries SET due_amount = ?, payment_status = ?, notes = ? WHERE id = ?",
+                        [$newDue, $newStat, $mergedNotes, $eid],
+                        'dssi'
+                    );
+                    $recShiftId = ($collectDate === $todayStr && $openShift) ? (int)$openShift['id'] : null;
+                    $recDt = ($collectDate === $todayStr) ? date('Y-m-d H:i:s') : ($collectDate . ' ' . date('H:i:s'));
+                    $recSlip = 'DUE-' . $row['slip_no'];
+                    $recProc = mb_substr('Due Recovery (' . format_date($row['entry_date']) . ' Slip #' . $row['slip_no'] . ': ' . $row['test_procedure'] . ')', 0, 195);
+                    $recNote = 'Recovered from entry #' . $eid;
+                    db_insert(
+                        "INSERT INTO lab_test_entries
+                            (entry_date, entry_datetime, shift_id, slip_no, patient_name, age_sex, test_procedure, ref_by, dr_name, payment_status, total_fee, received_amount, due_amount, share_amount, dr_share_amount, notes, created_by)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.00, ?, 0.00, 0.00, 0.00, ?, ?)",
+                        [$collectDate, $recDt, $recShiftId, $recSlip, $row['patient_name'], $row['age_sex'], $recProc, $row['ref_by'], $row['dr_name'], $collectMode, $collect, $recNote, $uid]
+                    );
+                }
+                db_commit();
+            } catch (Throwable $ex) {
+                db_rollback();
+                throw $ex;
+            }
+            audit_log('LAB_DUE_COLLECTED', 'laboratory', $eid, (string)$row['slip_no'], null, [
+                'collected' => $collect,
+                'mode' => $collectMode,
+                'collect_date' => $collectDate,
+                'same_window' => $sameDayShift,
+            ]);
+            set_flash(
+                'success',
+                "Collected " . format_money($collect) . " ({$collectMode}) for Slip #{$row['slip_no']} ({$row['patient_name']}) "
+                . ($sameDayShift ? 'on this sheet.' : ('added to ' . format_date($collectDate) . ' cash/sheet (original sheet cash preserved).'))
             );
-            audit_log('LAB_DUE_COLLECTED', 'laboratory', $eid, (string)$row['slip_no'], null, ['collected' => $collect]);
-            set_flash('success', "Collected " . format_money($collect) . " due for Slip #{$row['slip_no']} ({$row['patient_name']}).");
-        } elseif ($action === 'mark_share_paid') {
+        } elseif ($action === 'edit_lab_entry') {
+            $eid = (int)($_POST['entry_id'] ?? 0);
+            $old = db_fetch_one("SELECT * FROM lab_test_entries WHERE id = ? AND is_deleted = 0", [$eid], 'i');
+            if (!$old) {
+                throw new RuntimeException('Lab entry not found.');
+            }
+            $slipNo = trim((string)($_POST['slip_no'] ?? $old['slip_no']));
+            $ptName = trim((string)($_POST['patient_name'] ?? ''));
+            $ageSex = trim((string)($_POST['age_sex'] ?? ''));
+            $testProc = trim((string)($_POST['test_procedure'] ?? ''));
+            $refBy = trim((string)($_POST['ref_by'] ?? ''));
+            $drName = trim((string)($_POST['dr_name'] ?? ''));
+            $payStatRaw = (string)($_POST['payment_status'] ?? $old['payment_status']);
+            $payStat = in_array($payStatRaw, ['Paid', 'Due', 'Partial', 'Online'], true) ? $payStatRaw : 'Paid';
+            $recAmt = max(0.0, round((float)($_POST['received_amount'] ?? 0), 2));
+            $dueAmt = max(0.0, round((float)($_POST['due_amount'] ?? 0), 2));
+            $postedTot = max(0.0, round((float)($_POST['total_fee'] ?? 0), 2));
+            $shareAmt = max(0.0, round((float)($_POST['share_amount'] ?? 0), 2));
+            $drShareAmt = max(0.0, round((float)($_POST['dr_share_amount'] ?? 0), 2));
+            $sharePaid = in_array((int)($_POST['share_paid'] ?? 0), [0, 1, 2], true) && $shareAmt > 0 ? (int)$_POST['share_paid'] : 0;
+            $drSharePaid = in_array((int)($_POST['dr_share_paid'] ?? 0), [0, 1, 2], true) && $drShareAmt > 0 ? (int)$_POST['dr_share_paid'] : 0;
+            $notes = mb_substr(trim((string)($_POST['notes'] ?? '')), 0, 250);
+
+            if ($ptName === '' || $testProc === '') {
+                throw new RuntimeException('Patient Name and Test / Procedure are required.');
+            }
+            if ($payStat === 'Paid' || $payStat === 'Online') {
+                $dueAmt = 0.0;
+            } elseif ($payStat === 'Due') {
+                $recAmt = 0.0;
+                if ($dueAmt <= 0 && $postedTot > 0) {
+                    $dueAmt = $postedTot;
+                }
+            } else {
+                if ($dueAmt <= 0 && $postedTot > $recAmt) {
+                    $dueAmt = round($postedTot - $recAmt, 2);
+                }
+            }
+            $isRecoveryRow = str_starts_with((string)$old['slip_no'], 'DUE-') && (float)$old['total_fee'] == 0.0;
+            $totalFee = $isRecoveryRow ? $postedTot : round($recAmt + $dueAmt, 2);
+
+            db_exec(
+                "UPDATE lab_test_entries
+                 SET slip_no = ?, patient_name = ?, age_sex = ?, test_procedure = ?, ref_by = ?, dr_name = ?,
+                     payment_status = ?, total_fee = ?, received_amount = ?, due_amount = ?,
+                     share_amount = ?, share_paid = ?, dr_share_amount = ?, dr_share_paid = ?, notes = ?
+                 WHERE id = ?",
+                [$slipNo, $ptName, $ageSex, $testProc, $refBy, $drName, $payStat, $totalFee, $recAmt, $dueAmt, $shareAmt, $sharePaid, $drShareAmt, $drSharePaid, $notes, $eid],
+                'sssssssddddidisi'
+            );
+            audit_log('LAB_ENTRY_EDITED', 'laboratory', $eid, $slipNo, json_encode($old), [
+                'patient' => $ptName, 'status' => $payStat, 'received' => $recAmt, 'due' => $dueAmt,
+            ]);
+            set_flash('success', "Updated Lab entry Slip #{$slipNo} ({$ptName}).");
+        } elseif ($action === 'mark_share_paid' || $action === 'mark_dr_share_paid') {
+            $isDr = ($action === 'mark_dr_share_paid');
             $eid = (int)($_POST['entry_id'] ?? 0);
             $row = db_fetch_one("SELECT * FROM lab_test_entries WHERE id = ? AND is_deleted = 0", [$eid], 'i');
             if (!$row) {
                 throw new RuntimeException('Lab entry not found.');
             }
-            db_exec("UPDATE lab_test_entries SET share_paid = 1 WHERE id = ?", [$eid], 'i');
-            audit_log('LAB_SHARE_PAID', 'laboratory', $eid, (string)$row['slip_no'], null, ['ref_share' => (float)$row['share_amount']]);
-            set_flash('success', "Ref By Share (" . format_money($row['share_amount']) . ") marked Paid & deducted from Cash for Slip #{$row['slip_no']}.");
-        } elseif ($action === 'mark_dr_share_paid') {
-            $eid = (int)($_POST['entry_id'] ?? 0);
-            $row = db_fetch_one("SELECT * FROM lab_test_entries WHERE id = ? AND is_deleted = 0", [$eid], 'i');
-            if (!$row) {
-                throw new RuntimeException('Lab entry not found.');
+            $amtCol = $isDr ? 'dr_share_amount' : 'share_amount';
+            $flagCol = $isDr ? 'dr_share_paid' : 'share_paid';
+            $shareLabel = $isDr ? 'Doctor Share' : 'Ref By Share';
+            $partyName = trim((string)($row[$isDr ? 'dr_name' : 'ref_by'] ?? '')) ?: ($isDr ? 'Doctor' : 'Referral');
+            $shareVal = round((float)($row[$amtCol] ?? 0), 2);
+            if ($shareVal <= 0.009) {
+                throw new RuntimeException("No {$shareLabel} amount set on Slip #{$row['slip_no']}.");
             }
-            db_exec("UPDATE lab_test_entries SET dr_share_paid = 1 WHERE id = ?", [$eid], 'i');
-            audit_log('LAB_DR_SHARE_PAID', 'laboratory', $eid, (string)$row['slip_no'], null, ['dr_share' => (float)($row['dr_share_amount'] ?? 0)]);
-            set_flash('success', "Doctor Share (" . format_money($row['dr_share_amount'] ?? 0) . ") marked Paid & deducted from Cash for Slip #{$row['slip_no']}.");
+            if ((int)($row[$flagCol] ?? 0) !== 0) {
+                throw new RuntimeException("{$shareLabel} is already marked paid/settled for Slip #{$row['slip_no']}.");
+            }
+            $payModeRaw = (string)($_POST['pay_mode'] ?? 'Paid');
+            $payMode = in_array($payModeRaw, ['Paid', 'Online'], true) ? $payModeRaw : 'Paid';
+            $payDate = bbms_parse_date((string)($_POST['pay_date'] ?? ''), $todayStr) ?: $todayStr;
+            $sameDayShift = ($row['entry_date'] === $payDate)
+                && ($payDate !== $todayStr || !$openShift || (int)($row['shift_id'] ?? 0) === (int)$openShift['id'])
+                && ($payMode === 'Paid');
+
+            db_begin();
+            try {
+                if ($sameDayShift) {
+                    db_exec("UPDATE lab_test_entries SET {$flagCol} = 1 WHERE id = ?", [$eid], 'i');
+                } else {
+                    // Past date / closed shift / Online: keep original date's closing cash untouched and log payout on $payDate.
+                    $notePart = "{$shareLabel} " . format_money($shareVal) . " paid on " . format_date($payDate) . " (" . ($payMode === 'Online' ? 'Online' : 'Cash') . ")";
+                    $mergedNotes = trim((string)($row['notes'] ?? ''));
+                    $mergedNotes = mb_substr($mergedNotes !== '' ? ($mergedNotes . ' | ' . $notePart) : $notePart, 0, 250);
+                    db_exec("UPDATE lab_test_entries SET {$flagCol} = 2, notes = ? WHERE id = ?", [$mergedNotes, $eid], 'si');
+                    $expShiftId = ($payDate === $todayStr && $openShift) ? (int)$openShift['id'] : null;
+                    $expDt = ($payDate === $todayStr) ? date('Y-m-d H:i:s') : ($payDate . ' ' . date('H:i:s'));
+                    $expDesc = mb_substr("{$shareLabel} Payout — {$partyName} (Slip #{$row['slip_no']} " . format_date($row['entry_date']) . " | {$row['patient_name']})", 0, 240);
+                    db_insert(
+                        "INSERT INTO lab_expenses (expense_date, expense_datetime, shift_id, description, amount, payment_status, created_by)
+                         VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        [$payDate, $expDt, $expShiftId, $expDesc, $shareVal, $payMode, $uid]
+                    );
+                }
+                db_commit();
+            } catch (Throwable $ex) {
+                db_rollback();
+                throw $ex;
+            }
+            audit_log($isDr ? 'LAB_DR_SHARE_PAID' : 'LAB_SHARE_PAID', 'laboratory', $eid, (string)$row['slip_no'], null, [
+                'share' => $shareVal,
+                'mode' => $payMode,
+                'pay_date' => $payDate,
+                'same_window' => $sameDayShift,
+            ]);
+            set_flash(
+                'success',
+                "{$shareLabel} (" . format_money($shareVal) . " {$payMode}) for Slip #{$row['slip_no']} "
+                . ($sameDayShift ? 'marked Paid & deducted from this sheet.' : ('settled & deducted from ' . format_date($payDate) . ' Lab Expense (original sheet cash preserved).'))
+            );
         } elseif ($action === 'void_lab_entry') {
             $eid = (int)($_POST['entry_id'] ?? 0);
             db_exec("UPDATE lab_test_entries SET is_deleted = 1 WHERE id = ?", [$eid], 'i');
@@ -178,13 +330,77 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             );
             audit_log('LAB_EXPENSE_ADDED', 'laboratory', $expId, $desc, null, ['amount' => $amt, 'status' => $payStat]);
             set_flash('success', "Lab Expense added ({$desc}: " . format_money($amt) . " [{$payStat}]).");
+        } elseif ($action === 'edit_lab_expense') {
+            $expId = (int)($_POST['expense_id'] ?? 0);
+            $oldExp = db_fetch_one("SELECT * FROM lab_expenses WHERE id = ? AND is_deleted = 0", [$expId], 'i');
+            if (!$oldExp) {
+                throw new RuntimeException('Lab expense not found.');
+            }
+            $desc = trim((string)($_POST['expense_desc'] ?? ''));
+            $amt = round((float)($_POST['expense_amount'] ?? 0), 2);
+            $expStatusRaw = (string)($_POST['expense_status'] ?? $oldExp['payment_status']);
+            $payStat = in_array($expStatusRaw, ['Paid', 'Due', 'Online', 'Settled'], true) ? $expStatusRaw : 'Paid';
+            if ($desc === '' || $amt <= 0) {
+                throw new RuntimeException('Please enter a valid expense description and amount.');
+            }
+            db_exec(
+                "UPDATE lab_expenses SET description = ?, amount = ?, payment_status = ? WHERE id = ?",
+                [$desc, $amt, $payStat, $expId],
+                'sdsi'
+            );
+            audit_log('LAB_EXPENSE_EDITED', 'laboratory', $expId, $desc, json_encode($oldExp), ['amount' => $amt, 'status' => $payStat]);
+            set_flash('success', "Updated Lab Expense ({$desc}: " . format_money($amt) . ").");
         } elseif ($action === 'mark_lab_expense_paid') {
             $expId = (int)($_POST['expense_id'] ?? 0);
-            db_exec("UPDATE lab_expenses SET payment_status = 'Paid' WHERE id = ? AND is_deleted = 0", [$expId], 'i');
-            set_flash('success', 'Lab Expense marked Paid.');
+            $expRow = db_fetch_one("SELECT * FROM lab_expenses WHERE id = ? AND is_deleted = 0", [$expId], 'i');
+            if (!$expRow) {
+                throw new RuntimeException('Lab expense not found.');
+            }
+            if (($expRow['payment_status'] ?? '') !== 'Due') {
+                throw new RuntimeException('This expense is not marked Due.');
+            }
+            $payModeRaw = (string)($_POST['pay_mode'] ?? 'Paid');
+            $payMode = in_array($payModeRaw, ['Paid', 'Online'], true) ? $payModeRaw : 'Paid';
+            $payDate = bbms_parse_date((string)($_POST['pay_date'] ?? ''), $todayStr) ?: $todayStr;
+            $sameDayShift = ($expRow['expense_date'] === $payDate)
+                && ($payDate !== $todayStr || !$openShift || (int)($expRow['shift_id'] ?? 0) === (int)$openShift['id']);
+
+            db_begin();
+            try {
+                if ($sameDayShift) {
+                    db_exec("UPDATE lab_expenses SET payment_status = ? WHERE id = ?", [$payMode, $expId], 'si');
+                } else {
+                    $descNote = mb_substr(trim((string)$expRow['description']) . " [Settled on " . format_date($payDate) . " via " . ($payMode === 'Online' ? 'Online' : 'Cash') . "]", 0, 240);
+                    db_exec("UPDATE lab_expenses SET payment_status = 'Settled', description = ? WHERE id = ?", [$descNote, $expId], 'si');
+                    $expShiftId = ($payDate === $todayStr && $openShift) ? (int)$openShift['id'] : null;
+                    $expDt = ($payDate === $todayStr) ? date('Y-m-d H:i:s') : ($payDate . ' ' . date('H:i:s'));
+                    $newDesc = mb_substr("Due Expense Paid (" . format_date($expRow['expense_date']) . "): " . (string)$expRow['description'], 0, 240);
+                    db_insert(
+                        "INSERT INTO lab_expenses (expense_date, expense_datetime, shift_id, description, amount, payment_status, created_by)
+                         VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        [$payDate, $expDt, $expShiftId, $newDesc, (float)$expRow['amount'], $payMode, $uid]
+                    );
+                }
+                db_commit();
+            } catch (Throwable $ex) {
+                db_rollback();
+                throw $ex;
+            }
+            audit_log('LAB_EXPENSE_PAID', 'laboratory', $expId, (string)$expRow['description'], null, [
+                'mode' => $payMode,
+                'pay_date' => $payDate,
+                'same_window' => $sameDayShift,
+            ]);
+            set_flash(
+                'success',
+                "Lab Expense '{$expRow['description']}' (" . format_money($expRow['amount']) . " {$payMode}) "
+                . ($sameDayShift ? 'marked Paid.' : ('settled on ' . format_date($payDate) . ' (original sheet cash preserved).'))
+            );
         } elseif ($action === 'void_lab_expense') {
             $expId = (int)($_POST['expense_id'] ?? 0);
+            $oldExp = db_fetch_one("SELECT description, amount FROM lab_expenses WHERE id = ? AND is_deleted = 0", [$expId], 'i');
             db_exec("UPDATE lab_expenses SET is_deleted = 1 WHERE id = ?", [$expId], 'i');
+            audit_log('LAB_EXPENSE_VOIDED', 'laboratory', $expId, (string)($oldExp['description'] ?? ''));
             set_flash('info', 'Lab Expense removed.');
         }
     } catch (Throwable $e) {
@@ -416,7 +632,9 @@ include __DIR__ . '/../includes/layout_start.php';
         <span><i class="bi bi-table text-primary me-2"></i>Lab Tests &amp; Procedures Sheet (<?= count($entries) ?> Entries)</span>
         <div class="d-flex align-items-center gap-2">
             <a href="<?= e(url('pages/lab_history.php')) ?>" class="btn btn-sm btn-outline-primary py-0 px-2 bbms-no-print" id="btnLabHistoryCard"><i class="bi bi-clock-history me-1"></i>History</a>
+            <?php $ltNetInHand = round((float)$lt['received_amount'] - (float)$lt['share_paid'] - (float)($lt['dr_share_paid'] ?? 0), 2); ?>
             <span class="badge bg-primary-subtle text-primary">Received: <?= format_money($lt['received_amount']) ?></span>
+            <span class="badge bg-success-subtle text-success border border-success-subtle">Net (In Hand): <?= format_money($ltNetInHand) ?></span>
         </div>
     </div>
     <div class="table-responsive">
@@ -431,29 +649,46 @@ include __DIR__ . '/../includes/layout_start.php';
                     <th class="text-start">DR Name</th>
                     <th class="text-end">Total Fee</th>
                     <th>Paid / Due</th>
+                    <th class="text-end">Received</th>
                     <th class="text-end">Share (Ref)</th>
                     <th class="text-end">Dr Share</th>
-                    <th class="text-end">Received Amount</th>
-                    <?php if (!$isClosedShiftReadOnly): ?><th class="bbms-no-print" style="width:145px;">Action</th><?php endif; ?>
+                    <th class="text-end">Net (In Hand)</th>
+                    <?php if (!$isClosedShiftReadOnly): ?><th class="bbms-no-print" style="width:175px;">Action</th><?php endif; ?>
                 </tr>
             </thead>
             <tbody>
                 <?php foreach ($entries as $r):
                     $hasDue = (float)$r['due_amount'] > 0.009;
-                    $hasUnpaidShare = (float)$r['share_amount'] > 0.009 && empty($r['share_paid']);
+                    $shState = (int)($r['share_paid'] ?? 0);
+                    $hasUnpaidShare = (float)$r['share_amount'] > 0.009 && $shState === 0;
                     $drShareVal = (float)($r['dr_share_amount'] ?? 0);
-                    $hasUnpaidDrShare = $drShareVal > 0.009 && empty($r['dr_share_paid']);
+                    $dshState = (int)($r['dr_share_paid'] ?? 0);
+                    $hasUnpaidDrShare = $drShareVal > 0.009 && $dshState === 0;
+                    $isDueRecoveryRow = str_starts_with((string)$r['slip_no'], 'DUE-') && (float)$r['total_fee'] <= 0.009;
+                    $isSettledLater = !$hasDue && (float)$r['received_amount'] <= 0.009 && (float)$r['total_fee'] > 0.009 && stripos((string)($r['notes'] ?? ''), 'Due') !== false;
+                    $hasLaterSettlementNote = $isSettledLater || $shState === 2 || $dshState === 2;
+                    $effTotalFee = ((float)$r['total_fee'] > 0) ? (float)$r['total_fee'] : ((float)$r['received_amount'] + (float)$r['due_amount']);
+                    $paidRefRow = ($shState === 1) ? (float)$r['share_amount'] : 0.0;
+                    $paidDrRow = ($dshState === 1) ? $drShareVal : 0.0;
+                    $rowNetInHand = round((float)$r['received_amount'] - $paidRefRow - $paidDrRow, 2);
                 ?>
                 <tr>
                     <td class="text-center fw-bold"><code><?= e($r['slip_no']) ?></code></td>
                     <td class="fw-semibold"><?= e($r['patient_name']) ?></td>
                     <td class="text-center text-muted"><?= e($r['age_sex'] ?: '—') ?></td>
-                    <td><?= e($r['test_procedure']) ?></td>
+                    <td>
+                        <?= e($r['test_procedure']) ?>
+                        <?php if (!empty($r['notes']) && $hasLaterSettlementNote): ?>
+                        <div class="text-muted" style="font-size:0.7rem;"><?= e($r['notes']) ?></div>
+                        <?php endif; ?>
+                    </td>
                     <td><?= e($r['ref_by'] ?: '—') ?></td>
                     <td><?= e($r['dr_name'] ?: '—') ?></td>
-                    <td class="text-end fw-semibold"><?= format_money(((float)$r['total_fee'] > 0) ? (float)$r['total_fee'] : ((float)$r['received_amount'] + (float)$r['due_amount'])) ?></td>
+                    <td class="text-end fw-semibold"><?= $isDueRecoveryRow ? '<span class="badge bg-info-subtle text-dark border">Due Recovery</span>' : format_money($effTotalFee) ?></td>
                     <td class="text-center">
-                        <?php if ($r['payment_status'] === 'Paid'): ?>
+                        <?php if ($isSettledLater): ?>
+                            <span class="badge bg-info-subtle text-dark border">Settled Later</span>
+                        <?php elseif ($r['payment_status'] === 'Paid'): ?>
                             <span class="badge bg-success-subtle text-success">Paid</span>
                         <?php elseif ($r['payment_status'] === 'Online'): ?>
                             <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">Online</span>
@@ -463,65 +698,94 @@ include __DIR__ . '/../includes/layout_start.php';
                             <span class="badge bg-warning-subtle text-dark border border-warning-subtle">Partial &bull; Due: <?= format_money($r['due_amount']) ?></span>
                         <?php endif; ?>
                     </td>
+                    <td class="text-end fw-semibold"><?= format_money($r['received_amount']) ?></td>
                     <td class="text-end <?= $hasUnpaidShare ? 'text-danger fw-semibold' : 'text-muted' ?>">
-                        <?= (float)$r['share_amount'] > 0 ? format_money($r['share_amount']) . (!empty($r['share_paid']) ? ' ✓' : '') : '—' ?>
+                        <?php if ((float)$r['share_amount'] > 0): ?><?= format_money($r['share_amount']) ?><?php if ($shState === 1): ?> ✓<?php elseif ($shState === 2): ?> <span class="badge bg-info-subtle text-dark border" style="font-size:0.65rem;">Settled Later</span><?php endif; ?><?php else: ?>—<?php endif; ?>
                     </td>
                     <td class="text-end <?= $hasUnpaidDrShare ? 'text-danger fw-semibold' : 'text-muted' ?>">
-                        <?= $drShareVal > 0 ? format_money($drShareVal) . (!empty($r['dr_share_paid']) ? ' ✓' : '') : '—' ?>
+                        <?php if ($drShareVal > 0): ?><?= format_money($drShareVal) ?><?php if ($dshState === 1): ?> ✓<?php elseif ($dshState === 2): ?> <span class="badge bg-info-subtle text-dark border" style="font-size:0.65rem;">Settled Later</span><?php endif; ?><?php else: ?>—<?php endif; ?>
                     </td>
-                    <td class="text-end fw-bold text-success"><?= format_money($r['received_amount']) ?></td>
+                    <td class="text-end fw-bold text-success"><?= format_money($rowNetInHand) ?></td>
                     <?php if (!$isClosedShiftReadOnly): ?>
                     <td class="text-end bbms-no-print">
                         <div class="d-inline-flex gap-1 align-items-center flex-wrap justify-content-end">
                             <?php if ($hasDue): ?>
-                            <form method="post" class="d-inline">
-                                <?= csrf_field() ?>
-                                <input type="hidden" name="action" value="collect_lab_due">
-                                <input type="hidden" name="entry_id" value="<?= (int)$r['id'] ?>">
-                                <input type="hidden" name="ret_date" value="<?= e($viewDate) ?>">
-                                <input type="hidden" name="ret_scope" value="<?= $useShiftScope ? 'shift' : 'day' ?>">
-                                <input type="hidden" name="ret_shift_id" value="<?= (int)($scopeShiftId ?? 0) ?>">
-                                <button type="submit" class="btn btn-sm btn-outline-primary py-0 px-1" title="Collect Due"><i class="bi bi-cash"></i></button>
-                            </form>
+                            <button type="button"
+                                    class="btn btn-sm btn-primary py-0 px-2 text-nowrap lr-btn-collect"
+                                    data-id="<?= (int)$r['id'] ?>"
+                                    data-slip="<?= e($r['slip_no']) ?>"
+                                    data-patient="<?= e($r['patient_name']) ?>"
+                                    data-test="<?= e($r['test_procedure']) ?>"
+                                    data-entry-date="<?= e($r['entry_date']) ?>"
+                                    data-entry-date-disp="<?= e(format_date($r['entry_date'])) ?>"
+                                    data-due="<?= e(number_format((float)$r['due_amount'], 2, '.', '')) ?>"
+                                    title="Safely Collect Remaining Due (with Confirmation)">
+                                <i class="bi bi-cash-coin me-1"></i>Collect
+                            </button>
                             <?php endif; ?>
                             <?php if ($hasUnpaidShare): ?>
-                            <form method="post" class="d-inline">
-                                <?= csrf_field() ?>
-                                <input type="hidden" name="action" value="mark_share_paid">
-                                <input type="hidden" name="entry_id" value="<?= (int)$r['id'] ?>">
-                                <input type="hidden" name="ret_date" value="<?= e($viewDate) ?>">
-                                <input type="hidden" name="ret_scope" value="<?= $useShiftScope ? 'shift' : 'day' ?>">
-                                <input type="hidden" name="ret_shift_id" value="<?= (int)($scopeShiftId ?? 0) ?>">
-                                <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-1 text-nowrap" title="Mark Ref By Share Paid">Pay Ref</button>
-                            </form>
+                            <button type="button"
+                                    class="btn btn-sm btn-outline-danger py-0 px-1 text-nowrap lr-btn-confirm-action"
+                                    data-action="mark_share_paid"
+                                    data-entry-id="<?= (int)$r['id'] ?>"
+                                    data-entry-date="<?= e($r['entry_date']) ?>"
+                                    data-entry-date-disp="<?= e(format_date($r['entry_date'])) ?>"
+                                    data-title="Confirm Ref By Share Payment"
+                                    data-desc="Pay Ref By Share <?= e(format_money($r['share_amount'])) ?> (<?= e($r['ref_by'] ?: 'Referral') ?>) for Slip #<?= e($r['slip_no']) ?> (<?= e($r['patient_name']) ?>)?"
+                                    data-btn-label="Confirm Pay Ref"
+                                    data-btn-class="btn-danger"
+                                    title="Mark Ref By Share Paid">Pay Ref</button>
                             <?php endif; ?>
                             <?php if ($hasUnpaidDrShare): ?>
-                            <form method="post" class="d-inline">
-                                <?= csrf_field() ?>
-                                <input type="hidden" name="action" value="mark_dr_share_paid">
-                                <input type="hidden" name="entry_id" value="<?= (int)$r['id'] ?>">
-                                <input type="hidden" name="ret_date" value="<?= e($viewDate) ?>">
-                                <input type="hidden" name="ret_scope" value="<?= $useShiftScope ? 'shift' : 'day' ?>">
-                                <input type="hidden" name="ret_shift_id" value="<?= (int)($scopeShiftId ?? 0) ?>">
-                                <button type="submit" class="btn btn-sm btn-outline-warning text-dark py-0 px-1 text-nowrap" title="Mark Doctor Share Paid">Pay Dr</button>
-                            </form>
+                            <button type="button"
+                                    class="btn btn-sm btn-outline-warning text-dark py-0 px-1 text-nowrap lr-btn-confirm-action"
+                                    data-action="mark_dr_share_paid"
+                                    data-entry-id="<?= (int)$r['id'] ?>"
+                                    data-entry-date="<?= e($r['entry_date']) ?>"
+                                    data-entry-date-disp="<?= e(format_date($r['entry_date'])) ?>"
+                                    data-title="Confirm Doctor Share Payment"
+                                    data-desc="Pay Doctor Share <?= e(format_money($drShareVal)) ?> (<?= e($r['dr_name'] ?: 'Doctor') ?>) for Slip #<?= e($r['slip_no']) ?> (<?= e($r['patient_name']) ?>)?"
+                                    data-btn-label="Confirm Pay Dr"
+                                    data-btn-class="btn-warning text-dark"
+                                    title="Mark Doctor Share Paid">Pay Dr</button>
                             <?php endif; ?>
-                            <form method="post" class="d-inline" onsubmit="return confirm('Remove this lab entry?');">
-                                <?= csrf_field() ?>
-                                <input type="hidden" name="action" value="void_lab_entry">
-                                <input type="hidden" name="entry_id" value="<?= (int)$r['id'] ?>">
-                                <input type="hidden" name="ret_date" value="<?= e($viewDate) ?>">
-                                <input type="hidden" name="ret_scope" value="<?= $useShiftScope ? 'shift' : 'day' ?>">
-                                <input type="hidden" name="ret_shift_id" value="<?= (int)($scopeShiftId ?? 0) ?>">
-                                <button type="submit" class="btn btn-sm btn-outline-secondary py-0 px-1" title="Delete"><i class="bi bi-x"></i></button>
-                            </form>
+                            <button type="button"
+                                    class="btn btn-sm btn-outline-dark py-0 px-1 lr-btn-edit-entry"
+                                    data-id="<?= (int)$r['id'] ?>"
+                                    data-slip="<?= e($r['slip_no']) ?>"
+                                    data-patient="<?= e($r['patient_name']) ?>"
+                                    data-agesex="<?= e($r['age_sex']) ?>"
+                                    data-test="<?= e($r['test_procedure']) ?>"
+                                    data-refby="<?= e($r['ref_by']) ?>"
+                                    data-drname="<?= e($r['dr_name']) ?>"
+                                    data-status="<?= e($r['payment_status']) ?>"
+                                    data-total="<?= e(number_format((float)$r['total_fee'], 2, '.', '')) ?>"
+                                    data-received="<?= e(number_format((float)$r['received_amount'], 2, '.', '')) ?>"
+                                    data-due="<?= e(number_format((float)$r['due_amount'], 2, '.', '')) ?>"
+                                    data-share="<?= e(number_format((float)$r['share_amount'], 2, '.', '')) ?>"
+                                    data-share-paid="<?= $shState ?>"
+                                    data-drshare="<?= e(number_format($drShareVal, 2, '.', '')) ?>"
+                                    data-drshare-paid="<?= $dshState ?>"
+                                    data-notes="<?= e($r['notes'] ?? '') ?>"
+                                    title="Edit Lab Entry">
+                                <i class="bi bi-pencil-square"></i>
+                            </button>
+                            <button type="button"
+                                    class="btn btn-sm btn-outline-danger py-0 px-1 lr-btn-delete"
+                                    data-action="void_lab_entry"
+                                    data-id-name="entry_id"
+                                    data-id-val="<?= (int)$r['id'] ?>"
+                                    data-summary="Slip #<?= e($r['slip_no']) ?> — <?= e($r['patient_name']) ?> (<?= e($r['test_procedure']) ?> | Received: <?= e(format_money($r['received_amount'])) ?> | Due: <?= e(format_money($r['due_amount'])) ?>)"
+                                    title="Safe Delete Lab Entry">
+                                <i class="bi bi-trash"></i>
+                            </button>
                         </div>
                     </td>
                     <?php endif; ?>
                 </tr>
                 <?php endforeach; ?>
                 <?php if (empty($entries)): ?>
-                <tr><td colspan="<?= $isClosedShiftReadOnly ? 11 : 12 ?>" class="text-center text-muted py-4">No lab entries recorded for this period yet.</td></tr>
+                <tr><td colspan="<?= $isClosedShiftReadOnly ? 12 : 13 ?>" class="text-center text-muted py-4">No lab entries recorded for this period yet.</td></tr>
                 <?php endif; ?>
             </tbody>
             <tfoot class="table-light fw-bold">
@@ -529,9 +793,10 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td colspan="6" class="text-end">Totals:</td>
                     <td class="text-end"><?= format_money($lt['total_fee']) ?></td>
                     <td class="text-center text-primary">Due: <?= format_money($lt['due_amount']) ?></td>
+                    <td class="text-end"><?= format_money($lt['received_amount']) ?></td>
                     <td class="text-end text-danger"><?= format_money($lt['share_total']) ?></td>
                     <td class="text-end text-danger"><?= format_money($lt['dr_share_total'] ?? 0) ?></td>
-                    <td class="text-end text-success"><?= format_money($lt['received_amount']) ?></td>
+                    <td class="text-end text-success"><?= format_money($ltNetInHand) ?></td>
                     <?php if (!$isClosedShiftReadOnly): ?><td class="bbms-no-print"></td><?php endif; ?>
                 </tr>
             </tfoot>
@@ -569,6 +834,7 @@ include __DIR__ . '/../includes/layout_start.php';
                             <option value="Paid">Paid</option>
                             <option value="Due">Due (دینے ہیں)</option>
                             <option value="Online">Online</option>
+                            <option value="Settled">Settled Later</option>
                         </select>
                     </div>
                     <div class="col-12 col-md-2">
@@ -584,7 +850,7 @@ include __DIR__ . '/../includes/layout_start.php';
                                 <th>Expense</th>
                                 <th class="text-center">Paid / Due</th>
                                 <th class="text-end">Amount</th>
-                                <?php if (!$isClosedShiftReadOnly): ?><th class="bbms-no-print text-end" style="width:95px;">Action</th><?php endif; ?>
+                                <?php if (!$isClosedShiftReadOnly): ?><th class="bbms-no-print text-end" style="width:130px;">Action</th><?php endif; ?>
                             </tr>
                         </thead>
                         <tbody>
@@ -596,6 +862,8 @@ include __DIR__ . '/../includes/layout_start.php';
                                     <span class="badge bg-danger-subtle text-danger">Due (دینے ہیں)</span>
                                     <?php elseif ($le['payment_status'] === 'Online'): ?>
                                     <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">Online</span>
+                                    <?php elseif ($le['payment_status'] === 'Settled'): ?>
+                                    <span class="badge bg-info-subtle text-dark border">Settled Later</span>
                                     <?php else: ?>
                                     <span class="badge bg-success-subtle text-success">Paid</span>
                                     <?php endif; ?>
@@ -603,26 +871,39 @@ include __DIR__ . '/../includes/layout_start.php';
                                 <td class="text-end fw-bold text-danger"><?= format_money($le['amount']) ?></td>
                                 <?php if (!$isClosedShiftReadOnly): ?>
                                 <td class="text-end bbms-no-print">
-                                    <?php if ($le['payment_status'] === 'Due'): ?>
-                                    <form method="post" class="d-inline">
-                                        <?= csrf_field() ?>
-                                        <input type="hidden" name="action" value="mark_lab_expense_paid">
-                                        <input type="hidden" name="expense_id" value="<?= (int)$le['id'] ?>">
-                                        <input type="hidden" name="ret_date" value="<?= e($viewDate) ?>">
-                                        <input type="hidden" name="ret_scope" value="<?= $useShiftScope ? 'shift' : 'day' ?>">
-                                        <input type="hidden" name="ret_shift_id" value="<?= (int)($scopeShiftId ?? 0) ?>">
-                                        <button type="submit" class="btn btn-sm btn-outline-success py-0 px-1" title="Mark Paid">Paid</button>
-                                    </form>
-                                    <?php endif; ?>
-                                    <form method="post" class="d-inline" onsubmit="return confirm('Remove this lab expense?');">
-                                        <?= csrf_field() ?>
-                                        <input type="hidden" name="action" value="void_lab_expense">
-                                        <input type="hidden" name="expense_id" value="<?= (int)$le['id'] ?>">
-                                        <input type="hidden" name="ret_date" value="<?= e($viewDate) ?>">
-                                        <input type="hidden" name="ret_scope" value="<?= $useShiftScope ? 'shift' : 'day' ?>">
-                                        <input type="hidden" name="ret_shift_id" value="<?= (int)($scopeShiftId ?? 0) ?>">
-                                        <button type="submit" class="btn btn-sm btn-outline-secondary py-0 px-1" title="Delete"><i class="bi bi-x"></i></button>
-                                    </form>
+                                    <div class="d-inline-flex gap-1 align-items-center justify-content-end">
+                                        <?php if ($le['payment_status'] === 'Due'): ?>
+                                        <button type="button"
+                                                class="btn btn-sm btn-outline-success py-0 px-1 lr-btn-confirm-action"
+                                                data-action="mark_lab_expense_paid"
+                                                data-expense-id="<?= (int)$le['id'] ?>"
+                                                data-entry-date="<?= e($le['expense_date']) ?>"
+                                                data-entry-date-disp="<?= e(format_date($le['expense_date'])) ?>"
+                                                data-title="Confirm Lab Expense Payment"
+                                                data-desc="Pay Lab Expense '<?= e($le['description']) ?>' (<?= e(format_money($le['amount'])) ?>)?"
+                                                data-btn-label="Confirm Paid"
+                                                data-btn-class="btn-success"
+                                                title="Mark Paid">Paid</button>
+                                        <?php endif; ?>
+                                        <button type="button"
+                                                class="btn btn-sm btn-outline-dark py-0 px-1 lr-btn-edit-expense"
+                                                data-id="<?= (int)$le['id'] ?>"
+                                                data-desc="<?= e($le['description']) ?>"
+                                                data-amount="<?= e(number_format((float)$le['amount'], 2, '.', '')) ?>"
+                                                data-status="<?= e($le['payment_status']) ?>"
+                                                title="Edit Lab Expense">
+                                            <i class="bi bi-pencil-square"></i>
+                                        </button>
+                                        <button type="button"
+                                                class="btn btn-sm btn-outline-danger py-0 px-1 lr-btn-delete"
+                                                data-action="void_lab_expense"
+                                                data-id-name="expense_id"
+                                                data-id-val="<?= (int)$le['id'] ?>"
+                                                data-summary="Expense: <?= e($le['description']) ?> — <?= e(format_money($le['amount'])) ?> (<?= e($le['payment_status']) ?>)"
+                                                title="Safe Delete Expense">
+                                            <i class="bi bi-trash"></i>
+                                        </button>
+                                    </div>
                                 </td>
                                 <?php endif; ?>
                             </tr>
@@ -744,6 +1025,270 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
 </div>
 
+<?php if (!$isClosedShiftReadOnly): ?>
+<!-- Safe Collect Due Modal (records recovery in Today's Cash/Shift without altering past date sheets!) -->
+<div class="modal fade bbms-no-print" id="lrCollectDueModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <form method="post" class="modal-content">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="collect_lab_due">
+            <input type="hidden" name="entry_id" id="cdEntryId" value="">
+            <input type="hidden" name="ret_date" value="<?= e($viewDate) ?>">
+            <input type="hidden" name="ret_scope" value="<?= $useShiftScope ? 'shift' : 'day' ?>">
+            <input type="hidden" name="ret_shift_id" value="<?= (int)($scopeShiftId ?? 0) ?>">
+            <div class="modal-header py-2 bg-primary text-white">
+                <h6 class="modal-title fw-bold mb-0"><i class="bi bi-cash-coin me-1"></i>Collect Patient Lab Due (وصولی بقایا)</h6>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body small">
+                <div class="alert alert-light border py-2 mb-2">
+                    <div><strong>Patient:</strong> <span id="cdPatientName"></span> (Slip #<span id="cdSlipNo"></span>)</div>
+                    <div><strong>Test:</strong> <span id="cdTestName"></span> &bull; <strong>Entry Date:</strong> <span id="cdOrigDateDisp"></span></div>
+                </div>
+                <div class="alert alert-info py-2 mb-3 d-none" id="cdPastDateNotice">
+                    <i class="bi bi-shield-check me-1"></i>
+                    <strong>Past Date / Shift Protection:</strong> Original date (<span id="cdOrigDateDisp2"></span>) cash total stays <strong>locked</strong>; this collection will be added to <strong>Today&rsquo;s (<?= e(format_date($todayStr)) ?>)</strong> cash/shift!
+                </div>
+                <div class="row g-2">
+                    <div class="col-6">
+                        <label class="form-label fw-semibold mb-1">Amount to Collect (PKR) *</label>
+                        <input type="number" step="0.01" min="0.01" name="collect_amount" id="cdAmount" class="form-control form-control-sm fw-bold" required>
+                    </div>
+                    <div class="col-6">
+                        <label class="form-label fw-semibold mb-1">Payment Mode *</label>
+                        <select name="collect_mode" id="cdMode" class="form-select form-select-sm" data-no-search="1">
+                            <option value="Paid">Cash (نقد)</option>
+                            <option value="Online">Online (آن لائن)</option>
+                        </select>
+                    </div>
+                    <div class="col-12">
+                        <label class="form-label fw-semibold mb-1">Collection Date (DD/MM/YYYY) *</label>
+                        <input type="text" name="collect_date" id="cdDate" data-pk-date="1" class="form-control form-control-sm" value="<?= e(date('d/m/Y', strtotime($todayStr))) ?>" required>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer py-2">
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="submit" class="btn btn-sm btn-primary fw-semibold"><i class="bi bi-check2-circle me-1"></i>Confirm Collection</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Safe Edit Lab Entry Modal -->
+<div class="modal fade bbms-no-print" id="lrEditEntryModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered">
+        <form method="post" class="modal-content">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="edit_lab_entry">
+            <input type="hidden" name="entry_id" id="eeEntryId" value="">
+            <input type="hidden" name="ret_date" value="<?= e($viewDate) ?>">
+            <input type="hidden" name="ret_scope" value="<?= $useShiftScope ? 'shift' : 'day' ?>">
+            <input type="hidden" name="ret_shift_id" value="<?= (int)($scopeShiftId ?? 0) ?>">
+            <div class="modal-header py-2 bg-dark text-white">
+                <h6 class="modal-title fw-bold mb-0"><i class="bi bi-pencil-square me-1"></i>Edit Lab Entry (ترمیم انٹری)</h6>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body small">
+                <div class="row g-2">
+                    <div class="col-4 col-md-2">
+                        <label class="form-label fw-semibold mb-1">Slip No *</label>
+                        <input type="text" name="slip_no" id="eeSlipNo" class="form-control form-control-sm fw-bold" required>
+                    </div>
+                    <div class="col-8 col-md-6">
+                        <label class="form-label fw-semibold mb-1">Pt Name *</label>
+                        <input type="text" name="patient_name" id="eePatientName" class="form-control form-control-sm" required>
+                    </div>
+                    <div class="col-12 col-md-4">
+                        <label class="form-label fw-semibold mb-1">Age / Sex</label>
+                        <input type="text" name="age_sex" id="eeAgeSex" class="form-control form-control-sm" placeholder="e.g. 26 Y F">
+                    </div>
+                    <div class="col-12 col-md-6">
+                        <label class="form-label fw-semibold mb-1">Test / Procedure *</label>
+                        <input type="text" name="test_procedure" id="eeTestProc" class="form-control form-control-sm" required>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label fw-semibold mb-1">Ref By</label>
+                        <input type="text" name="ref_by" id="eeRefBy" class="form-control form-control-sm">
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label fw-semibold mb-1">DR Name</label>
+                        <input type="text" name="dr_name" id="eeDrName" class="form-control form-control-sm">
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label fw-semibold mb-1">Payment Status *</label>
+                        <select name="payment_status" id="eeStatus" class="form-select form-select-sm" data-no-search="1">
+                            <option value="Paid">Paid (نقد)</option>
+                            <option value="Due">Due (لینے ہیں)</option>
+                            <option value="Online">Online (آن لائن)</option>
+                            <option value="Partial">Partial (نقد + بقایا)</option>
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label fw-semibold mb-1">Total Fee</label>
+                        <input type="number" step="0.01" min="0" name="total_fee" id="eeTotalFee" class="form-control form-control-sm fw-bold">
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label fw-semibold mb-1">Received Amt</label>
+                        <input type="number" step="0.01" min="0" name="received_amount" id="eeReceived" class="form-control form-control-sm fw-bold text-success">
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label fw-semibold mb-1">Due Amt</label>
+                        <input type="number" step="0.01" min="0" name="due_amount" id="eeDue" class="form-control form-control-sm fw-bold text-primary">
+                    </div>
+                    <div class="col-6 col-md-4">
+                        <label class="form-label fw-semibold mb-1">Share (Ref By)</label>
+                        <div class="input-group input-group-sm">
+                            <input type="number" step="0.01" min="0" name="share_amount" id="eeShare" class="form-control">
+                            <select name="share_paid" id="eeSharePaid" class="form-select" data-no-search="1" style="max-width:135px;">
+                                <option value="0">Unpaid (Due)</option>
+                                <option value="1">Paid This Shift</option>
+                                <option value="2">Settled Later</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="col-6 col-md-4">
+                        <label class="form-label fw-semibold mb-1">Doctor Share</label>
+                        <div class="input-group input-group-sm">
+                            <input type="number" step="0.01" min="0" name="dr_share_amount" id="eeDrShare" class="form-control">
+                            <select name="dr_share_paid" id="eeDrSharePaid" class="form-select" data-no-search="1" style="max-width:135px;">
+                                <option value="0">Unpaid (Due)</option>
+                                <option value="1">Paid This Shift</option>
+                                <option value="2">Settled Later</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="col-12 col-md-4">
+                        <label class="form-label fw-semibold mb-1">Note</label>
+                        <input type="text" name="notes" id="eeNotes" class="form-control form-control-sm" placeholder="Optional note">
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer py-2">
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="submit" class="btn btn-sm btn-dark fw-semibold"><i class="bi bi-save me-1"></i>Save Changes</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Safe Edit Lab Expense Modal -->
+<div class="modal fade bbms-no-print" id="lrEditExpenseModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <form method="post" class="modal-content">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="edit_lab_expense">
+            <input type="hidden" name="expense_id" id="exEditId" value="">
+            <input type="hidden" name="ret_date" value="<?= e($viewDate) ?>">
+            <input type="hidden" name="ret_scope" value="<?= $useShiftScope ? 'shift' : 'day' ?>">
+            <input type="hidden" name="ret_shift_id" value="<?= (int)($scopeShiftId ?? 0) ?>">
+            <div class="modal-header py-2 bg-dark text-white">
+                <h6 class="modal-title fw-bold mb-0"><i class="bi bi-pencil-square me-1"></i>Edit Lab Expense</h6>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body small">
+                <div class="mb-2">
+                    <label class="form-label fw-semibold mb-1">Description *</label>
+                    <input type="text" name="expense_desc" id="exEditDesc" class="form-control form-control-sm" required>
+                </div>
+                <div class="row g-2">
+                    <div class="col-6">
+                        <label class="form-label fw-semibold mb-1">Amount (PKR) *</label>
+                        <input type="number" step="0.01" min="1" name="expense_amount" id="exEditAmt" class="form-control form-control-sm fw-bold" required>
+                    </div>
+                    <div class="col-6">
+                        <label class="form-label fw-semibold mb-1">Paid / Due</label>
+                        <select name="expense_status" id="exEditStatus" class="form-select form-select-sm" data-no-search="1">
+                            <option value="Paid">Paid</option>
+                            <option value="Due">Due (دینے ہیں)</option>
+                            <option value="Online">Online</option>
+                            <option value="Settled">Settled Later</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer py-2">
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="submit" class="btn btn-sm btn-dark fw-semibold"><i class="bi bi-save me-1"></i>Save Expense</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Safe Share/Expense Payment Confirmation Modal -->
+<div class="modal fade bbms-no-print" id="lrConfirmActionModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <form method="post" class="modal-content">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" id="caAction" value="">
+            <input type="hidden" name="entry_id" id="caEntryId" value="">
+            <input type="hidden" name="expense_id" id="caExpenseId" value="">
+            <input type="hidden" name="ret_date" value="<?= e($viewDate) ?>">
+            <input type="hidden" name="ret_scope" value="<?= $useShiftScope ? 'shift' : 'day' ?>">
+            <input type="hidden" name="ret_shift_id" value="<?= (int)($scopeShiftId ?? 0) ?>">
+            <div class="modal-header py-2 bg-light">
+                <h6 class="modal-title fw-bold mb-0" id="caTitle">Confirm Action</h6>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body small">
+                <p class="mb-2" id="caDesc"></p>
+                <div class="row g-2">
+                    <div class="col-6">
+                        <label class="form-label fw-semibold mb-1">Payment Mode</label>
+                        <select name="pay_mode" id="caPayMode" class="form-select form-select-sm" data-no-search="1">
+                            <option value="Paid">Paid (Cash / نقد)</option>
+                            <option value="Online">Online (Bank / آن لائن)</option>
+                        </select>
+                    </div>
+                    <div class="col-6">
+                        <label class="form-label fw-semibold mb-1">Payout Date (ادائیگی کی تاریخ)</label>
+                        <input type="date" name="pay_date" id="caPayDate" class="form-control form-control-sm" value="<?= e($todayStr) ?>" required>
+                    </div>
+                </div>
+                <div class="alert alert-warning py-2 px-2 mt-2 mb-0 d-none" id="caPastDateNotice" style="font-size:0.78rem;">
+                    <i class="bi bi-shield-check me-1"></i><strong>Past-Date Cash Protection:</strong> Entry date (<span id="caOrigDate"></span>) ka purana Cash aur Net (In Hand) mehfooz rahega; yeh payout <strong>aaj (<span id="caTargetDate"></span>) ke Lab Expense</strong> mein minus hoga.
+                </div>
+            </div>
+            <div class="modal-footer py-2">
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="submit" class="btn btn-sm fw-semibold" id="caSubmitBtn">Confirm</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Safe Delete Confirmation Modal (requires explicit checkbox to prevent accidental taps) -->
+<div class="modal fade bbms-no-print" id="lrConfirmDeleteModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <form method="post" class="modal-content border-danger">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" id="delAction" value="">
+            <input type="hidden" name="" id="delIdInput" value="">
+            <input type="hidden" name="ret_date" value="<?= e($viewDate) ?>">
+            <input type="hidden" name="ret_scope" value="<?= $useShiftScope ? 'shift' : 'day' ?>">
+            <input type="hidden" name="ret_shift_id" value="<?= (int)($scopeShiftId ?? 0) ?>">
+            <div class="modal-header py-2 bg-danger text-white">
+                <h6 class="modal-title fw-bold mb-0"><i class="bi bi-exclamation-triangle-fill me-1"></i>Confirm Safe Delete (حذف کرنے کی تصدیق)</h6>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body small">
+                <div class="alert alert-danger py-2 mb-3" id="delSummary"></div>
+                <div class="form-check">
+                    <input class="form-check-input" type="checkbox" id="delConfirmChk">
+                    <label class="form-check-label fw-semibold" for="delConfirmChk">
+                        Yes, I want to delete this record (ہاں، میں یہ ریکارڈ حذف کرنا چاہتا ہوں)
+                    </label>
+                </div>
+            </div>
+            <div class="modal-footer py-2">
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="submit" class="btn btn-sm btn-danger fw-semibold" id="delSubmitBtn" disabled><i class="bi bi-trash me-1"></i>Delete Record</button>
+            </div>
+        </form>
+    </div>
+</div>
+<?php endif; ?>
+
 <?php
 $extra_scripts = '<script>
 document.addEventListener("DOMContentLoaded", function(){
@@ -809,6 +1354,189 @@ document.addEventListener("DOMContentLoaded", function(){
         if (dueIn) dueIn.addEventListener("input", recalcFromDue);
         paySel.addEventListener("change", syncPay);
         syncPay();
+    }
+
+    // Safe Collect Due Modal wiring
+    const collectModalEl = document.getElementById("lrCollectDueModal");
+    if (collectModalEl && window.bootstrap) {
+        const collectModal = new bootstrap.Modal(collectModalEl);
+        const todayIso = "' . e($todayStr) . '";
+        document.querySelectorAll(".lr-btn-collect").forEach(function(btn){
+            btn.addEventListener("click", function(){
+                document.getElementById("cdEntryId").value = btn.getAttribute("data-id") || "";
+                document.getElementById("cdSlipNo").textContent = btn.getAttribute("data-slip") || "";
+                document.getElementById("cdPatientName").textContent = btn.getAttribute("data-patient") || "";
+                document.getElementById("cdTestName").textContent = btn.getAttribute("data-test") || "";
+                const origIso = btn.getAttribute("data-entry-date") || "";
+                const origDisp = btn.getAttribute("data-entry-date-disp") || origIso;
+                document.getElementById("cdOrigDateDisp").textContent = origDisp;
+                document.getElementById("cdOrigDateDisp2").textContent = origDisp;
+                document.getElementById("cdAmount").value = btn.getAttribute("data-due") || "0";
+                const pastNotice = document.getElementById("cdPastDateNotice");
+                if (pastNotice) pastNotice.classList.toggle("d-none", origIso === todayIso);
+                collectModal.show();
+            });
+        });
+    }
+
+    // Safe Edit Lab Entry Modal wiring
+    const editEntryEl = document.getElementById("lrEditEntryModal");
+    if (editEntryEl && window.bootstrap) {
+        const editEntryModal = new bootstrap.Modal(editEntryEl);
+        const eeSt = document.getElementById("eeStatus");
+        const eeTot = document.getElementById("eeTotalFee");
+        const eeRec = document.getElementById("eeReceived");
+        const eeDue = document.getElementById("eeDue");
+        function syncEditFields() {
+            const st = eeSt.value;
+            if (st === "Paid" || st === "Online") {
+                eeDue.value = "0.00";
+                eeDue.readOnly = true;
+                eeRec.readOnly = false;
+                eeTot.value = eeRec.value;
+            } else if (st === "Due") {
+                eeRec.value = "0.00";
+                eeRec.readOnly = true;
+                eeDue.readOnly = false;
+                eeTot.value = eeDue.value;
+            } else {
+                eeRec.readOnly = false;
+                eeDue.readOnly = false;
+            }
+        }
+        eeSt.addEventListener("change", syncEditFields);
+        eeRec.addEventListener("input", function(){
+            if (eeSt.value === "Partial") {
+                const t = parseFloat(eeTot.value) || 0;
+                const r = parseFloat(eeRec.value) || 0;
+                if (t >= r) eeDue.value = (t - r).toFixed(2);
+            } else if (eeSt.value === "Paid" || eeSt.value === "Online") {
+                eeTot.value = eeRec.value;
+            }
+        });
+        eeTot.addEventListener("input", function(){
+            if (eeSt.value === "Partial") {
+                const t = parseFloat(eeTot.value) || 0;
+                const r = parseFloat(eeRec.value) || 0;
+                eeDue.value = Math.max(0, t - r).toFixed(2);
+            } else if (eeSt.value === "Due") {
+                eeDue.value = eeTot.value;
+            } else {
+                eeRec.value = eeTot.value;
+            }
+        });
+        eeDue.addEventListener("input", function(){
+            if (eeSt.value === "Partial") {
+                const r = parseFloat(eeRec.value) || 0;
+                const d = parseFloat(eeDue.value) || 0;
+                eeTot.value = (r + d).toFixed(2);
+            } else if (eeSt.value === "Due") {
+                eeTot.value = eeDue.value;
+            }
+        });
+
+        document.querySelectorAll(".lr-btn-edit-entry").forEach(function(btn){
+            btn.addEventListener("click", function(){
+                document.getElementById("eeEntryId").value = btn.getAttribute("data-id") || "";
+                document.getElementById("eeSlipNo").value = btn.getAttribute("data-slip") || "";
+                document.getElementById("eePatientName").value = btn.getAttribute("data-patient") || "";
+                document.getElementById("eeAgeSex").value = btn.getAttribute("data-agesex") || "";
+                document.getElementById("eeTestProc").value = btn.getAttribute("data-test") || "";
+                document.getElementById("eeRefBy").value = btn.getAttribute("data-refby") || "";
+                document.getElementById("eeDrName").value = btn.getAttribute("data-drname") || "";
+                eeSt.value = btn.getAttribute("data-status") || "Paid";
+                eeTot.value = btn.getAttribute("data-total") || "0.00";
+                eeRec.value = btn.getAttribute("data-received") || "0.00";
+                eeDue.value = btn.getAttribute("data-due") || "0.00";
+                document.getElementById("eeShare").value = btn.getAttribute("data-share") || "0.00";
+                document.getElementById("eeSharePaid").value = btn.getAttribute("data-share-paid") || "0";
+                document.getElementById("eeDrShare").value = btn.getAttribute("data-drshare") || "0.00";
+                document.getElementById("eeDrSharePaid").value = btn.getAttribute("data-drshare-paid") || "0";
+                document.getElementById("eeNotes").value = btn.getAttribute("data-notes") || "";
+                syncEditFields();
+                editEntryModal.show();
+            });
+        });
+    }
+
+    // Safe Edit Expense Modal wiring
+    const editExpEl = document.getElementById("lrEditExpenseModal");
+    if (editExpEl && window.bootstrap) {
+        const editExpModal = new bootstrap.Modal(editExpEl);
+        document.querySelectorAll(".lr-btn-edit-expense").forEach(function(btn){
+            btn.addEventListener("click", function(){
+                document.getElementById("exEditId").value = btn.getAttribute("data-id") || "";
+                document.getElementById("exEditDesc").value = btn.getAttribute("data-desc") || "";
+                document.getElementById("exEditAmt").value = btn.getAttribute("data-amount") || "0";
+                document.getElementById("exEditStatus").value = btn.getAttribute("data-status") || "Paid";
+                editExpModal.show();
+            });
+        });
+    }
+
+    // Safe Share/Expense Confirm Modal wiring
+    const caEl = document.getElementById("lrConfirmActionModal");
+    if (caEl && window.bootstrap) {
+        const caModal = new bootstrap.Modal(caEl);
+        const caPayDate = document.getElementById("caPayDate");
+        const caPayMode = document.getElementById("caPayMode");
+        const caNotice = document.getElementById("caPastDateNotice");
+        let caOrigYmd = "";
+        let caOrigDisp = "";
+        function refreshCaNotice() {
+            const targetYmd = caPayDate ? caPayDate.value : "";
+            const isOnline = caPayMode && caPayMode.value === "Online";
+            if (caNotice && caOrigYmd && (caOrigYmd !== targetYmd || isOnline)) {
+                document.getElementById("caOrigDate").textContent = caOrigDisp || caOrigYmd;
+                document.getElementById("caTargetDate").textContent = targetYmd || "today";
+                caNotice.classList.remove("d-none");
+            } else if (caNotice) {
+                caNotice.classList.add("d-none");
+            }
+        }
+        if (caPayDate) caPayDate.addEventListener("change", refreshCaNotice);
+        if (caPayMode) caPayMode.addEventListener("change", refreshCaNotice);
+        document.querySelectorAll(".lr-btn-confirm-action").forEach(function(btn){
+            btn.addEventListener("click", function(){
+                document.getElementById("caAction").value = btn.getAttribute("data-action") || "";
+                document.getElementById("caEntryId").value = btn.getAttribute("data-entry-id") || "";
+                document.getElementById("caExpenseId").value = btn.getAttribute("data-expense-id") || "";
+                document.getElementById("caTitle").textContent = btn.getAttribute("data-title") || "Confirm";
+                document.getElementById("caDesc").textContent = btn.getAttribute("data-desc") || "";
+                caOrigYmd = btn.getAttribute("data-entry-date") || "";
+                caOrigDisp = btn.getAttribute("data-entry-date-disp") || caOrigYmd;
+                if (caPayMode) caPayMode.value = "Paid";
+                if (caPayDate) caPayDate.value = "' . e($todayStr) . '";
+                refreshCaNotice();
+                const subBtn = document.getElementById("caSubmitBtn");
+                subBtn.textContent = btn.getAttribute("data-btn-label") || "Confirm";
+                subBtn.className = "btn btn-sm fw-semibold " + (btn.getAttribute("data-btn-class") || "btn-primary");
+                caModal.show();
+            });
+        });
+    }
+
+    // Safe Delete Modal wiring (checkbox-gated)
+    const delEl = document.getElementById("lrConfirmDeleteModal");
+    if (delEl && window.bootstrap) {
+        const delModal = new bootstrap.Modal(delEl);
+        const delChk = document.getElementById("delConfirmChk");
+        const delSub = document.getElementById("delSubmitBtn");
+        delChk.addEventListener("change", function(){
+            delSub.disabled = !delChk.checked;
+        });
+        document.querySelectorAll(".lr-btn-delete").forEach(function(btn){
+            btn.addEventListener("click", function(){
+                document.getElementById("delAction").value = btn.getAttribute("data-action") || "";
+                const idInp = document.getElementById("delIdInput");
+                idInp.name = btn.getAttribute("data-id-name") || "entry_id";
+                idInp.value = btn.getAttribute("data-id-val") || "";
+                document.getElementById("delSummary").textContent = btn.getAttribute("data-summary") || "";
+                delChk.checked = false;
+                delSub.disabled = true;
+                delModal.show();
+            });
+        });
     }
 });
 </script>';

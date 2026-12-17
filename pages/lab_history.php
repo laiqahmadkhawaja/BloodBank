@@ -184,14 +184,17 @@ include __DIR__ . '/../includes/layout_start.php';
                     <th class="text-end">Ref Share</th>
                     <th class="text-end">Dr Share</th>
                     <th class="text-end">Received</th>
+                    <th class="text-end">Net (In Hand)</th>
                     <th class="bbms-no-print text-center">Day Sheet</th>
                 </tr>
             </thead>
             <tbody>
                 <?php foreach ($entries as $idx => $r):
-                    $hasUnpaidShare = (float)$r['share_amount'] > 0.009 && empty($r['share_paid']);
+                    $shStateHist = (int)($r['share_paid'] ?? 0);
+                    $hasUnpaidShare = (float)$r['share_amount'] > 0.009 && $shStateHist === 0;
                     $drShVal = (float)($r['dr_share_amount'] ?? 0);
-                    $hasUnpaidDrShare = $drShVal > 0.009 && empty($r['dr_share_paid']);
+                    $dshStateHist = (int)($r['dr_share_paid'] ?? 0);
+                    $hasUnpaidDrShare = $drShVal > 0.009 && $dshStateHist === 0;
                 ?>
                 <tr>
                     <td class="text-muted"><?= $idx + 1 ?></td>
@@ -205,7 +208,12 @@ include __DIR__ . '/../includes/layout_start.php';
                         <?= !empty($r['dr_name']) ? '<div class="text-muted" style="font-size:0.72rem;">Dr: ' . e($r['dr_name']) . '</div>' : '' ?>
                     </td>
                     <td class="text-center">
-                        <?php if ($r['payment_status'] === 'Paid'): ?>
+                        <?php
+                        $isSettledLaterHist = ((float)$r['due_amount'] <= 0.009 && (float)$r['received_amount'] <= 0.009 && (float)$r['total_fee'] > 0.009 && stripos((string)($r['notes'] ?? ''), 'Due') !== false);
+                        ?>
+                        <?php if ($isSettledLaterHist): ?>
+                            <span class="badge bg-info-subtle text-dark border">Settled Later</span>
+                        <?php elseif ($r['payment_status'] === 'Paid'): ?>
                             <span class="badge bg-success-subtle text-success">Paid</span>
                         <?php elseif ($r['payment_status'] === 'Online'): ?>
                             <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">Online</span>
@@ -218,19 +226,23 @@ include __DIR__ . '/../includes/layout_start.php';
                         <?= (float)$r['due_amount'] > 0 ? format_money($r['due_amount']) : '—' ?>
                     </td>
                     <td class="text-end <?= $hasUnpaidShare ? 'text-danger fw-semibold' : 'text-muted' ?>">
-                        <?= (float)$r['share_amount'] > 0 ? format_money($r['share_amount']) . (!empty($r['share_paid']) ? ' ✓' : '') : '—' ?>
+                        <?php if ((float)$r['share_amount'] > 0): ?><?= format_money($r['share_amount']) ?><?php if ($shStateHist === 1): ?> ✓<?php elseif ($shStateHist === 2): ?> <span class="badge bg-info-subtle text-dark border" style="font-size:0.65rem;">Settled Later</span><?php endif; ?><?php else: ?>—<?php endif; ?>
                     </td>
                     <td class="text-end <?= $hasUnpaidDrShare ? 'text-danger fw-semibold' : 'text-muted' ?>">
-                        <?= $drShVal > 0 ? format_money($drShVal) . (!empty($r['dr_share_paid']) ? ' ✓' : '') : '—' ?>
+                        <?php if ($drShVal > 0): ?><?= format_money($drShVal) ?><?php if ($dshStateHist === 1): ?> ✓<?php elseif ($dshStateHist === 2): ?> <span class="badge bg-info-subtle text-dark border" style="font-size:0.65rem;">Settled Later</span><?php endif; ?><?php else: ?>—<?php endif; ?>
                     </td>
-                    <td class="text-end fw-bold text-success"><?= format_money($r['received_amount']) ?></td>
+                    <td class="text-end fw-semibold"><?= format_money($r['received_amount']) ?></td>
+                    <?php
+                    $histNet = round((float)$r['received_amount'] - ($shStateHist === 1 ? (float)$r['share_amount'] : 0.0) - ($dshStateHist === 1 ? $drShVal : 0.0), 2);
+                    ?>
+                    <td class="text-end fw-bold text-success"><?= format_money($histNet) ?></td>
                     <td class="bbms-no-print text-center">
                         <a href="<?= e(url('pages/lab_register.php?scope=day&date=' . urlencode($r['entry_date']))) ?>" class="btn btn-sm btn-outline-primary py-0 px-2">Open</a>
                     </td>
                 </tr>
                 <?php endforeach; ?>
                 <?php if (empty($entries)): ?>
-                <tr><td colspan="14" class="text-center text-muted py-4">No lab entries match these search filters.</td></tr>
+                <tr><td colspan="15" class="text-center text-muted py-4">No lab entries match these search filters.</td></tr>
                 <?php endif; ?>
             </tbody>
         </table>
