@@ -259,28 +259,28 @@ include __DIR__ . '/../includes/layout_start.php';
 <style>
 @page {
     size: A4 portrait;
-    margin: 7mm 9mm;
+    margin: 5.5mm 6mm;
 }
 @media print {
     .bbms-sidebar, .bbms-topbar, .no-print, .bbms-breadcrumb, .bbms-toast-container { display: none !important; }
     .bbms-main, .bbms-content { margin: 0 !important; padding: 0 !important; }
     body { background: #fff !important; }
-    .a4-sheet { box-shadow: none !important; border: none !important; padding: 0 !important; margin: 0 auto !important; max-width: 100% !important; }
+    .a4-sheet { box-shadow: none !important; border: none !important; padding: 0 !important; margin: 0 auto !important; width: 100% !important; max-width: 100% !important; }
     .a4-page-break { page-break-before: always; break-before: page; margin-top: 0 !important; }
 }
 .a4-sheet {
     background: #fff;
     color: #111;
-    max-width: 790px;
+    max-width: 850px;
     margin: 0 auto;
-    padding: 12px 16px;
+    padding: 10px 14px;
     border: 1px solid #d5dbe3;
     border-radius: 6px;
     font-family: "Times New Roman", Georgia, serif;
 }
 .cm-card {
     border: 1.5px solid #222;
-    padding: 8px 12px 7px;
+    padding: 8px 13px 7px;
 }
 .cm-seal {
     width: 54px;
@@ -297,7 +297,7 @@ include __DIR__ . '/../includes/layout_start.php';
     flex-shrink: 0;
 }
 .cm-title {
-    font-size: 19px;
+    font-size: 20px;
     font-weight: 800;
     letter-spacing: 0.7px;
     line-height: 1.08;
@@ -305,11 +305,11 @@ include __DIR__ . '/../includes/layout_start.php';
     text-transform: uppercase;
 }
 .cm-sub {
-    font-size: 10.5px;
+    font-size: 11px;
     margin-top: 1px;
 }
 .cm-heading {
-    font-size: 13.5px;
+    font-size: 14.5px;
     font-weight: 700;
     text-decoration: underline;
     letter-spacing: 0.5px;
@@ -318,24 +318,24 @@ include __DIR__ . '/../includes/layout_start.php';
 .bg-boxes {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    gap: 8px;
+    gap: 9px;
     margin: 5px 0 6px;
 }
 .bg-box-wrap {
     text-align: center;
 }
 .bg-box-lbl {
-    font-size: 9.5px;
+    font-size: 10px;
     font-weight: 700;
     margin-bottom: 1px;
 }
 .bg-box {
     border: 1.3px solid #222;
     border-radius: 6px;
-    padding: 1px 6px;
-    font-size: 12.5px;
+    padding: 2px 6px;
+    font-size: 13.5px;
     font-weight: 800;
-    min-height: 22px;
+    min-height: 24px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -344,7 +344,7 @@ include __DIR__ . '/../includes/layout_start.php';
 .detail-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 12px;
+    gap: 14px;
     border-top: 1px solid #888;
     border-bottom: 1px solid #888;
     padding: 5px 0;
@@ -352,22 +352,22 @@ include __DIR__ . '/../includes/layout_start.php';
 }
 .detail-col-left {
     border-right: 1px dashed #444;
-    padding-right: 10px;
+    padding-right: 12px;
 }
 .detail-heading {
-    font-size: 11.5px;
+    font-size: 12.5px;
     font-weight: 700;
     text-decoration: underline;
     font-style: italic;
-    margin-bottom: 2px;
+    margin-bottom: 3px;
 }
 .detail-row {
     display: flex;
-    font-size: 11px;
-    line-height: 1.35;
+    font-size: 12px;
+    line-height: 1.38;
 }
 .detail-lbl {
-    width: 94px;
+    width: 102px;
     font-weight: 700;
     flex-shrink: 0;
 }
@@ -378,21 +378,21 @@ include __DIR__ . '/../includes/layout_start.php';
 }
 .scr-title {
     text-align: center;
-    font-size: 11.5px;
+    font-size: 12.5px;
     font-weight: 700;
     text-decoration: underline;
     letter-spacing: 0.4px;
     margin-bottom: 3px;
 }
 .scr-table {
-    width: 100%;
-    max-width: 540px;
-    margin: 0 auto 4px;
+    width: 90%;
+    max-width: 680px;
+    margin: 0 auto 5px;
     border-collapse: collapse;
-    font-size: 11px;
+    font-size: 12px;
 }
 .scr-table td {
-    padding: 0.5px 4px;
+    padding: 1px 6px;
 }
 .scr-table td:first-child {
     font-weight: 700;
@@ -403,13 +403,13 @@ include __DIR__ . '/../includes/layout_start.php';
 }
 .cm-note {
     text-align: center;
-    font-size: 10px;
+    font-size: 10.8px;
     font-style: italic;
     margin: 2px 0 1px;
 }
 .cm-compat {
     text-align: center;
-    font-size: 10px;
+    font-size: 10.8px;
     font-weight: 700;
     text-transform: uppercase;
     margin-bottom: 4px;
@@ -418,14 +418,14 @@ include __DIR__ . '/../includes/layout_start.php';
     display: flex;
     justify-content: space-between;
     align-items: flex-end;
-    font-size: 10px;
+    font-size: 10.5px;
     padding-top: 5px;
 }
 .cm-court {
     border: 1px solid #222;
     border-radius: 10px;
     padding: 1px 10px;
-    font-size: 9px;
+    font-size: 9.5px;
     font-weight: 700;
     font-style: italic;
 }
@@ -434,7 +434,7 @@ include __DIR__ . '/../includes/layout_start.php';
     color: #fff;
     text-align: center;
     font-family: Arial, sans-serif;
-    font-size: 9px;
+    font-size: 9.5px;
     padding: 3px 8px;
     margin-top: 4px;
     border-radius: 2px;
@@ -444,19 +444,19 @@ include __DIR__ . '/../includes/layout_start.php';
     padding-top: 4px;
     border-top: 1px dashed #999;
     font-family: Arial, sans-serif;
-    font-size: 8.8px;
-    line-height: 1.24;
+    font-size: 9.3px;
+    line-height: 1.26;
     color: #222;
 }
 .cm-instructions-title {
     font-weight: 700;
     text-transform: uppercase;
-    font-size: 8.8px;
+    font-size: 9.3px;
     margin-bottom: 1px;
 }
 .cut-divider {
     border-top: 1.5px dashed #555;
-    margin: 7px 0 5px;
+    margin: 6px 0 4px;
     position: relative;
     text-align: center;
 }
@@ -471,13 +471,13 @@ include __DIR__ . '/../includes/layout_start.php';
 }
 .consent-card {
     border: 1.5px solid #222;
-    padding: 6px 11px 7px;
+    padding: 6px 11px 6px;
     background: #fcfcfd;
     font-family: Arial, sans-serif;
 }
 .consent-heading {
     text-align: center;
-    font-size: 11px;
+    font-size: 11.5px;
     font-weight: 700;
     text-transform: uppercase;
     border-bottom: 1px solid #888;
@@ -488,46 +488,87 @@ include __DIR__ . '/../includes/layout_start.php';
     display: grid;
     grid-template-columns: repeat(4, 1fr);
     gap: 3px 8px;
-    font-size: 9.5px;
+    font-size: 10px;
     background: #f3f5f8;
     border: 1px solid #d5dbe3;
     border-radius: 4px;
-    padding: 3px 7px;
+    padding: 3px 8px;
     margin-bottom: 5px;
 }
 .consent-urdu-box {
     direction: rtl;
     text-align: right;
     font-family: "Jameel Noori Nastaleeq", "Noto Nastaliq Urdu", "Noto Sans Arabic", Tahoma, Arial, sans-serif;
-    font-size: 9.4px;
-    line-height: 1.38;
+    font-size: 10.2px;
+    line-height: 1.42;
     color: #111;
     background: #fff;
     border: 1px solid #dfe3ea;
     border-radius: 4px;
-    padding: 4px 9px 5px;
+    padding: 5px 10px;
     margin-bottom: 6px;
 }
 .consent-urdu-title {
     font-weight: 700;
-    font-size: 10px;
-    margin-bottom: 2px;
+    font-size: 10.8px;
+    margin-bottom: 3px;
     color: #000;
+    text-align: right;
 }
-.consent-urdu-list {
-    margin: 0;
-    padding-right: 16px;
-    padding-left: 0;
+.consent-urdu-items {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
 }
-.consent-urdu-list li {
-    margin-bottom: 1.5px;
+.consent-urdu-item {
+    display: flex;
+    flex-direction: row;
+    direction: rtl;
+    align-items: flex-start;
+    gap: 6px;
+    text-align: right;
 }
-.consent-meta {
+.consent-urdu-num {
+    flex-shrink: 0;
+    font-weight: 700;
+    min-width: 15px;
+    text-align: right;
+}
+.consent-urdu-text {
+    flex: 1;
+}
+.consent-footer-line {
     display: grid;
-    grid-template-columns: 1.3fr 1fr 1fr;
+    grid-template-columns: 1.15fr 0.85fr 0.95fr 1.25fr;
     gap: 10px;
+    align-items: end;
     font-size: 10px;
-    margin-bottom: 18px;
+    margin-top: 8px;
+}
+.consent-sig-inline {
+    text-align: center;
+    font-weight: 600;
+}
+.consent-sig-inline .sig-rule {
+    border-top: 1px solid #222;
+    padding-top: 2px;
+    font-size: 9.2px;
+    margin-top: 12px;
+}
+.consent-issued-row {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 4px;
+}
+.consent-issued-box {
+    display: inline-block;
+    border: 1px solid #444;
+    border-radius: 2px;
+    padding: 1.5px 7px;
+    font-size: 9px;
+    font-weight: 600;
+    background: #fff;
+    color: #111;
 }
 .consent-sigs {
     display: grid;
@@ -985,26 +1026,48 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
 
         <div class="consent-urdu-box" dir="rtl">
             <div class="consent-urdu-title">میں تصدیق کرتا / کرتی ہوں کہ:</div>
-            <ol class="consent-urdu-list">
-                <li>بلڈ بینک کے عملے نے مجھے بلڈ لگوانے کے تمام فوائد، خطرات اور ممکنہ ری ایکشن کے بارے میں اردو میں مکمل طور پر سمجھا دیا ہے۔</li>
-                <li>مجھے بتایا گیا ہے کہ بلڈ لگنے کے دوران یا بعد میں مندرجہ ذیل ری ایکشن ہو سکتے ہیں: بخار، سردی لگنا، کپکپی، جسم پر خارش / دانے، سانس میں دشواری، سینے میں درد، پیشاب کا رنگ گہرا ہونا، بلڈ پریشر کا کم یا زیادہ ہونا، اور انتہائی نایاب صورت میں شدید ری ایکشن بھی ہو سکتا ہے۔</li>
-                <li>مجھے ہدایت دی گئی ہے کہ بلڈ لگنے کے دوران مریض کو مکمل نگرانی میں رکھا جائے گا، اور اگر کوئی بھی تکلیف، بخار، خارش یا سانس کی تکلیف ہو تو فوراً نرس / ڈاکٹر کو اطلاع دی جائے گی۔</li>
-                <li>مجھے بتایا گیا ہے کہ بلڈ بینک نے بلڈ کو تمام لازمی ٹیسٹ (HBsAg, HCV, HIV, Syphilis, Malaria) کے بعد چیک کر کے فریش بلڈ حوالے کیا ہے۔ بلڈ کی کوالٹی اور ٹیسٹنگ کی ذمہ داری بلڈ بینک کی ہے۔</li>
-                <li>مجھے واضح طور پر بتایا گیا ہے کہ <strong>بلڈ اجراء (Issue) ہونے کے 30 منٹ کے بعد بلڈ واپس یا ریفنڈ نہیں ہو گا،</strong> کیونکہ بلڈ ایک فریز / کولڈ چین آئٹم ہے اور ایک بار کولڈ چین ٹوٹنے کے بعد اسے دوبارہ استعمال نہیں کیا جا سکتا۔</li>
-                <li>مجھے بتایا گیا ہے کہ <strong>بلڈ کی منتقلی (Transfusion) کی ذمہ داری ٹرانسفیوژن آفیسر / لے جانے والے شخص کی ہوگی۔</strong> بلڈ کو صحیح درجہ حرارت پر، مقررہ وقت کے اندر ہسپتال / وارڈ تک پہنچانا ان کی ذمہ داری ہے۔ راستے میں خراب ہونے والے بلڈ کا بلڈ بینک ذمہ دار نہیں ہوگا۔</li>
-                <li>میں نے تمام ہدایات کو سمجھ لیا ہے اور اپنی مرضی سے اس بلڈ کو وصول کر رہا / رہی ہوں۔</li>
-            </ol>
+            <div class="consent-urdu-items">
+                <div class="consent-urdu-item">
+                    <span class="consent-urdu-num" dir="ltr">1.</span>
+                    <span class="consent-urdu-text">بلڈ بینک کے عملے نے مجھے بلڈ لگوانے کے تمام فوائد، خطرات اور ممکنہ ری ایکشن کے بارے میں اردو میں مکمل طور پر سمجھا دیا ہے۔</span>
+                </div>
+                <div class="consent-urdu-item">
+                    <span class="consent-urdu-num" dir="ltr">2.</span>
+                    <span class="consent-urdu-text">مجھے بتایا گیا ہے کہ بلڈ لگنے کے دوران یا بعد میں مندرجہ ذیل ری ایکشن ہو سکتے ہیں: بخار، سردی لگنا، کپکپی، جسم پر خارش / دانے، سانس میں دشواری، سینے میں درد، پیشاب کا رنگ گہرا ہونا، بلڈ پریشر کا کم یا زیادہ ہونا، اور انتہائی نایاب صورت میں شدید ری ایکشن بھی ہو سکتا ہے۔</span>
+                </div>
+                <div class="consent-urdu-item">
+                    <span class="consent-urdu-num" dir="ltr">3.</span>
+                    <span class="consent-urdu-text">مجھے ہدایت دی گئی ہے کہ بلڈ لگنے کے دوران مریض کو مکمل نگرانی میں رکھا جائے گا، اور اگر کوئی بھی تکلیف، بخار، خارش یا سانس کی تکلیف ہو تو فوراً نرس / ڈاکٹر کو اطلاع دی جائے گی۔</span>
+                </div>
+                <div class="consent-urdu-item">
+                    <span class="consent-urdu-num" dir="ltr">4.</span>
+                    <span class="consent-urdu-text">مجھے بتایا گیا ہے کہ بلڈ بینک نے بلڈ کو تمام لازمی ٹیسٹ (HBsAg, HCV, HIV, Syphilis, Malaria) کے بعد چیک کر کے فریش بلڈ حوالے کیا ہے۔ بلڈ کی کوالٹی اور ٹیسٹنگ کی ذمہ داری بلڈ بینک کی ہے۔</span>
+                </div>
+                <div class="consent-urdu-item">
+                    <span class="consent-urdu-num" dir="ltr">5.</span>
+                    <span class="consent-urdu-text">مجھے واضح طور پر بتایا گیا ہے کہ <strong>بلڈ اجراء (Issue) ہونے کے 30 منٹ کے بعد بلڈ واپس یا ریفنڈ نہیں ہو گا،</strong> کیونکہ بلڈ ایک فریز / کولڈ چین آئٹم ہے اور ایک بار کولڈ چین ٹوٹنے کے بعد اسے دوبارہ استعمال نہیں کیا جا سکتا۔</span>
+                </div>
+                <div class="consent-urdu-item">
+                    <span class="consent-urdu-num" dir="ltr">6.</span>
+                    <span class="consent-urdu-text">مجھے بتایا گیا ہے کہ <strong>بلڈ کی منتقلی (Transfusion) کی ذمہ داری ٹرانسفیوژن آفیسر / لے جانے والے شخص کی ہوگی۔</strong> بلڈ کو صحیح درجہ حرارت پر، مقررہ وقت کے اندر ہسپتال / وارڈ تک پہنچانا ان کی ذمہ داری ہے۔ راستے میں خراب ہونے والے بلڈ کا بلڈ بینک ذمہ دار نہیں ہوگا۔</span>
+                </div>
+                <div class="consent-urdu-item">
+                    <span class="consent-urdu-num" dir="ltr">7.</span>
+                    <span class="consent-urdu-text">میں نے تمام ہدایات کو سمجھ لیا ہے اور اپنی مرضی سے اس بلڈ کو وصول کر رہا / رہی ہوں۔</span>
+                </div>
+            </div>
         </div>
 
-        <div class="consent-meta">
-            <div><strong>Receiver's Name:</strong> <?= e($issue['received_by'] ?: '_______________________') ?></div>
-            <div><strong>Relation:</strong> <?= !empty($issue['receiver_relation']) ? e($issue['receiver_relation']) : '______________________' ?></div>
-            <div><strong>Phone #:</strong> <?= e($consentPhone !== '' ? $consentPhone : '_________________') ?></div>
+        <div class="consent-footer-line">
+            <div><strong>Receiver's Name:</strong> <?= e($issue['received_by'] ?: '_________________') ?></div>
+            <div><strong>Relation:</strong> <?= !empty($issue['receiver_relation']) ? e($issue['receiver_relation']) : '______________' ?></div>
+            <div><strong>Phone #:</strong> <?= e($consentPhone !== '' ? $consentPhone : '______________') ?></div>
+            <div class="consent-sig-inline">
+                <div class="sig-rule">Patient / Receiver Signature (دستخط مریض / وصول کنندہ)</div>
+            </div>
         </div>
-
-        <div class="consent-sigs">
-            <div class="consent-sig-line">Patient / Receiver Signature (دستخط مریض / وصول کنندہ)</div>
-            <div class="consent-sig-line">Issued By: <?= e($issue['issued_by_name'] ?? 'Blood Bank Staff') ?></div>
+        <div class="consent-issued-row">
+            <div class="consent-issued-box">Issued By: <?= e($issue['issued_by_name'] ?? 'Blood Bank Staff') ?></div>
         </div>
     </div>
 </div>

@@ -38,18 +38,18 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
         <?php if ($simpleMode): ?>
             <div class="bbms-nav-section">Main Menu</div>
             <?= $navItem('dashboard.php', 'bi-house-heart', 'Home', 'dashboard.view') ?>
-            <?= $navItem('stock_purchase.php', 'bi-bag-plus', 'Stock In (Bulk Buy)', 'inventory.create') ?>
-            <?= $navItem('pending_stock.php', 'bi-hourglass-split', 'Pending Stock', 'inventory.view', $sidebarPendingCount) ?>
             <?= $navItem('quick_issue.php', 'bi-file-earmark-medical', 'Patient Issue & Report', 'issues.view') ?>
             <?= $navItem('direct_donor_issue.php', 'bi-droplet-half', 'Replacement Bleed & Issue', 'issues.view') ?>
+            <?= $navItem('separation_only.php', 'bi-layers-half', 'Separation Only', 'inventory.create') ?>
+            <?= $navItem('pending_stock.php', 'bi-hourglass-split', 'Pending Stock', 'inventory.view', $sidebarPendingCount) ?>
+            <?= $navItem('stock_purchase.php', 'bi-bag-plus', 'Stock In (Bulk Buy)', 'inventory.create') ?>
             <?= $navItem('bulk_sale.php', 'bi-truck', 'Bulk Stock Out (Party Sale)', 'issues.view') ?>
             <?= $navItem('quick_donate.php', 'bi-heart-pulse', 'Donor Entry (New Donor)', 'donations.create') ?>
-            <?= $navItem('separation_only.php', 'bi-layers-half', 'Separation Only', 'inventory.create') ?>
             <?= $navItem('consumables.php', 'bi-box2-heart', 'Consumable Items', 'inventory.view') ?>
+            <?= $navItem('shift_sheet.php', 'bi-file-earmark-richtext', 'Shift Register Sheet', 'reports.view') ?>
             <?= $navItem('inventory.php', 'bi-droplet-half', 'Blood Stock & Expiry', 'inventory.view') ?>
             <?= $navItem('lab_register.php', 'bi-clipboard2-pulse', 'Lab Sheet (لیب رجسٹر)', 'laboratory.view') ?>
             <?= $navItem('daily_report.php', 'bi-clipboard2-data', 'Daily Stock Report', 'reports.view') ?>
-            <?= $navItem('shift_sheet.php', 'bi-file-earmark-richtext', 'Shift Register Sheet', 'reports.view') ?>
             <?= $navItem('simple_reports.php', 'bi-bar-chart-line', 'Sales & Reports', 'reports.view') ?>
             <?php if (has_perm('reports.view')): ?>
             <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" class="bbms-nav-link<?= ($currentPage === 'simple_reports.php' && ($_GET['tab'] ?? '') === 'due') ? ' active' : '' ?>">

@@ -1679,18 +1679,36 @@ function bbms_consumables_ensure(): void
         if ($oldCpd && !$has500) {
             db_exec("UPDATE consumable_items SET item_name = 'CPD Bag 500 mL', sort_order = 2 WHERE id = ?", [(int)$oldCpd['id']], 'i');
         }
-        $bagClasses = [
-            ['CPD Bag 250 mL', 1],
-            ['CPD Bag 500 mL', 2],
-            ['Tota Bag', 3],
+        $standardOrder = [
+            'cpd bag 250 ml' => ['CPD Bag 250 mL', 'Blood Bag',     'Bags', 1, true],
+            'cpd bag 500 ml' => ['CPD Bag 500 mL', 'Blood Bag',     'Bags', 2, true],
+            'tota bag'       => ['Tota Bag',       'Blood Bag',     'Bags', 3, true],
+            'hbsag kit'      => ['HBsAg Kit',      'Screening Kit', 'Kits', 4, false],
+            'hcv kit'        => ['HCV Kit',        'Screening Kit', 'Kits', 5, false],
+            'hiv kit'        => ['HIV Kit',        'Screening Kit', 'Kits', 6, false],
+            'malaria kit'    => ['Malaria Kit',    'Screening Kit', 'Kits', 7, false],
+            'syphilis kit'   => ['Syphilis Kit',   'Screening Kit', 'Kits', 8, false],
+            'anti sera'      => ['Anti Sera',      'Reagent',       'Packs', 9, false],
         ];
-        foreach ($bagClasses as [$bName, $bOrder]) {
-            $existsBag = db_fetch_one("SELECT id FROM consumable_items WHERE is_deleted = 0 AND LOWER(TRIM(item_name)) = LOWER(?) LIMIT 1", [$bName]);
-            if (!$existsBag) {
+        $rows = db_fetch_all("SELECT id, item_name, sort_order FROM consumable_items WHERE is_deleted = 0");
+        $byName = [];
+        foreach ($rows as $row) {
+            $k = strtolower(trim((string)$row['item_name']));
+            $byName[$k] = $row;
+            if (!isset($standardOrder[$k]) && (int)$row['sort_order'] <= 9) {
+                db_exec("UPDATE consumable_items SET sort_order = ? WHERE id = ?", [10 + (int)$row['id'], (int)$row['id']], 'ii');
+            }
+        }
+        foreach ($standardOrder as $key => [$label, $cat, $unit, $ord, $seedIfMissing]) {
+            if (isset($byName[$key])) {
+                if ((int)$byName[$key]['sort_order'] !== $ord) {
+                    db_exec("UPDATE consumable_items SET sort_order = ? WHERE id = ?", [$ord, (int)$byName[$key]['id']], 'ii');
+                }
+            } elseif ($seedIfMissing) {
                 db_insert(
                     "INSERT INTO consumable_items (item_name, category, unit_label, quantity, low_threshold, sort_order)
-                     VALUES (?, 'Blood Bag', 'Bags', 0, 10, ?)",
-                    [$bName, $bOrder]
+                     VALUES (?, ?, ?, 0, 10, ?)",
+                    [$label, $cat, $unit, $ord]
                 );
             }
         }
