@@ -115,6 +115,10 @@ function bbms_updater_normalize_rel(string $path): string
 function bbms_updater_assert_safe_filename(string $relPath): void
 {
     $ext = strtolower(pathinfo($relPath, PATHINFO_EXTENSION));
+    // Allow managed maintenance batch scripts strictly inside scripts/*.bat
+    if ($ext === 'bat' && preg_match('#^scripts/[A-Za-z0-9_.-]+\.bat$#i', str_replace('\\', '/', $relPath)) === 1) {
+        return;
+    }
     $blockedExt = ['exe', 'msi', 'bat', 'cmd', 'sh', 'ps1', 'vbs', 'vbe', 'com', 'scr', 'dll', 'so', 'dylib', 'phar', 'phtml'];
     if ($ext !== '' && in_array($ext, $blockedExt, true)) {
         throw new RuntimeException("Blocked file type '.{$ext}' is not allowed for security ({$relPath}).");
@@ -149,7 +153,7 @@ function bbms_updater_unwrap_root_folder(array $entries): array
     if (empty($entries)) {
         return $entries;
     }
-    $knownRoots = ['ajax', 'assets', 'config', 'database', 'includes', 'pages'];
+    $knownRoots = ['ajax', 'assets', 'config', 'database', 'includes', 'pages', 'scripts'];
     $knownRootFiles = ['index.php', 'login.php', 'logout.php', 'password_reset.php', 'PROJECT_CHECKLIST.md', '.gitignore', '.htaccess'];
 
     $topSegments = [];
@@ -834,4 +838,251 @@ function bbms_execute_system_update(string $mode, string $sourceName, array $sta
         }
         throw new RuntimeException('Update failed & automatically rolled back to pre-update backup (' . $snapshotId . '): ' . $e->getMessage(), 0, $e);
     }
+}
+
+/**
+ * Runs one-time maintenance batch scripts automatically on the first post-update request,
+ * recording execution in schema_migrations so each script runs strictly ONCE and never again.
+ */
+function bbms_updater_run_one_time_scripts(int $uid = 0): array
+{
+    bbms_updater_ensure();
+    $executed = [];
+    $oneTimeScripts = [
+        [
+            'key'  => 'once_script:scripts/enable_xampp_zip.bat',
+            'path' => 'scripts/enable_xampp_zip.bat',
+            'args' => '--from-updater',
+        ],
+    ];
+
+    foreach ($oneTimeScripts as $entry) {
+        $key = $entry['key'];
+        $rel = $entry['path'];
+        $fullPath = APP_ROOT . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $rel);
+        if (!is_file($fullPath)) {
+            continue;
+        }
+        $already = db_fetch_one("SELECT id FROM schema_migrations WHERE migration_name = ?", [$key]);
+        if ($already) {
+            continue;
+        }
+
+        $statusNote = 'skipped-non-windows';
+        $exitCode = 0;
+        if (DIRECTORY_SEPARATOR === '\\' && function_exists('exec')) {
+            $cmd = 'cmd /c ""' . str_replace('"', '', $fullPath) . '" ' . $entry['args'] . '" 2>&1';
+            $out = [];
+            @exec($cmd, $out, $exitCode);
+            $statusNote = 'exit=' . $exitCode . (!empty($out) ? ' | ' . implode(' ; ', array_slice($out, 0, 5)) : '');
+        }
+
+        $checksum = @hash_file('sha256', $fullPath) ?: hash('sha256', $key);
+        db_exec(
+            "INSERT INTO schema_migrations (migration_name, checksum, executed_by) VALUES (?, ?, ?)
+             ON DUPLICATE KEY UPDATE checksum = VALUES(checksum)",
+            [$key, $checksum, $uid ?: null],
+            'ssi'
+        );
+        if (function_exists('audit_log')) {
+            audit_log('SYSTEM_ONCE_SCRIPT_RUN', 'settings', null, $rel, null, [
+                'migration_key' => $key,
+                'exit_code' => $exitCode,
+                'note' => mb_substr($statusNote, 0, 240),
+            ]);
+        }
+        $executed[] = [
+            'script' => $rel,
+            'exit_code' => $exitCode,
+            'note' => $statusNote,
+        ];
+    }
+
+    return $executed;
+}
+
+function bbms_parse_ini_size_bytes(string $val): int
+{
+    $v = strtoupper(trim($val));
+    if ($v === '' || $v === '-1') {
+        return PHP_INT_MAX;
+    }
+    if (preg_match('/^(\d+)\s*([KMG])?$/', $v, $m)) {
+        $n = (int)$m[1];
+        return match ($m[2] ?? '') {
+            'K' => $n * 1024,
+            'M' => $n * 1048576,
+            'G' => $n * 1073741824,
+            default => $n,
+        };
+    }
+    return 0;
+}
+
+/**
+ * Returns live PHP/XAMPP readiness for ZIP & multi-file updates.
+ */
+function bbms_get_xampp_zip_status(): array
+{
+    $zipLoaded = extension_loaded('zip') && class_exists('ZipArchive');
+    $uploadMax = (string)ini_get('upload_max_filesize');
+    $postMax = (string)ini_get('post_max_size');
+    $maxUploads = (int)ini_get('max_file_uploads');
+    $maxExec = (int)ini_get('max_execution_time');
+    $memLimit = (string)ini_get('memory_limit');
+    $iniFile = php_ini_loaded_file() ?: '';
+
+    $onceDone = false;
+    try {
+        if (db_fetch_one("SHOW TABLES LIKE 'schema_migrations'")) {
+            $onceDone = (bool)db_fetch_one(
+                "SELECT id FROM schema_migrations WHERE migration_name = ?",
+                ['once_script:scripts/enable_xampp_zip.bat']
+            );
+        }
+    } catch (Throwable $e) {
+        $onceDone = false;
+    }
+
+    $uploadOk = bbms_parse_ini_size_bytes($uploadMax) >= (64 * 1048576)
+        && bbms_parse_ini_size_bytes($postMax) >= (64 * 1048576)
+        && $maxUploads >= 100;
+
+    return [
+        'zip_enabled' => $zipLoaded,
+        'upload_max_filesize' => $uploadMax,
+        'post_max_size' => $postMax,
+        'max_file_uploads' => $maxUploads,
+        'max_execution_time' => $maxExec,
+        'memory_limit' => $memLimit,
+        'php_ini' => $iniFile,
+        'upload_limits_ok' => $uploadOk,
+        'ready' => $zipLoaded && $uploadOk,
+        'once_autorun_done' => $onceDone,
+    ];
+}
+
+/**
+ * Returns active Local Network (LAN / Office Wi-Fi) URLs, Apache port, and Windows Firewall status.
+ */
+function bbms_get_lan_access_info(): array
+{
+    $hostname = gethostname() ?: 'localhost';
+    $basePath = defined('BASE_URL') ? rtrim((string)BASE_URL, '/') : '';
+    if ($basePath === '' && PHP_SAPI === 'cli') {
+        $basePath = '/' . basename(APP_ROOT);
+    }
+    $port = 80;
+
+    // Detect Apache httpd.conf Listen port when running under XAMPP
+    $xamppDir = null;
+    $candidateXampp = dirname(dirname(APP_ROOT));
+    if (is_file($candidateXampp . DIRECTORY_SEPARATOR . 'apache' . DIRECTORY_SEPARATOR . 'conf' . DIRECTORY_SEPARATOR . 'httpd.conf')) {
+        $xamppDir = $candidateXampp;
+    } elseif (is_file('C:\\xampp\\apache\\conf\\httpd.conf')) {
+        $xamppDir = 'C:\\xampp';
+    }
+
+    $loopbackOnly = false;
+    if ($xamppDir !== null) {
+        $confRaw = @file_get_contents($xamppDir . DIRECTORY_SEPARATOR . 'apache' . DIRECTORY_SEPARATOR . 'conf' . DIRECTORY_SEPARATOR . 'httpd.conf');
+        if (is_string($confRaw)) {
+            if (preg_match('/^\s*Listen\s+(?:127\.0\.0\.1:|0\.0\.0\.0:)?(\d+)\b/mi', $confRaw, $m)) {
+                $port = (int)$m[1];
+            }
+            if (preg_match('/^\s*Listen\s+127\.0\.0\.1:\d+\b/mi', $confRaw)) {
+                $loopbackOnly = true;
+            }
+        }
+    } elseif (!empty($_SERVER['SERVER_PORT'])) {
+        $port = (int)$_SERVER['SERVER_PORT'];
+    }
+
+    $ips = [];
+    if (DIRECTORY_SEPARATOR === '\\' && function_exists('exec')) {
+        $out = [];
+        @exec('ipconfig 2>nul', $out);
+        foreach ($out as $line) {
+            if (preg_match('/IPv4[^:]*:\s*([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)/i', $line, $m)) {
+                $ip = $m[1];
+                if ($ip !== '127.0.0.1' && !str_starts_with($ip, '169.254.')) {
+                    $ips[$ip] = $ip;
+                }
+            }
+        }
+    }
+    if (empty($ips)) {
+        $resolved = @gethostbynamel($hostname) ?: [];
+        foreach ($resolved as $ip) {
+            if (is_string($ip) && $ip !== '127.0.0.1' && !str_starts_with($ip, '169.254.')) {
+                $ips[$ip] = $ip;
+            }
+        }
+    }
+    if (!empty($_SERVER['SERVER_ADDR']) && $_SERVER['SERVER_ADDR'] !== '127.0.0.1' && $_SERVER['SERVER_ADDR'] !== '::1') {
+        $srvIp = (string)$_SERVER['SERVER_ADDR'];
+        if (!str_starts_with($srvIp, '169.254.')) {
+            $ips[$srvIp] = $srvIp;
+        }
+    }
+
+    // Prefer active Wi-Fi/Ethernet LAN subnets with Default Gateway ahead of VirtualBox (192.168.56.*) / virtual adapters
+    $gatewayIps = [];
+    if (DIRECTORY_SEPARATOR === '\\' && function_exists('exec')) {
+        $ipOut = [];
+        @exec('ipconfig 2>nul', $ipOut);
+        $lastIp = null;
+        foreach ($ipOut as $line) {
+            if (preg_match('/IPv4[^:]*:\s*([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)/i', $line, $m)) {
+                $lastIp = $m[1];
+            } elseif ($lastIp !== null && preg_match('/Default Gateway[^:]*:\s*([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)/i', $line)) {
+                $gatewayIps[$lastIp] = true;
+                $lastIp = null;
+            }
+        }
+    }
+
+    $ipList = array_values($ips);
+    usort($ipList, static function (string $a, string $b) use ($gatewayIps): int {
+        $score = static function (string $ip) use ($gatewayIps): int {
+            $hasGw = isset($gatewayIps[$ip]) ? 0 : 10;
+            // Deprioritize common host-only virtual adapters (VirtualBox 192.168.56.x, WSL/Docker 172.x)
+            if (str_starts_with($ip, '192.168.56.') || str_starts_with($ip, '192.168.99.')) {
+                return 80 + $hasGw;
+            }
+            if (str_starts_with($ip, '192.168.')) return 1 + $hasGw;
+            if (str_starts_with($ip, '10.')) return 2 + $hasGw;
+            if (preg_match('/^172\.(1[6-9]|2[0-9]|3[0-1])\./', $ip)) return 3 + $hasGw;
+            return 20 + $hasGw;
+        };
+        return $score($a) <=> $score($b);
+    });
+
+    $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+    $portSuffix = ($port === 80 && $scheme === 'http') || ($port === 443 && $scheme === 'https') ? '' : ':' . $port;
+    $urls = [];
+    foreach ($ipList as $ip) {
+        $urls[] = $scheme . '://' . $ip . $portSuffix . ($basePath !== '' ? $basePath : '') . '/';
+    }
+    $hostnameUrl = $scheme . '://' . $hostname . $portSuffix . ($basePath !== '' ? $basePath : '') . '/';
+    $primaryUrl = $urls[0] ?? $hostnameUrl;
+
+    $firewallRuleActive = null;
+    if (DIRECTORY_SEPARATOR === '\\' && function_exists('exec')) {
+        $fwOut = [];
+        $fwCode = 1;
+        @exec('netsh advfirewall firewall show rule name="BBMS Local Network HTTP (Port ' . $port . ')" 2>nul', $fwOut, $fwCode);
+        $firewallRuleActive = ($fwCode === 0);
+    }
+
+    return [
+        'hostname' => $hostname,
+        'port' => $port,
+        'ips' => $ipList,
+        'urls' => $urls,
+        'hostname_url' => $hostnameUrl,
+        'primary_url' => $primaryUrl,
+        'apache_loopback_only' => $loopbackOnly,
+        'firewall_rule_active' => $firewallRuleActive,
+    ];
 }

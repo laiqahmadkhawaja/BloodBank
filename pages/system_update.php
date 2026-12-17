@@ -10,11 +10,37 @@ if (!is_super_admin()) {
 }
 
 bbms_updater_ensure();
+$uid = (int)current_user()['id'];
 
-// Post-update fresh request hook: runs updated PHP code schema/ensure migrations cleanly
+// Download helper for managed Windows maintenance .bat scripts (Super Admin only)
+if (isset($_GET['download_script'])) {
+    $scriptMap = [
+        'enable_zip' => 'enable_xampp_zip.bat',
+        'local_network' => 'setup_local_network.bat',
+    ];
+    $key = (string)$_GET['download_script'];
+    if (isset($scriptMap[$key])) {
+        $fileName = $scriptMap[$key];
+        $filePath = APP_ROOT . DIRECTORY_SEPARATOR . 'scripts' . DIRECTORY_SEPARATOR . $fileName;
+        if (is_file($filePath)) {
+            audit_log('SCRIPT_DOWNLOADED', 'settings', null, $fileName);
+            header('Content-Type: application/octet-stream');
+            header('Content-Disposition: attachment; filename="' . $fileName . '"');
+            header('Content-Length: ' . filesize($filePath));
+            header('X-Content-Type-Options: nosniff');
+            readfile($filePath);
+            exit;
+        }
+    }
+    set_flash('danger', 'Requested script file not found.');
+    redirect('pages/system_update.php');
+}
+
+// Post-update fresh request hook: runs updated PHP code schema/ensure migrations + one-time scripts cleanly
 if (isset($_GET['post_sync']) && $_GET['post_sync'] === '1') {
     try {
         $ranHooks = bbms_updater_run_code_schema_sync();
+        $onceScripts = bbms_updater_run_one_time_scripts($uid);
         if (isset($_GET['summary'])) {
             $summary = json_decode((string)$_GET['summary'], true);
             if (is_array($summary)) {
@@ -23,6 +49,9 @@ if (isset($_GET['post_sync']) && $_GET['post_sync'] === '1') {
                     . ", New Added: " . (int)($summary['added'] ?? 0);
                 if (!empty($summary['migrations'])) {
                     $msg .= ", SQL Migrations: " . implode(', ', $summary['migrations']);
+                }
+                if (!empty($onceScripts)) {
+                    $msg .= ", One-Time XAMPP Setup Auto-Executed (" . count($onceScripts) . ")";
                 }
                 $msg .= " | Code Schema Sync: " . count($ranHooks) . " checks passed | Pre-Update Backup: " . (string)($summary['backup_id'] ?? '');
                 set_flash('success', $msg);
@@ -34,7 +63,6 @@ if (isset($_GET['post_sync']) && $_GET['post_sync'] === '1') {
     redirect('pages/system_update.php');
 }
 
-$uid = (int)current_user()['id'];
 $activeTab = in_array($_POST['update_mode'] ?? ($_GET['mode'] ?? 'zip'), ['zip', 'folder', 'file'], true)
     ? (string)($_POST['update_mode'] ?? ($_GET['mode'] ?? 'zip'))
     : 'zip';
@@ -143,6 +171,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $restorePoints = bbms_list_system_restore_points();
+$zipStatus = bbms_get_xampp_zip_status();
+$lanInfo = bbms_get_lan_access_info();
 $updateLogs = db_fetch_all(
     "SELECT sul.*, u.full_name AS actor_name
      FROM system_update_logs sul
@@ -358,6 +388,105 @@ include __DIR__ . '/../includes/layout_start.php';
                     <?php endforeach; endif; ?>
                     </tbody>
                 </table>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- XAMPP ZIP ENABLER & LOCAL NETWORK (LAN) ACCESS -->
+<div class="row g-3 mt-1">
+    <div class="col-lg-6">
+        <div class="bbms-card p-3 h-100">
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                <h2 class="h6 fw-bold mb-0"><i class="bi bi-file-earmark-zip-fill text-primary me-1"></i>XAMPP ZIP Upload Enabler</h2>
+                <span class="badge <?= $zipStatus['ready'] ? 'bg-success' : 'bg-warning text-dark' ?>">
+                    <?= $zipStatus['ready'] ? 'Ready for Large ZIP Updates' : 'Needs Configuration' ?>
+                </span>
+            </div>
+            <p class="small text-muted mb-2">
+                Enables PHP <code>ZipArchive</code> and raises XAMPP upload limits (<code>128M</code> / <code>500 files</code>).
+                <code>scripts/enable_xampp_zip.bat</code> runs <strong>automatically once</strong> when installing the next update, and skips all future updates.
+            </p>
+            <div class="row g-2 small mb-3">
+                <div class="col-6">
+                    <div class="p-2 rounded border bg-light">
+                        <div class="text-muted">ZIP Extension</div>
+                        <div class="fw-bold <?= $zipStatus['zip_enabled'] ? 'text-success' : 'text-danger' ?>">
+                            <?= $zipStatus['zip_enabled'] ? 'Enabled (ZipArchive)' : 'Disabled' ?>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-6">
+                    <div class="p-2 rounded border bg-light">
+                        <div class="text-muted">Max Upload / Post</div>
+                        <div class="fw-bold"><?= e($zipStatus['upload_max_filesize']) ?> / <?= e($zipStatus['post_max_size']) ?></div>
+                    </div>
+                </div>
+                <div class="col-6">
+                    <div class="p-2 rounded border bg-light">
+                        <div class="text-muted">Max Files / Request</div>
+                        <div class="fw-bold"><?= (int)$zipStatus['max_file_uploads'] ?> files</div>
+                    </div>
+                </div>
+                <div class="col-6">
+                    <div class="p-2 rounded border bg-light">
+                        <div class="text-muted">One-Time Auto-Run</div>
+                        <div class="fw-bold <?= $zipStatus['once_autorun_done'] ? 'text-success' : 'text-primary' ?>">
+                            <?= $zipStatus['once_autorun_done'] ? 'Completed (1x Done)' : 'Queued for Next Update' ?>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+                <span class="text-muted" style="font-size:0.74rem;"><code>scripts/enable_xampp_zip.bat</code></span>
+                <a href="<?= e(url('pages/system_update.php?download_script=enable_zip')) ?>" class="btn btn-sm btn-outline-primary fw-semibold">
+                    <i class="bi bi-download me-1"></i>Download enable_xampp_zip.bat
+                </a>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-6">
+        <div class="bbms-card p-3 h-100">
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                <h2 class="h6 fw-bold mb-0"><i class="bi bi-router-fill text-success me-1"></i>Local Network (LAN / Office Wi-Fi) Access</h2>
+                <span class="badge <?= ($lanInfo['firewall_rule_active'] && !$lanInfo['apache_loopback_only']) ? 'bg-success' : 'bg-secondary' ?>">
+                    <?= $lanInfo['firewall_rule_active'] ? 'LAN Firewall Active (Port ' . (int)$lanInfo['port'] . ')' : 'Port ' . (int)$lanInfo['port'] . ' (Run Script as Admin)' ?>
+                </span>
+            </div>
+            <p class="small text-muted mb-2">
+                Open Blood Bank on any PC, laptop, or tablet on the same office Wi-Fi/LAN without installing XAMPP on client PCs.
+                Run <code>scripts/setup_local_network.bat</code> once as Administrator on this host PC.
+            </p>
+            <div class="d-flex gap-3 align-items-start flex-wrap flex-sm-nowrap mb-2">
+                <div class="flex-grow-1 min-w-0">
+                    <div class="small fw-semibold mb-1">Shareable Office Network URLs:</div>
+                    <?php if (empty($lanInfo['urls'])): ?>
+                        <div class="small text-muted mb-1">No active LAN IPv4 detected (use PC Name URL below).</div>
+                    <?php else: foreach ($lanInfo['urls'] as $u): ?>
+                        <div class="input-group input-group-sm mb-1">
+                            <input type="text" class="form-control font-monospace bg-light" value="<?= e($u) ?>" readonly>
+                            <button type="button" class="btn btn-outline-secondary" onclick="navigator.clipboard && navigator.clipboard.writeText(this.previousElementSibling.value); this.textContent='Copied!'; setTimeout(()=>this.textContent='Copy',1200);">Copy</button>
+                        </div>
+                    <?php endforeach; endif; ?>
+                    <div class="input-group input-group-sm mb-1">
+                        <input type="text" class="form-control font-monospace bg-light" value="<?= e($lanInfo['hostname_url']) ?>" readonly title="Computer Hostname URL">
+                        <button type="button" class="btn btn-outline-secondary" onclick="navigator.clipboard && navigator.clipboard.writeText(this.previousElementSibling.value); this.textContent='Copied!'; setTimeout(()=>this.textContent='Copy',1200);">Copy</button>
+                    </div>
+                    <div class="text-muted" style="font-size:0.72rem;">
+                        Tip: Reserve a static LAN IP for <strong><?= e($lanInfo['hostname']) ?></strong> in your Wi-Fi router DHCP settings.
+                    </div>
+                </div>
+                <div class="text-center border rounded p-2 bg-white flex-shrink-0">
+                    <div data-qrcode="<?= e($lanInfo['primary_url']) ?>" data-qr-cell="3"></div>
+                    <div class="text-muted mt-1" style="font-size:0.68rem;">Scan on Wi-Fi</div>
+                </div>
+            </div>
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-2">
+                <span class="text-muted" style="font-size:0.74rem;"><code>scripts/setup_local_network.bat</code></span>
+                <a href="<?= e(url('pages/system_update.php?download_script=local_network')) ?>" class="btn btn-sm btn-outline-success fw-semibold">
+                    <i class="bi bi-download me-1"></i>Download setup_local_network.bat
+                </a>
             </div>
         </div>
     </div>

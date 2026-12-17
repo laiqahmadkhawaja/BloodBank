@@ -208,6 +208,17 @@ include __DIR__ . '/../includes/layout_start.php';
         <?php endif; ?>
     </form>
 </div>
+<?php if (in_array($tab, ['general', 'backup'], true) && is_super_admin()): ?>
+<div class="bbms-card p-3 mt-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
+    <div>
+        <div class="fw-bold small"><i class="bi bi-hdd-network me-1 text-primary"></i>System Update, XAMPP ZIP Enabler &amp; Local Network (LAN) Access</div>
+        <div class="text-muted small">Install ZIP/Folder updates with automatic pre-update backups, download the XAMPP ZIP `.bat`, or share the office LAN Wi-Fi link &amp; QR code.</div>
+    </div>
+    <a href="<?= e(url('pages/system_update.php')) ?>" class="btn btn-sm btn-outline-primary fw-semibold">
+        <i class="bi bi-arrow-right-circle me-1"></i>Open Update &amp; LAN Center
+    </a>
+</div>
+<?php endif; ?>
 
 <?php elseif ($tab === 'blood_groups'): ?>
 <div class="bbms-card p-4">
