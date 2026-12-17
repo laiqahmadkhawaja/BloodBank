@@ -252,7 +252,7 @@ html, body {
     }
 }
 
-/* Print Layout */
+/* Print & PDF Crisp Black Ink Layout */
 @media print {
     .bbms-sidebar, .bbms-topbar, .bbms-no-print, .bbms-toast-container, footer {
         display: none !important;
@@ -265,11 +265,45 @@ html, body {
     }
     body {
         background: #fff !important;
+        color: #000 !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
     }
     .bbms-card {
-        border: 1px solid #ccc !important;
+        border: 1px solid #222 !important;
         box-shadow: none !important;
     }
+    .bbms-content,
+    .bbms-content :not(.cm-footer):not(.cm-footer *):not(.bg-dark):not(.bg-dark *):not(.bg-success):not(.bg-success *):not(.pay-stamp) {
+        color: #000 !important;
+    }
+    .bbms-content .badge:not(.bg-dark):not(.bg-success) {
+        background: #fff !important;
+        color: #000 !important;
+        border: 1px solid #222 !important;
+        font-weight: 700 !important;
+    }
+    .table > thead th,
+    .table th,
+    .table td {
+        color: #000 !important;
+        border-color: #222 !important;
+    }
+}
+.bbms-pdf-capture,
+.bbms-pdf-capture :not(.cm-footer):not(.cm-footer *):not(.bg-dark):not(.bg-dark *):not(.bg-success):not(.bg-success *):not(.pay-stamp) {
+    color: #000 !important;
+}
+.bbms-pdf-capture .badge:not(.bg-dark):not(.bg-success) {
+    background: #fff !important;
+    color: #000 !important;
+    border: 1px solid #222 !important;
+    font-weight: 700 !important;
+}
+.bbms-pdf-capture th,
+.bbms-pdf-capture td {
+    color: #000 !important;
+    border-color: #222 !important;
 }
 
 /* Global Search-Inside-Select Dropdown */

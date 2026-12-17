@@ -79,13 +79,34 @@ include __DIR__ . '/../includes/layout_start.php';
 ?>
 <style>
 @page { size: A4 landscape; margin: 5mm 6mm; }
+#ssPrintHeader, #ssSectionStock, #ssSectionLog, #ssSectionFinance, #ssPrintSigs {
+    color: #000 !important;
+}
+#ssPrintHeader *, #ssSectionStock *, #ssSectionLog *, #ssSectionFinance *, #ssPrintSigs * {
+    color: #000 !important;
+}
+#ssPrintHeader .badge.bg-dark,
+#ssSectionStock .badge.bg-dark,
+#ssSectionFinance .badge.bg-success {
+    background: #fff !important;
+    color: #000 !important;
+    border: 1.2px solid #000 !important;
+    font-weight: 700 !important;
+}
+#ssSectionLog .badge,
+#ssSectionFinance .badge {
+    background: #fff !important;
+    color: #000 !important;
+    border: 1px solid #222 !important;
+    font-weight: 700 !important;
+}
 .bbms-pdf-landscape #ssPrintHeader,
 .bbms-pdf-landscape #ssSectionStock .bbms-card,
 .bbms-pdf-landscape #ssSectionLog,
-.bbms-pdf-landscape #ssSectionFinance .bbms-card { margin-bottom: 4px !important; box-shadow: none !important; }
-.bbms-pdf-landscape #ssPrintHeader { padding: 4px 8px !important; }
-.bbms-pdf-landscape #ssPrintHeader h5 { font-size: 13px !important; }
-.bbms-pdf-landscape .bbms-card-header { padding: 2px 6px !important; font-size: 9.5px !important; }
+.bbms-pdf-landscape #ssSectionFinance .bbms-card { margin-bottom: 4px !important; box-shadow: none !important; border-color: #222 !important; }
+.bbms-pdf-landscape #ssPrintHeader { padding: 4px 8px !important; font-size: 10px !important; }
+.bbms-pdf-landscape #ssPrintHeader h5 { font-size: 14px !important; color: #000 !important; }
+.bbms-pdf-landscape .bbms-card-header { padding: 3px 6px !important; font-size: 10px !important; color: #000 !important; border-color: #222 !important; }
 .bbms-pdf-landscape #ssSectionStock { display: grid !important; grid-template-columns: 1.32fr 1fr !important; gap: 6px !important; margin: 0 0 4px 0 !important; }
 .bbms-pdf-landscape #ssSectionStock > [class*="col-"] { width: 100% !important; max-width: 100% !important; padding: 0 !important; margin: 0 !important; }
 .bbms-pdf-landscape #ssSectionFinance { display: grid !important; grid-template-columns: 1.15fr 1fr !important; gap: 6px !important; margin: 0 !important; }
@@ -96,14 +117,15 @@ include __DIR__ . '/../includes/layout_start.php';
 .bbms-pdf-landscape #ssConsTable th, .bbms-pdf-landscape #ssConsTable td,
 .bbms-pdf-landscape #ssLogTable th, .bbms-pdf-landscape #ssLogTable td,
 .bbms-pdf-landscape #ssFinanceTable th, .bbms-pdf-landscape #ssFinanceTable td,
-.bbms-pdf-landscape #ssSectionFinance table th, .bbms-pdf-landscape #ssSectionFinance table td { padding: 1.5px 4px !important; font-size: 8.5px !important; line-height: 1.15 !important; border-color: #666 !important; }
-.bbms-pdf-landscape #ssLogTable .badge { font-size: 7.5px !important; padding: 1px 4px !important; }
+.bbms-pdf-landscape #ssSectionFinance table th, .bbms-pdf-landscape #ssSectionFinance table td { padding: 2px 4px !important; font-size: 9.5px !important; line-height: 1.2 !important; border-color: #222 !important; color: #000 !important; font-weight: 500; }
+.bbms-pdf-landscape th { font-weight: 700 !important; }
+.bbms-pdf-landscape #ssLogTable .badge { font-size: 8.5px !important; padding: 1px 4px !important; }
 @media print {
-    html, body { font-size: 9px !important; background: #fff !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    html, body { font-size: 10px !important; color: #000 !important; background: #fff !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     .bbms-shell, .bbms-main, .bbms-content { display: block !important; margin: 0 !important; padding: 0 !important; animation: none !important; opacity: 1 !important; transform: none !important; }
-    #ssPrintHeader { padding: 4px 8px !important; margin-bottom: 4px !important; }
-    #ssPrintHeader h5 { font-size: 13px !important; }
-    .bbms-card-header { padding: 2px 6px !important; font-size: 9.5px !important; }
+    #ssPrintHeader { padding: 4px 8px !important; margin-bottom: 4px !important; font-size: 10px !important; }
+    #ssPrintHeader h5 { font-size: 14px !important; color: #000 !important; }
+    .bbms-card-header { padding: 3px 6px !important; font-size: 10px !important; color: #000 !important; border-color: #222 !important; }
     #ssSectionStock { display: grid !important; grid-template-columns: 1.32fr 1fr !important; gap: 6px !important; margin: 0 0 4px 0 !important; break-inside: avoid; page-break-inside: avoid; }
     #ssSectionStock > [class*="col-"] { width: 100% !important; max-width: 100% !important; padding: 0 !important; margin: 0 !important; }
     #ssSectionFinance { display: grid !important; grid-template-columns: 1.15fr 1fr !important; gap: 6px !important; margin: 0 !important; break-inside: avoid; page-break-inside: avoid; }
@@ -114,10 +136,11 @@ include __DIR__ . '/../includes/layout_start.php';
     #ssConsTable th, #ssConsTable td,
     #ssLogTable th, #ssLogTable td,
     #ssFinanceTable th, #ssFinanceTable td,
-    #ssSectionFinance table th, #ssSectionFinance table td { padding: 1.5px 4px !important; font-size: 8.5px !important; line-height: 1.15 !important; border-color: #666 !important; }
-    #ssLogTable .badge { font-size: 7.5px !important; padding: 1px 4px !important; }
-    .bbms-card { margin-bottom: 4px !important; box-shadow: none !important; }
-    #ssPrintSigs { margin-top: 8px !important; padding-top: 4px !important; font-size: 9px !important; }
+    #ssSectionFinance table th, #ssSectionFinance table td { padding: 2px 4px !important; font-size: 9.5px !important; line-height: 1.2 !important; border-color: #222 !important; color: #000 !important; font-weight: 500; }
+    #ssSectionStock th, #ssSectionLog th, #ssSectionFinance th { font-weight: 700 !important; }
+    #ssLogTable .badge { font-size: 8.5px !important; padding: 1px 4px !important; }
+    .bbms-card { margin-bottom: 4px !important; box-shadow: none !important; border-color: #222 !important; }
+    #ssPrintSigs { margin-top: 8px !important; padding-top: 4px !important; font-size: 10px !important; color: #000 !important; }
 }
 </style>
 
