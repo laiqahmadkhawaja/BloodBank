@@ -238,15 +238,15 @@ $isWithoutCrossmatch = (strcasecmp((string)($issue['special_requirements'] ?? ''
 $consentInstructions = (string)setting('transfusion_consent_instructions', '');
 $instructionLines = array_values(array_filter(array_map('trim', explode("\n", str_replace("\r", "", $consentInstructions)))));
 
-$centerTitle = (string)setting('report_center_title', 'LIFE LINE BLOOD BANK');
+$centerTitle = bbms_center_title();
 $centerSub = (string)setting('report_center_subtitle', '24/7 Blood Bank Service Provider');
 $reportTitle = (string)setting('report_title', 'CROSS MATCH REPORT');
 $compatNote = (string)setting('report_compatibility_note', 'ISSUE ONE PINT OF F.W.B AFTER GROUPING AND SCREENING WITH CROSS MATCH COMPATIBLE.');
-$sigLeftName = (string)setting('report_signatory_left_name', 'Mrs. Aqsa Sohail');
-$sigLeftTitle = (string)setting('report_signatory_left_title', 'Consultant Biochemist');
-$sigRightName = (string)setting('report_signatory_right_name', 'Dr. Mulazim Hussain Bokhari');
-$sigRightTitle = (string)setting('report_signatory_right_title', 'M.B.B.S; M.PHIL | Consultant Pathologist');
-$footerAddr = (string)setting('report_footer_address', '');
+$sigLeftName = trim((string)setting('report_signatory_left_name', ''));
+$sigLeftTitle = trim((string)setting('report_signatory_left_title', 'Consultant Biochemist'));
+$sigRightName = trim((string)setting('report_signatory_right_name', ''));
+$sigRightTitle = trim((string)setting('report_signatory_right_title', 'Consultant Pathologist'));
+$footerAddr = bbms_center_address_line();
 
 $page_title = ($isConsentPageView ? 'Patient Transfusion Consent Form — ' : 'Cross Match Report & Issue Consent — ') . $issue['voucher_number'];
 $page_subtitle = $isConsentPageView
@@ -259,33 +259,33 @@ include __DIR__ . '/../includes/layout_start.php';
 <style>
 @page {
     size: A4 portrait;
-    margin: 5.5mm 6mm;
+    margin: 4.5mm 6mm;
 }
 @media print {
     .bbms-sidebar, .bbms-topbar, .no-print, .bbms-breadcrumb, .bbms-toast-container { display: none !important; }
-    .bbms-main, .bbms-content { margin: 0 !important; padding: 0 !important; }
+    html, body, .bbms-shell, .bbms-main, .bbms-content, .bbms-doc-stage, .bbms-doc-scale { margin: 0 !important; padding: 0 !important; overflow: visible !important; height: auto !important; max-height: none !important; width: 100% !important; max-width: 100% !important; transform: none !important; }
     body { background: #fff !important; }
-    .a4-sheet { box-shadow: none !important; border: none !important; padding: 0 !important; margin: 0 auto !important; width: 100% !important; max-width: 100% !important; }
+    .a4-sheet { box-shadow: none !important; border: none !important; padding: 0 !important; margin: 0 auto !important; width: 100% !important; max-width: 100% !important; overflow: visible !important; }
     .a4-page-break { page-break-before: always; break-before: page; margin-top: 0 !important; }
 }
 .a4-sheet {
     background: #fff;
-    color: #111;
+    color: #000;
     max-width: 850px;
     margin: 0 auto;
-    padding: 10px 14px;
+    padding: 8px 12px;
     border: 1px solid #d5dbe3;
     border-radius: 6px;
     font-family: "Times New Roman", Georgia, serif;
 }
 .cm-card {
-    border: 1.5px solid #222;
-    padding: 8px 13px 7px;
+    border: 1.5px solid #000;
+    padding: 7px 12px 6px;
 }
 .cm-seal {
-    width: 54px;
-    height: 54px;
-    border: 2px solid #222;
+    width: 56px;
+    height: 56px;
+    border: 2px solid #000;
     border-radius: 50%;
     display: flex;
     flex-direction: column;
@@ -295,6 +295,7 @@ include __DIR__ . '/../includes/layout_start.php';
     font-family: Arial, sans-serif;
     line-height: 1.05;
     flex-shrink: 0;
+    color: #000;
 }
 .cm-title {
     font-size: 20px;
@@ -318,8 +319,8 @@ include __DIR__ . '/../includes/layout_start.php';
 .bg-boxes {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    gap: 9px;
-    margin: 5px 0 6px;
+    gap: 8px;
+    margin: 4px 0 5px;
 }
 .bg-box-wrap {
     text-align: center;
@@ -344,27 +345,27 @@ include __DIR__ . '/../includes/layout_start.php';
 .detail-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 14px;
-    border-top: 1px solid #888;
-    border-bottom: 1px solid #888;
-    padding: 5px 0;
-    margin-bottom: 5px;
+    gap: 12px;
+    border-top: 1px solid #222;
+    border-bottom: 1px solid #222;
+    padding: 4px 0;
+    margin-bottom: 4px;
 }
 .detail-col-left {
-    border-right: 1px dashed #444;
+    border-right: 1px dashed #222;
     padding-right: 12px;
 }
 .detail-heading {
-    font-size: 12.5px;
+    font-size: 12px;
     font-weight: 700;
     text-decoration: underline;
     font-style: italic;
-    margin-bottom: 3px;
+    margin-bottom: 2px;
 }
 .detail-row {
     display: flex;
-    font-size: 12px;
-    line-height: 1.38;
+    font-size: 11.6px;
+    line-height: 1.32;
 }
 .detail-lbl {
     width: 102px;
@@ -373,23 +374,23 @@ include __DIR__ . '/../includes/layout_start.php';
 }
 .detail-val {
     flex: 1;
-    border-bottom: 1px dotted #aaa;
+    border-bottom: 1px dotted #444;
     font-weight: 600;
 }
 .scr-title {
     text-align: center;
-    font-size: 12.5px;
+    font-size: 12px;
     font-weight: 700;
     text-decoration: underline;
     letter-spacing: 0.4px;
-    margin-bottom: 3px;
+    margin-bottom: 2px;
 }
 .scr-table {
     width: 90%;
     max-width: 680px;
-    margin: 0 auto 5px;
+    margin: 0 auto 4px;
     border-collapse: collapse;
-    font-size: 12px;
+    font-size: 11.5px;
 }
 .scr-table td {
     padding: 1px 6px;
@@ -430,32 +431,32 @@ include __DIR__ . '/../includes/layout_start.php';
     font-style: italic;
 }
 .cm-footer {
-    background: #1f242b;
+    background: #000;
     color: #fff;
     text-align: center;
     font-family: Arial, sans-serif;
-    font-size: 9.5px;
+    font-size: 9.2px;
     padding: 3px 8px;
     margin-top: 4px;
     border-radius: 2px;
 }
 .cm-instructions {
     margin-top: 4px;
-    padding-top: 4px;
-    border-top: 1px dashed #999;
+    padding-top: 3px;
+    border-top: 1px dashed #222;
     font-family: Arial, sans-serif;
-    font-size: 9.3px;
-    line-height: 1.26;
-    color: #222;
+    font-size: 9px;
+    line-height: 1.24;
+    color: #000;
 }
 .cm-instructions-title {
     font-weight: 700;
     text-transform: uppercase;
-    font-size: 9.3px;
+    font-size: 9px;
     margin-bottom: 1px;
 }
 .cut-divider {
-    border-top: 1.5px dashed #555;
+    border-top: 1.5px dashed #000;
     margin: 6px 0 4px;
     position: relative;
     text-align: center;
@@ -464,33 +465,35 @@ include __DIR__ . '/../includes/layout_start.php';
     background: #fff;
     padding: 0 8px;
     font-size: 8.5px;
-    color: #555;
+    color: #000;
+    font-weight: 700;
     position: relative;
     top: -7px;
     font-family: Arial, sans-serif;
 }
 .consent-card {
-    border: 1.5px solid #222;
+    border: 1.5px solid #000;
     padding: 6px 11px 6px;
-    background: #fcfcfd;
+    background: #fff;
     font-family: Arial, sans-serif;
+    color: #000;
 }
 .consent-heading {
     text-align: center;
-    font-size: 11.5px;
+    font-size: 11.8px;
     font-weight: 700;
     text-transform: uppercase;
-    border-bottom: 1px solid #888;
+    border-bottom: 1.2px solid #000;
     padding-bottom: 2px;
-    margin-bottom: 5px;
+    margin-bottom: 4px;
 }
 .consent-patient-strip {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    gap: 3px 8px;
+    gap: 2px 8px;
     font-size: 10px;
     background: #f3f5f8;
-    border: 1px solid #d5dbe3;
+    border: 1px solid #444;
     border-radius: 4px;
     padding: 3px 8px;
     margin-bottom: 5px;
@@ -499,18 +502,18 @@ include __DIR__ . '/../includes/layout_start.php';
     direction: rtl;
     text-align: right;
     font-family: "Jameel Noori Nastaleeq", "Noto Nastaliq Urdu", "Noto Sans Arabic", Tahoma, Arial, sans-serif;
-    font-size: 10.2px;
-    line-height: 1.42;
-    color: #111;
+    font-size: 14px;
+    line-height: 1.52;
+    color: #000;
     background: #fff;
-    border: 1px solid #dfe3ea;
+    border: 1.2px solid #222;
     border-radius: 4px;
-    padding: 5px 10px;
+    padding: 6px 11px;
     margin-bottom: 6px;
 }
 .consent-urdu-title {
     font-weight: 700;
-    font-size: 10.8px;
+    font-size: 14.5px;
     margin-bottom: 3px;
     color: #000;
     text-align: right;
@@ -518,7 +521,7 @@ include __DIR__ . '/../includes/layout_start.php';
 .consent-urdu-items {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 2.5px;
 }
 .consent-urdu-item {
     display: flex;
@@ -540,20 +543,32 @@ include __DIR__ . '/../includes/layout_start.php';
 .consent-footer-line {
     display: grid;
     grid-template-columns: 1.15fr 0.85fr 0.95fr 1.25fr;
-    gap: 10px;
+    gap: 8px;
     align-items: end;
     font-size: 10px;
-    margin-top: 8px;
+    margin-top: 6px;
 }
 .consent-sig-inline {
     text-align: center;
     font-weight: 600;
 }
 .consent-sig-inline .sig-rule {
-    border-top: 1px solid #222;
+    border-top: 1.2px solid #000;
     padding-top: 2px;
     font-size: 9.2px;
-    margin-top: 12px;
+    margin-top: 11px;
+}
+.consent-meta {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px 10px;
+    font-size: 10px;
+    border: 1px solid #000;
+    border-radius: 3px;
+    padding: 4px 8px;
+    margin: 5px 0 6px;
+    background: #fafbfc;
+    color: #000;
 }
 .consent-issued-row {
     display: flex;
@@ -584,74 +599,133 @@ include __DIR__ . '/../includes/layout_start.php';
 }
 /* Full standalone Patient Transfusion Consent Form (in-facility transfusion) */
 .full-consent-card {
-    border: 1.8px solid #1f242b;
-    padding: 14px 18px;
+    border: 1.8px solid #000;
+    padding: 10px 14px;
     font-family: Arial, sans-serif;
+    color: #000;
 }
 .fc-section-title {
-    font-size: 11px;
+    font-size: 10.2px;
     font-weight: 700;
     text-transform: uppercase;
-    letter-spacing: 0.4px;
+    letter-spacing: 0.35px;
     background: #f1f4f8;
-    border-left: 3px solid #b91c1c;
-    padding: 4px 8px;
-    margin: 10px 0 6px;
+    border-left: 3px solid #000;
+    padding: 2.5px 7px;
+    margin: 5px 0 3px;
+    color: #000;
 }
 .fc-info-grid {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
-    gap: 5px 12px;
-    font-size: 11px;
-    border: 1px solid #cfd6df;
+    gap: 3px 8px;
+    font-size: 10.2px;
+    border: 1px solid #222;
     border-radius: 4px;
-    padding: 7px 10px;
+    padding: 4px 8px;
     background: #fafbfc;
+    color: #000;
 }
 .fc-units-table {
     width: 100%;
     border-collapse: collapse;
-    font-size: 10.5px;
-    margin-bottom: 8px;
+    font-size: 10px;
+    margin-bottom: 5px;
+    color: #000;
 }
 .fc-units-table th, .fc-units-table td {
-    border: 1px solid #adb5bd;
-    padding: 4px 7px;
+    border: 1px solid #000;
+    padding: 2.5px 6px;
 }
 .fc-units-table th {
     background: #eef1f5;
     font-weight: 700;
 }
 .fc-terms-en {
-    font-size: 10.5px;
-    line-height: 1.42;
-    margin-bottom: 8px;
+    font-size: 9.6px;
+    line-height: 1.28;
+    margin-bottom: 5px;
+    color: #000;
 }
 .fc-terms-en ol {
-    margin: 4px 0 0;
-    padding-left: 18px;
+    margin: 2px 0 0;
+    padding-left: 16px;
 }
 .fc-terms-en li {
-    margin-bottom: 2px;
+    margin-bottom: 1px;
 }
-.fc-vitals-grid {
-    display: grid;
-    grid-template-columns: repeat(5, 1fr);
-    gap: 8px;
-    font-size: 10.5px;
-    border: 1px dashed #6c757d;
+.fc-urdu-box {
+    direction: rtl;
+    text-align: right;
+    font-family: "Jameel Noori Nastaleeq", "Noto Nastaliq Urdu", "Noto Sans Arabic", Tahoma, Arial, sans-serif;
+    font-size: 16px;
+    line-height: 1.58;
+    color: #000;
+    background: #fff;
+    border: 1.5px solid #000;
     border-radius: 4px;
-    padding: 7px 9px;
-    margin: 8px 0 18px;
+    padding: 7px 12px;
+    margin-bottom: 6px;
 }
-.fc-sigs-4 {
+.fc-urdu-title {
+    font-weight: 700;
+    font-size: 16.5px;
+    margin-bottom: 4px;
+    color: #000;
+    border-bottom: 1.2px solid #000;
+    padding-bottom: 2px;
+}
+.fc-mon-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 9.5px;
+    margin-bottom: 3px;
+    color: #000;
+}
+.fc-mon-table th, .fc-mon-table td {
+    border: 1px solid #000;
+    padding: 2.5px 6px;
+}
+.fc-mon-table th {
+    background: #f1f4f8;
+    font-weight: 700;
+}
+.fc-rxn-bar {
+    font-size: 9.2px;
+    border: 1px dashed #000;
+    border-radius: 3px;
+    padding: 2.5px 8px;
+    margin-bottom: 5px;
+    color: #000;
+    background: #fafbfc;
+}
+.fc-sigs-row {
+    display: grid;
+    grid-template-columns: auto 1fr 1fr;
+    gap: 12px 18px;
+    margin-top: 8px;
+    align-items: end;
+    text-align: center;
+    font-size: 10px;
+    font-weight: 600;
+    color: #000;
+}
+.fc-thumb-box {
+    width: 64px;
+    height: 38px;
+    border: 1.3px dashed #000;
+    border-radius: 3px;
+    margin: 0 auto 2px;
+}
+.fc-sigs-2 {
     display: grid;
     grid-template-columns: repeat(2, 1fr);
-    gap: 28px 32px;
-    margin-top: 26px;
+    gap: 18px 28px;
+    margin-top: 15px;
     text-align: center;
-    font-size: 10.5px;
+    font-size: 10px;
     font-weight: 600;
+    color: #000;
 }
 </style>
 
@@ -766,8 +840,8 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
             </div>
             <?php else: ?>
             <div class="cm-seal">
-                <span style="font-size:15px;font-weight:900;color:#b91c1c;">&#129656;</span>
-                <span style="font-size:7px;font-weight:700;">LIFE SAVERS</span>
+                <span style="font-size:14px;font-weight:900;">+</span>
+                <span style="font-size:6.5px;font-weight:700;"><?= e(mb_substr($centerTitle, 0, 12)) ?></span>
             </div>
             <?php endif; ?>
             <div class="text-center flex-grow-1">
@@ -845,37 +919,85 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
             </ol>
         </div>
 
-        <div class="consent-urdu-box" style="font-size:10.5px; line-height:1.5; padding:6px 12px;">
-            <div class="consent-urdu-title" style="font-size:11px;">اقرار نامہ و اجازت برائے انتقالِ خون (Patient / Attendant Declaration):</div>
-            <div>
-                میں تصدیق کرتا / کرتی ہوں کہ مجھے مریض <strong><?= e($issue['patient_name']) ?></strong> کو خون / بلڈ کمپوننٹ لگوانے کے تمام فوائد، ممکنہ خطرات اور ری ایکشن (مثلاً بخار، کپکپی، خارش، سانس میں دشواری یا بلڈ پریشر کی تبدیلی وغیرہ) کے بارے میں اردو زبان میں مکمل طور پر سمجھا دیا گیا ہے۔ مجھے لازمی ٹیسٹوں (HBsAg, HCV, HIV, Syphilis, Malaria) اور دورانِ انتقالِ خون مکمل نگرانی و کسی بھی تکلیف کی صورت میں فوری عملے کو اطلاع دینے کی ہدایت کر دی گئی ہے۔ میں اپنی مکمل رضامندی سے بلڈ ٹرانسفیوژن (انتقالِ خون) کی اجازت دیتا / دیتی ہوں۔
+        <div class="fc-urdu-box" dir="rtl">
+            <div class="fc-urdu-title">اقرار نامہ و اجازت نامہ برائے انتقالِ خون (Patient / Attendant Declaration):</div>
+            <div class="consent-urdu-items" style="gap:3px;">
+                <div class="consent-urdu-item">
+                    <span class="consent-urdu-num" dir="ltr">1.</span>
+                    <span class="consent-urdu-text">ہمارے مریض <strong><?= e($issue['patient_name']) ?></strong> کو خون / بلڈ کمپوننٹ لگوانے کی اشد ضرورت ہے اور ڈاکٹر نے ہمیں اس سلسلے سے آگاہ کر دیا ہے۔</span>
+                </div>
+                <div class="consent-urdu-item">
+                    <span class="consent-urdu-num" dir="ltr">2.</span>
+                    <span class="consent-urdu-text">ہمارے مریض کو <strong><?= e($issue['hospital_name'] ?: $centerTitle) ?></strong> میں خون کی بوتل لگائی جا رہی ہے؛ ہمیں اس کے تمام فوائد، ممکنہ خطرات و خدشات اور ری ایکشن (مثلاً بخار، کپکپی، خارش، سانس میں دشواری یا بلڈ پریشر کی تبدیلی وغیرہ) کے بارے میں اردو زبان میں مکمل طور پر سمجھا دیا گیا ہے۔</span>
+                </div>
+                <div class="consent-urdu-item">
+                    <span class="consent-urdu-num" dir="ltr">3.</span>
+                    <span class="consent-urdu-text">مجھے بتا دیا گیا ہے کہ یہ بلڈ تمام لازمی ٹیسٹوں (<strong>HBsAg, HCV, HIV, Syphilis, Malaria</strong>) کی بیماریوں سے پاک ہے اور دورانِ انتقالِ خون مکمل نگرانی لازمی ہے؛ کسی بھی تکلیف کی صورت میں فوراً عملے کو اطلاع دینے کی ہدایت کر دی گئی ہے۔</span>
+                </div>
+                <div class="consent-urdu-item">
+                    <span class="consent-urdu-num" dir="ltr">4.</span>
+                    <span class="consent-urdu-text">یہ بھی ممکن ہے کہ تمام احتیاط کے باوجود معمولی ری ایکشن (Reaction) سے لے کر موت بھی واقع ہو سکتی ہے۔</span>
+                </div>
+                <div class="consent-urdu-item">
+                    <span class="consent-urdu-num" dir="ltr">5.</span>
+                    <span class="consent-urdu-text">ان سب کے باوجود ہم اپنی مکمل رضامندی سے خون لگانے (انتقالِ خون) کی اجازت دیتے ہیں؛ کسی بھی نقصان کی صورت میں ہسپتال، بلڈ بینک یا عملہ ذمہ دار نہیں ہوگا۔</span>
+                </div>
             </div>
         </div>
 
-        <div class="fc-section-title">4. Pre-Transfusion Verification &amp; Monitoring (ٹرانسفیوژن سے قبل معائنہ)</div>
-        <div class="fc-vitals-grid">
-            <div><strong>Pre-Tx BP:</strong> __________</div>
-            <div><strong>Pulse:</strong> __________</div>
-            <div><strong>Temp:</strong> __________</div>
-            <div><strong>Start Time:</strong> __________</div>
-            <div><strong>End Time:</strong> __________</div>
+        <div class="fc-section-title">4. Transfusion Monitoring &amp; Reaction Record (مختصر معائنہ و نگرانی)</div>
+        <table class="fc-mon-table">
+            <thead>
+                <tr>
+                    <th style="width:18%;">Stage</th>
+                    <th style="width:18%;">Time</th>
+                    <th style="width:20%;">BP / Temp</th>
+                    <th style="width:18%;">Pulse / Resp</th>
+                    <th>Condition / Reaction / Staff Initial</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><strong>Pre-Tx / Start</strong></td>
+                    <td>______ AM / PM</td>
+                    <td>BP: _____ &nbsp; T: ____</td>
+                    <td>P: ____ &nbsp; R: ____</td>
+                    <td>&#9744; Pt Verified &nbsp; Sign: _____________</td>
+                </tr>
+                <tr>
+                    <td><strong>15 Min / Finish</strong></td>
+                    <td>______ AM / PM</td>
+                    <td>BP: _____ &nbsp; T: ____</td>
+                    <td>P: ____ &nbsp; R: ____</td>
+                    <td>&#9744; No Reaction &nbsp; &#9744; Suspected Reaction</td>
+                </tr>
+            </tbody>
+        </table>
+        <div class="fc-rxn-bar">
+            <strong>If Transfusion Reaction Occurs:</strong> 1. Stop transfusion immediately &bull; 2. Keep vein open with slow saline drip &bull; 3. Inform doctor &amp; follow reaction protocol.
         </div>
 
-        <div class="consent-meta" style="margin-bottom:10px;">
+        <div class="consent-meta" style="margin-bottom:4px;">
             <div><strong>Attendant / Signer:</strong> <?= e($issue['received_by'] ?: '_______________________') ?></div>
             <div><strong>Relation:</strong> <?= !empty($issue['receiver_relation']) ? e($issue['receiver_relation']) : '______________________' ?></div>
             <div><strong>Phone / CNIC:</strong> <?= e($consentPhone !== '' ? $consentPhone : '_________________') ?></div>
         </div>
 
-        <div class="fc-sigs-4">
+        <div class="fc-sigs-row">
+            <div>
+                <div class="fc-thumb-box"></div>
+                <div>Thumb (انگوٹھا)</div>
+            </div>
             <div class="consent-sig-line">Patient / Attendant Signature (دستخط مریض / لواحقین)</div>
             <div class="consent-sig-line">Witness Signature &amp; Name (دستخط گواہ)</div>
+        </div>
+        <div class="fc-sigs-2">
             <div class="consent-sig-line">Transfusion Officer / Nurse Signature</div>
             <div class="consent-sig-line">Doctor / Issued By: <?= e($issue['issued_by_name'] ?? 'Blood Bank Staff') ?></div>
         </div>
 
         <?php if ($footerAddr !== ''): ?>
-        <div class="cm-footer mt-3"><?= e($footerAddr) ?></div>
+        <div class="cm-footer mt-2"><?= e($footerAddr) ?></div>
         <?php endif; ?>
     </div>
 </div>
@@ -893,8 +1015,8 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
             </div>
             <?php else: ?>
             <div class="cm-seal">
-                <span style="font-size:15px;font-weight:900;color:#b91c1c;">&#129656;</span>
-                <span style="font-size:7px;font-weight:700;">LIFE SAVERS</span>
+                <span style="font-size:14px;font-weight:900;">+</span>
+                <span style="font-size:6.5px;font-weight:700;"><?= e(mb_substr($centerTitle, 0, 12)) ?></span>
             </div>
             <?php endif; ?>
             <div class="text-center flex-grow-1">
@@ -980,13 +1102,13 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
         <!-- SIGNATORIES & NOT VALID FOR COURT -->
         <div class="cm-sigs">
             <div>
-                <div style="font-weight:700;"><?= e($sigLeftName) ?></div>
-                <div style="font-size:9.5px;"><?= e($sigLeftTitle) ?></div>
+                <?php if ($sigLeftName !== ''): ?><div style="font-weight:700;"><?= e($sigLeftName) ?></div><?php endif; ?>
+                <div style="font-size:9.5px;<?= $sigLeftName === '' ? 'font-weight:700;' : '' ?>"><?= e($sigLeftTitle !== '' ? $sigLeftTitle : 'Authorized Signatory') ?></div>
             </div>
             <div class="cm-court">Not Valid For Court</div>
             <div class="text-end">
-                <div style="font-weight:700;"><?= e($sigRightName) ?></div>
-                <div style="font-size:9.5px;"><?= e($sigRightTitle) ?></div>
+                <?php if ($sigRightName !== ''): ?><div style="font-weight:700;"><?= e($sigRightName) ?></div><?php endif; ?>
+                <div style="font-size:9.5px;<?= $sigRightName === '' ? 'font-weight:700;' : '' ?>"><?= e($sigRightTitle !== '' ? $sigRightTitle : 'Authorized Signatory') ?></div>
             </div>
         </div>
 

@@ -48,9 +48,9 @@ foreach ($invItems as $ii) {
 }
 $payments = $invoice ? db_fetch_all("SELECT * FROM payments WHERE invoice_id = ? AND status != 'Voided' ORDER BY id ASC", [(int)$invoice['id']], 'i') : [];
 
-$centerTitle = (string)setting('report_center_title', setting('blood_bank_name', 'LIFE LINE BLOOD BANK'));
+$centerTitle = bbms_center_title();
 $centerSub = (string)setting('report_center_subtitle', '24/7 Blood Bank Service Provider');
-$footerAddr = (string)setting('report_footer_address', setting('blood_bank_address', ''));
+$footerAddr = bbms_center_address_line();
 $cur = (string)setting('currency_symbol', 'PKR');
 
 $payStatus = $invoice ? $invoice['status'] : 'Paid';

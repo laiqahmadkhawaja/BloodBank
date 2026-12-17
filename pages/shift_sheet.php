@@ -52,7 +52,7 @@ $netBankBalance = round((float)$totals['bank_in'] - (float)$totals['bank_refund'
 $grossCollected = round((float)$totals['cash_in'] + (float)$totals['bank_in'], 2);
 $combinedFinalCash = round((float)$totals['net_cash_hand'] + (float)($lt['final_amount'] ?? 0), 2);
 $combinedNetBank = round($netBankBalance + (float)($lt['online_net'] ?? ($lt['online_received'] ?? 0)), 2);
-$centerTitle = setting('report_center_title', setting('blood_bank_name', 'LIFE LINE BLOOD BANK'));
+$centerTitle = bbms_center_title();
 $sheetFileSafe = preg_replace('/[^A-Za-z0-9_-]+/', '_', $viewDate . '_' . $shiftFilter);
 
 $waLines = [
@@ -117,7 +117,7 @@ include __DIR__ . '/../includes/layout_start.php';
 .bbms-pdf-landscape #ssConsTable th, .bbms-pdf-landscape #ssConsTable td,
 .bbms-pdf-landscape #ssLogTable th, .bbms-pdf-landscape #ssLogTable td,
 .bbms-pdf-landscape #ssFinanceTable th, .bbms-pdf-landscape #ssFinanceTable td,
-.bbms-pdf-landscape #ssSectionFinance table th, .bbms-pdf-landscape #ssSectionFinance table td { padding: 2px 4px !important; font-size: 9.5px !important; line-height: 1.2 !important; border-color: #222 !important; color: #000 !important; font-weight: 500; }
+.bbms-pdf-landscape #ssSectionFinance table th, .bbms-pdf-landscape #ssSectionFinance table td { padding: 2px 4px !important; font-size: 9.5px !important; line-height: 1.2 !important; border-color: #000 !important; color: #000 !important; font-weight: 500; }
 .bbms-pdf-landscape th { font-weight: 700 !important; }
 .bbms-pdf-landscape #ssLogTable .badge { font-size: 8.5px !important; padding: 1px 4px !important; }
 @media print {
@@ -125,7 +125,7 @@ include __DIR__ . '/../includes/layout_start.php';
     .bbms-shell, .bbms-main, .bbms-content { display: block !important; margin: 0 !important; padding: 0 !important; animation: none !important; opacity: 1 !important; transform: none !important; }
     #ssPrintHeader { padding: 4px 8px !important; margin-bottom: 4px !important; font-size: 10px !important; }
     #ssPrintHeader h5 { font-size: 14px !important; color: #000 !important; }
-    .bbms-card-header { padding: 3px 6px !important; font-size: 10px !important; color: #000 !important; border-color: #222 !important; }
+    .bbms-card-header { padding: 3px 6px !important; font-size: 10px !important; color: #000 !important; border-color: #000 !important; }
     #ssSectionStock { display: grid !important; grid-template-columns: 1.32fr 1fr !important; gap: 6px !important; margin: 0 0 4px 0 !important; break-inside: avoid; page-break-inside: avoid; }
     #ssSectionStock > [class*="col-"] { width: 100% !important; max-width: 100% !important; padding: 0 !important; margin: 0 !important; }
     #ssSectionFinance { display: grid !important; grid-template-columns: 1.15fr 1fr !important; gap: 6px !important; margin: 0 !important; break-inside: avoid; page-break-inside: avoid; }
@@ -136,10 +136,10 @@ include __DIR__ . '/../includes/layout_start.php';
     #ssConsTable th, #ssConsTable td,
     #ssLogTable th, #ssLogTable td,
     #ssFinanceTable th, #ssFinanceTable td,
-    #ssSectionFinance table th, #ssSectionFinance table td { padding: 2px 4px !important; font-size: 9.5px !important; line-height: 1.2 !important; border-color: #222 !important; color: #000 !important; font-weight: 500; }
+    #ssSectionFinance table th, #ssSectionFinance table td { padding: 2px 4px !important; font-size: 9.5px !important; line-height: 1.2 !important; border-color: #000 !important; color: #000 !important; font-weight: 500; }
     #ssSectionStock th, #ssSectionLog th, #ssSectionFinance th { font-weight: 700 !important; }
     #ssLogTable .badge { font-size: 8.5px !important; padding: 1px 4px !important; }
-    .bbms-card { margin-bottom: 4px !important; box-shadow: none !important; border-color: #222 !important; }
+    .bbms-card { margin-bottom: 4px !important; box-shadow: none !important; border-color: #000 !important; }
     #ssPrintSigs { margin-top: 8px !important; padding-top: 4px !important; font-size: 10px !important; color: #000 !important; }
 }
 </style>
@@ -172,12 +172,17 @@ include __DIR__ . '/../includes/layout_start.php';
 <!-- Printable Register Header -->
 <div class="bbms-card p-2 px-3 mb-2 border-dark-subtle" id="ssPrintHeader">
     <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
-        <div>
-            <h5 class="fw-bold mb-0"><?= e($centerTitle) ?> &mdash; Shift &amp; Full-Day Register Sheet</h5>
-            <div class="small text-muted">
-                Date: <strong class="text-dark"><?= e(format_date($viewDate)) ?></strong> &bull;
-                Scope: <strong class="text-primary"><?= e($resolved['label']) ?></strong> &bull;
-                Opening Cash: <strong class="text-dark"><?= format_money($totals['opening_cash']) ?></strong>
+        <div class="d-flex align-items-center gap-2">
+            <?php $ssLogoUrl = bbms_logo_url(); if ($ssLogoUrl !== ''): ?>
+            <img src="<?= e($ssLogoUrl) ?>" alt="Logo" style="max-height:38px;max-width:56px;object-fit:contain;flex-shrink:0;">
+            <?php endif; ?>
+            <div>
+                <h5 class="fw-bold mb-0"><?= e($centerTitle) ?> &mdash; Shift &amp; Full-Day Register Sheet</h5>
+                <div class="small text-muted">
+                    Date: <strong class="text-dark"><?= e(format_date($viewDate)) ?></strong> &bull;
+                    Scope: <strong class="text-primary"><?= e($resolved['label']) ?></strong> &bull;
+                    Opening Cash: <strong class="text-dark"><?= format_money($totals['opening_cash']) ?></strong>
+                </div>
             </div>
         </div>
         <div class="text-md-end small">

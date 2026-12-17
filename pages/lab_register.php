@@ -470,7 +470,7 @@ $page_subtitle = 'Slip No, Pt Name, Age/Sex, Test/Procedure, Ref By, DR Name, Pa
 $breadcrumbs = [['label' => 'Laboratory', 'url' => url('pages/laboratory.php')], ['label' => 'Lab Register & Cash Sheet']];
 $labFileSafe = preg_replace('/[^A-Za-z0-9_-]+/', '_', $viewDate);
 $waLabLines = [
-    '*' . setting('report_center_title', setting('blood_bank_name', 'LIFE LINE BLOOD BANK')) . '*',
+    '*' . bbms_center_title() . '*',
     'LAB REGISTER & CASH SHEET (' . format_date($viewDate) . ')',
     'Entries: ' . count($entries) . ' | Cash Received: ' . format_money($lt['cash_received']) . (($lt['online_received'] ?? 0) > 0 ? ' | Online: ' . format_money($lt['online_received']) : ''),
     'Lab Expense: ' . format_money($lt['expense_total']) . ' | Ref Share: ' . format_money($lt['share_total']) . ' | Dr Share: ' . format_money($lt['dr_share_total'] ?? 0) . ' | Due: ' . format_money($lt['due_amount']),
@@ -499,8 +499,8 @@ include __DIR__ . '/../includes/layout_start.php';
 @media print {
     html, body { font-size: 10px !important; background: #fff !important; }
     .bbms-shell, .bbms-main, .bbms-content { display: block !important; margin: 0 !important; padding: 0 !important; animation: none !important; opacity: 1 !important; transform: none !important; }
-    #lrSheetTable th, #lrSheetTable td { padding: 3px 5px !important; font-size: 10px !important; border-color: #666 !important; }
-    #lrExpenseTable th, #lrExpenseTable td { padding: 3px 5px !important; font-size: 10px !important; border-color: #666 !important; }
+    #lrSheetTable th, #lrSheetTable td { padding: 3px 5px !important; font-size: 10px !important; border-color: #000 !important; color: #000 !important; }
+    #lrExpenseTable th, #lrExpenseTable td { padding: 3px 5px !important; font-size: 10px !important; border-color: #000 !important; color: #000 !important; }
     .bbms-card { margin-bottom: 6px !important; box-shadow: none !important; }
 }
 </style>
@@ -532,7 +532,7 @@ include __DIR__ . '/../includes/layout_start.php';
 <div class="d-none d-print-block mb-2 border-bottom pb-1" id="lrPrintHeader">
     <div class="d-flex justify-content-between align-items-end">
         <div>
-            <h5 class="mb-0 fw-bold"><?= e(setting('report_center_title', setting('blood_bank_name', 'PRBC Blood Bank'))) ?> — Daily Lab Register Sheet</h5>
+            <h5 class="mb-0 fw-bold"><?= e(bbms_center_title()) ?> — Daily Lab Register Sheet</h5>
             <div class="small text-muted">
                 Date: <strong><?= e(format_date($viewDate)) ?></strong>
                 <?php if ($useShiftScope): ?> &bull; Shift: <strong><?= e($selectedShift['shift_code']) ?> (<?= e($selectedShift['staff_name']) ?>)</strong><?php endif; ?>

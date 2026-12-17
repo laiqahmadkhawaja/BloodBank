@@ -87,7 +87,7 @@ include __DIR__ . '/../includes/layout_start.php';
 <div class="d-none d-print-block mb-2 pb-2 border-bottom">
     <div class="d-flex justify-content-between align-items-end">
         <div>
-            <h5 class="mb-0 fw-bold"><?= e(setting('report_center_title', setting('blood_bank_name', 'PRBC Blood Bank'))) ?></h5>
+            <h5 class="mb-0 fw-bold"><?= e(bbms_center_title()) ?></h5>
             <div class="small">Ready Blood Stock Chart &bull; Total Ready Bags: <strong><?= count($readyUnits) ?></strong></div>
         </div>
         <div class="small text-end">Printed: <strong><?= e(date('d/m/Y h:i A')) ?></strong></div>

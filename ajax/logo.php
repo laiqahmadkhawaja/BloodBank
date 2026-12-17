@@ -22,7 +22,7 @@ $mimeMap = [
 ];
 header('Content-Type: ' . ($mimeMap[$ext] ?? 'application/octet-stream'));
 header('X-Content-Type-Options: nosniff');
-header('Cache-Control: public, max-age=86400');
+header('Cache-Control: no-cache, must-revalidate');
 header('Content-Length: ' . filesize($full));
 readfile($full);
 exit;

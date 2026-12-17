@@ -50,7 +50,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'screening_simple_steps' => json_encode($simpleLines),
                 'screening_elisa_steps' => json_encode($elisaLines),
                 'transfusion_consent_instructions' => $consentText,
-                'report_center_title' => trim((string)($_POST['report_center_title'] ?? 'LIFE LINE BLOOD BANK')),
+                'report_center_title' => trim((string)($_POST['report_center_title'] ?? '')),
                 'report_center_subtitle' => trim((string)($_POST['report_center_subtitle'] ?? '24/7 Blood Bank Service Provider')),
                 'report_title' => trim((string)($_POST['report_title'] ?? 'CROSS MATCH REPORT')),
                 'report_compatibility_note' => trim((string)($_POST['report_compatibility_note'] ?? '')),
@@ -161,7 +161,7 @@ include __DIR__ . '/../includes/layout_start.php';
                 <div class="row g-2">
                     <div class="col-md-4">
                         <label class="form-label small fw-semibold">Center / Blood Bank Title</label>
-                        <input type="text" name="report_center_title" class="form-control form-control-sm" value="<?= e(setting('report_center_title', 'LIFE LINE BLOOD BANK')) ?>">
+                        <input type="text" name="report_center_title" class="form-control form-control-sm" value="<?= e(setting('report_center_title', '')) ?>" placeholder="Leave blank to use System Settings (<?= e(setting('blood_bank_short_name', setting('blood_bank_name', 'Blood Bank'))) ?>)">
                     </div>
                     <div class="col-md-4">
                         <label class="form-label small fw-semibold">Subtitle</label>
@@ -177,7 +177,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     </div>
                     <div class="col-md-3">
                         <label class="form-label small fw-semibold">Left Signatory Name</label>
-                        <input type="text" name="report_signatory_left_name" class="form-control form-control-sm" value="<?= e(setting('report_signatory_left_name', 'Mrs. Aqsa Sohail')) ?>">
+                        <input type="text" name="report_signatory_left_name" class="form-control form-control-sm" value="<?= e(setting('report_signatory_left_name', '')) ?>" placeholder="Optional name">
                     </div>
                     <div class="col-md-3">
                         <label class="form-label small fw-semibold">Left Signatory Title</label>
@@ -185,15 +185,15 @@ include __DIR__ . '/../includes/layout_start.php';
                     </div>
                     <div class="col-md-3">
                         <label class="form-label small fw-semibold">Right Signatory Name</label>
-                        <input type="text" name="report_signatory_right_name" class="form-control form-control-sm" value="<?= e(setting('report_signatory_right_name', 'Dr. Mulazim Hussain Bokhari')) ?>">
+                        <input type="text" name="report_signatory_right_name" class="form-control form-control-sm" value="<?= e(setting('report_signatory_right_name', '')) ?>" placeholder="Optional name">
                     </div>
                     <div class="col-md-3">
                         <label class="form-label small fw-semibold">Right Signatory Title</label>
-                        <input type="text" name="report_signatory_right_title" class="form-control form-control-sm" value="<?= e(setting('report_signatory_right_title', 'M.B.B.S; M.PHIL | Consultant Pathologist')) ?>">
+                        <input type="text" name="report_signatory_right_title" class="form-control form-control-sm" value="<?= e(setting('report_signatory_right_title', 'Consultant Pathologist')) ?>">
                     </div>
                     <div class="col-12">
                         <label class="form-label small fw-semibold">Footer Address &amp; Phone Numbers</label>
-                        <input type="text" name="report_footer_address" class="form-control form-control-sm" value="<?= e(setting('report_footer_address', '')) ?>">
+                        <input type="text" name="report_footer_address" class="form-control form-control-sm" value="<?= e(setting('report_footer_address', '')) ?>" placeholder="Leave blank to use System Settings (<?= e(setting('blood_bank_address', '')) ?>)">
                     </div>
                     <div class="col-12 mt-2 pt-2 border-top">
                         <label class="form-label small fw-semibold"><i class="bi bi-image text-primary me-1"></i>Blood Bank / Report Logo (لوگو اپلوڈ)</label>

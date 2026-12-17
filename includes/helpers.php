@@ -8,14 +8,43 @@ function e($val): string
     return htmlspecialchars((string)$val, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
+function bbms_center_title(): string
+{
+    foreach (['report_center_title', 'blood_bank_short_name', 'blood_bank_name'] as $k) {
+        $v = trim((string)setting($k, ''));
+        if ($v !== '') {
+            return $v;
+        }
+    }
+    return 'Blood Bank';
+}
+
+function bbms_center_address_line(): string
+{
+    $custom = trim((string)setting('report_footer_address', ''));
+    if ($custom !== '') {
+        return $custom;
+    }
+    $parts = [];
+    $addr = trim((string)setting('blood_bank_address', ''));
+    $phone = trim((string)setting('blood_bank_phone', ''));
+    if ($addr !== '') {
+        $parts[] = $addr;
+    }
+    if ($phone !== '') {
+        $parts[] = 'Ph: ' . $phone;
+    }
+    return implode(' | ', $parts);
+}
+
 function bbms_logo_url(): string
 {
     $val = trim((string)setting('blood_bank_logo_path', ''));
     if ($val === '') {
         return '';
     }
-    if (preg_match('#^data:image/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$#', $val)) {
-        return $val;
+    if (preg_match('#^data:image/(png|jpeg|jpg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=\s]+$#i', $val)) {
+        return preg_replace('/\s+/', '', $val);
     }
     $rel = ltrim($val, '/');
     if (str_contains($rel, '..')) {
@@ -26,9 +55,9 @@ function bbms_logo_url(): string
         return '';
     }
     if (str_starts_with($rel, 'storage/uploads/')) {
-        return url('ajax/logo.php') . '?v=' . (@filemtime($full) ?: 1);
+        return url('ajax/logo.php') . '?v=' . (@filemtime($full) ?: time());
     }
-    return url($rel) . '?v=' . (@filemtime($full) ?: 1);
+    return url($rel) . '?v=' . (@filemtime($full) ?: time());
 }
 
 function bbms_display_bag_no(?string $barcode): string

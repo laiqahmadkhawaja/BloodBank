@@ -475,7 +475,7 @@ include __DIR__ . '/../includes/layout_start.php';
 <?php if (!$awaitingShiftStart): ?>
 <!-- Print Header Summary -->
 <div class="d-none d-print-block mb-2 border-bottom pb-1" id="drPrintHeader">
-    <h5 class="mb-0 fw-bold"><?= e(setting('report_center_title', setting('blood_bank_name', 'PRBC Blood Bank'))) ?> — Daily Stock &amp; Shift Handover Sheet</h5>
+    <h5 class="mb-0 fw-bold"><?= e(bbms_center_title()) ?> — Daily Stock &amp; Shift Handover Sheet</h5>
     <div class="small text-muted">
         Report Date: <strong><?= e(format_date($reportDate)) ?></strong> &bull;
         Scope: <strong><?= $useShiftMode ? ('Shift ' . e($selectedShift['shift_code']) . ' — ' . e($selectedShift['staff_name']) . ' (' . e($selectedShift['attendance_status'] ?: 'Present') . ')') : ($resolvedScope ? (e($resolvedScope['label']) . ' — ' . e($resolvedScope['staff_summary'])) : 'Full Date Summary') ?></strong> &bull;

@@ -87,10 +87,10 @@ function bbms_simple_defaults_ensure(): void
         [
             'reports',
             'report_center_title',
-            'LIFE LINE BLOOD BANK',
+            '',
             'string',
             'Report Center Title',
-            'Main title printed at top of Cross Match Report',
+            'Main title printed at top of Reports (leave blank to use System Settings Blood Bank Name)',
         ],
         [
             'reports',
@@ -119,7 +119,7 @@ function bbms_simple_defaults_ensure(): void
         [
             'reports',
             'report_signatory_left_name',
-            'Mrs. Aqsa Sohail',
+            '',
             'string',
             'Left Signatory Name',
             'Consultant Biochemist name on report',
@@ -135,7 +135,7 @@ function bbms_simple_defaults_ensure(): void
         [
             'reports',
             'report_signatory_right_name',
-            'Dr. Mulazim Hussain Bokhari',
+            '',
             'string',
             'Right Signatory Name',
             'Consultant Pathologist name on report',
@@ -143,7 +143,7 @@ function bbms_simple_defaults_ensure(): void
         [
             'reports',
             'report_signatory_right_title',
-            'M.B.B.S; M.PHIL | Consultant Pathologist',
+            'Consultant Pathologist',
             'string',
             'Right Signatory Title',
             'Qualification & title under right signatory',
@@ -151,10 +151,10 @@ function bbms_simple_defaults_ensure(): void
         [
             'reports',
             'report_footer_address',
-            'Address: LIFE LINE Blood Bank Center Opposite Main Gate DHQ Near Munir Chowk Gujranwala | Ph: 055-3947645 | Mob: 0301-7972669',
+            '',
             'string',
             'Report Footer Address & Phones',
-            'Address and phone numbers at bottom of report card',
+            'Optional override (leave blank to automatically use System Settings Address & Phone)',
         ],
     ];
 
