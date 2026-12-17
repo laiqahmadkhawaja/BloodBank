@@ -1,7 +1,7 @@
 <?php
 require_once __DIR__ . '/../includes/init.php';
 require_once __DIR__ . '/../includes/simple_ops.php';
-require_any_perm(['laboratory.view', 'dashboard.view', 'reports.view']);
+require_perm('laboratory.view');
 
 bbms_simple_defaults_ensure();
 bbms_daily_report_ensure();

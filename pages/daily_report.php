@@ -1,7 +1,7 @@
 <?php
 require_once __DIR__ . '/../includes/init.php';
 require_once __DIR__ . '/../includes/simple_ops.php';
-require_any_perm(['reports.view', 'dashboard.view']);
+require_any_perm(['reports.view', 'inventory.view', 'issues.view']);
 
 bbms_simple_defaults_ensure();
 bbms_daily_report_ensure();
@@ -764,7 +764,7 @@ $pendingNow = (int)($effectiveEndStock['pending'] ?? 0);
 </div>
 
 <!-- 4B. Lab Register & Lab Expense Summary (Linked to Full Lab Sheet) -->
-<?php
+<?php if (has_perm('laboratory.view')):
 $lt = $labSummary['totals'] ?? [];
 $labSheetUrl = 'pages/lab_register.php?date=' . urlencode($reportDate) . '&scope=' . ($useShiftMode ? 'shift' : 'day') . ($useShiftMode && $selectedShift ? '&shift_id=' . (int)$selectedShift['id'] : '');
 ?>
@@ -816,6 +816,7 @@ $labSheetUrl = 'pages/lab_register.php?date=' . urlencode($reportDate) . '&scope
         </div>
     </div>
 </div>
+<?php endif; ?>
 
 <!-- 4C. Issue Referral / Dr Shares (Only shown if any issue in this shift/date has Share > 0) -->
 <?php

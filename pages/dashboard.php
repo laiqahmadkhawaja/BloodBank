@@ -139,8 +139,15 @@ $todayProgress = $simpleMode ? (($progressDate === date('Y-m-d')) ? $dailyProgre
 $todayTotals = $todayProgress['totals'] ?? [];
 $progTotals = $dailyProgress['totals'] ?? [];
 
-$page_title = $simpleMode ? 'Welcome to ' . setting('blood_bank_short_name', 'Blood Bank') : 'Operational Dashboard';
-$page_subtitle = $simpleMode ? 'آسان بلڈ بینک سسٹم — Quick blood availability, donor help, and requests' : 'Real-time blood unit traceability, stock thresholds, and clinical demand';
+$isLabOnlyUser = has_perm('laboratory.view') && !has_any_perm(['inventory.view', 'issues.view', 'requests.view', 'donations.create', 'reports.view']);
+$labTodaySummary = $isLabOnlyUser ? (bbms_lab_get_summary(date('Y-m-d'))['totals'] ?? []) : [];
+
+$page_title = $isLabOnlyUser
+    ? ('Laboratory Workspace — ' . setting('blood_bank_short_name', 'PRBC Blood Bank'))
+    : ($simpleMode ? 'Welcome to ' . setting('blood_bank_short_name', 'Blood Bank') : 'Operational Dashboard');
+$page_subtitle = $isLabOnlyUser
+    ? 'لیب رجسٹر اور ٹیسٹ انٹری — Daily Lab Sheet, Cash / Online Summary & Lab History'
+    : ($simpleMode ? 'آسان بلڈ بینک سسٹم — Quick blood availability, donor help, and requests' : 'Real-time blood unit traceability, stock thresholds, and clinical demand');
 $breadcrumbs = [['label' => $simpleMode ? 'Home' : 'Dashboard']];
 $page_actions = '<button type="button" id="btnRefreshDashStock" class="btn btn-sm btn-outline-success fw-semibold" onclick="window.location.reload()"><i class="bi bi-arrow-clockwise me-1"></i>Refresh</button>';
 
@@ -156,7 +163,63 @@ include __DIR__ . '/../includes/layout_start.php';
 </div>
 <?php endif; ?>
 
-<?php if ($simpleMode): ?>
+<?php if ($isLabOnlyUser): ?>
+<!-- LAB-ONLY OPERATOR WORKSPACE HOME (e.g. Sneha — Zero Blood Bank exposure) -->
+<div class="row g-3 mb-3">
+    <div class="col-md-6">
+        <a href="<?= e(url('pages/lab_register.php')) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card border-primary text-center p-4 h-100">
+                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-primary-subtle text-primary mb-2" style="width:54px;height:54px;">
+                    <i class="bi bi-clipboard2-pulse fs-3"></i>
+                </div>
+                <div class="fw-bold text-dark fs-5">Lab Sheet (لیب رجسٹر)</div>
+                <div class="small text-muted mt-1">Add Today's Lab Tests, Paid/Due/Online &amp; Lab Expenses</div>
+                <div class="mt-2"><span class="badge bg-primary"><?= (int)($labTodaySummary['entry_count'] ?? 0) ?> Entries Today</span></div>
+            </div>
+        </a>
+    </div>
+    <div class="col-md-6">
+        <a href="<?= e(url('pages/lab_history.php')) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card border-secondary-subtle text-center p-4 h-100">
+                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-light text-dark border mb-2" style="width:54px;height:54px;">
+                    <i class="bi bi-clock-history fs-3"></i>
+                </div>
+                <div class="fw-bold text-dark fs-5">Lab History &amp; Search</div>
+                <div class="small text-muted mt-1">Search past lab slips by date, patient name, slip # or Paid/Due status</div>
+            </div>
+        </a>
+    </div>
+</div>
+<div class="bbms-card p-3">
+    <div class="fw-bold small mb-2"><i class="bi bi-cash-coin text-success me-1"></i>Today's Lab Summary (<?= e(format_date(date('Y-m-d'))) ?>)</div>
+    <div class="row g-2 text-center small">
+        <div class="col-6 col-md-3">
+            <div class="border rounded p-2 bg-success-subtle bg-opacity-25">
+                <div class="text-success" style="font-size:0.75rem;">Cash Received</div>
+                <div class="fw-bold fs-6 text-success"><?= format_money($labTodaySummary['cash_received'] ?? 0) ?></div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="border rounded p-2 bg-info-subtle bg-opacity-25">
+                <div class="text-info-emphasis" style="font-size:0.75rem;">Online Received</div>
+                <div class="fw-bold fs-6 text-info-emphasis"><?= format_money($labTodaySummary['online_received'] ?? 0) ?></div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="border rounded p-2 bg-primary-subtle bg-opacity-25">
+                <div class="text-primary" style="font-size:0.75rem;">Receivable Due (لینے ہیں)</div>
+                <div class="fw-bold fs-6 text-primary"><?= format_money($labTodaySummary['total_lenay_hain'] ?? 0) ?></div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="border rounded p-2 bg-light border-success">
+                <div class="text-success fw-semibold" style="font-size:0.75rem;">Final Lab Cash in Hand</div>
+                <div class="fw-bold fs-6 text-dark"><?= format_money($labTodaySummary['final_amount'] ?? 0) ?></div>
+            </div>
+        </div>
+    </div>
+</div>
+<?php elseif ($simpleMode): ?>
 <!-- SIMPLE, EASY STRAIGHTFORWARD HOME SCREEN (Exact Client Layout Order) -->
 
 <!-- ROW 1: People Waiting for Blood | Pending Stock -->

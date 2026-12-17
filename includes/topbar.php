@@ -26,10 +26,12 @@ $modeSwitchUrl = url('pages/' . $curPageFile . '?ui_mode=' . ($simpleMode ? 'ful
         </div>
 
         <div class="d-flex align-items-center gap-2">
+            <?php if (can_use_full_mode()): ?>
             <a href="<?= e($modeSwitchUrl) ?>" class="btn btn-sm <?= $simpleMode ? 'btn-outline-secondary' : 'btn-dark' ?>" title="Switch between Easy Simple View and Full Lab/Admin View">
                 <i class="bi <?= $simpleMode ? 'bi-grid' : 'bi-magic' ?> me-1"></i>
                 <span class="d-none d-md-inline"><?= $simpleMode ? 'Full Mode' : 'Simple Mode' ?></span>
             </a>
+            <?php endif; ?>
 
             <?php if (!$simpleMode && has_perm('inventory.view')): ?>
             <a href="<?= e(url('pages/barcode_scanner.php')) ?>" class="btn btn-sm btn-outline-dark" title="Scan Barcode / QR">

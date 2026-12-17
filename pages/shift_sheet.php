@@ -1,7 +1,7 @@
 <?php
 require_once __DIR__ . '/../includes/init.php';
 require_once __DIR__ . '/../includes/simple_ops.php';
-require_any_perm(['reports.view', 'dashboard.view']);
+require_any_perm(['reports.view', 'inventory.view', 'issues.view']);
 
 bbms_simple_defaults_ensure();
 bbms_daily_report_ensure();
@@ -309,7 +309,7 @@ include __DIR__ . '/../includes/layout_start.php';
 
 <!-- Section 3: Final Cash / Online (Bank) / Due Reconciliation -->
 <div class="row g-2" id="ssSectionFinance">
-    <div class="col-md-7">
+    <div class="<?= has_perm('laboratory.view') ? 'col-md-7' : 'col-12' ?>">
         <div class="bbms-card h-100">
             <div class="bbms-card-header py-1 px-2 small fw-bold bg-light">
                 <span><i class="bi bi-cash-stack text-success me-1"></i>3. Cash, Online (Bank) &amp; Due Reconciliation (کیش، بینک اور بقایا کا خلاصہ)</span>
@@ -360,6 +360,7 @@ include __DIR__ . '/../includes/layout_start.php';
             </div>
         </div>
     </div>
+    <?php if (has_perm('laboratory.view')): ?>
     <div class="col-md-5">
         <div class="bbms-card h-100">
             <div class="bbms-card-header py-1 px-2 small fw-bold bg-light">
@@ -389,6 +390,7 @@ include __DIR__ . '/../includes/layout_start.php';
             </div>
         </div>
     </div>
+    <?php endif; ?>
 </div>
 
 <!-- Export / Share / Print Bar -->

@@ -17,17 +17,9 @@ function bbms_resolve_backup_dir(): string
     return rtrim($dir, '/\\');
 }
 
-function bbms_create_backup(string $backupType = 'Manual', string $notes = ''): array
+function bbms_dump_database_to_file(string $filePath): array
 {
-    $dir = bbms_resolve_backup_dir();
-    if (!is_dir($dir) || !is_writable($dir)) {
-        throw new RuntimeException("Backup directory is not writable: {$dir}");
-    }
-
     $conn = db();
-    $filename = 'bbms_backup_' . date('Ymd_His') . '_' . bin2hex(random_bytes(3)) . '.sql';
-    $filePath = $dir . DIRECTORY_SEPARATOR . $filename;
-
     $fh = fopen($filePath, 'wb');
     if (!$fh) {
         throw new RuntimeException('Unable to open backup file for writing.');
@@ -65,17 +57,11 @@ function bbms_create_backup(string $backupType = 'Manual', string $notes = ''): 
         fwrite($fh, "SET FOREIGN_KEY_CHECKS = 1;\n");
         fclose($fh);
 
-        $size = (int)filesize($filePath);
-        $hash = hash_file('sha256', $filePath);
-        $uid = !empty($_SESSION['user_id']) ? (int)$_SESSION['user_id'] : null;
-
-        $bid = db_insert(
-            "INSERT INTO backup_history (filename, file_path, file_size, sha256_hash, backup_type, status, notes, created_by) VALUES (?, ?, ?, ?, ?, 'Completed', ?, ?)",
-            [$filename, $filePath, $size, $hash, $backupType, $notes, $uid]
-        );
-        audit_log('DATABASE_BACKUP_CREATED', 'backup', $bid, $filename, null, ['size' => $size, 'sha256' => $hash, 'type' => $backupType]);
-
-        return ['id' => $bid, 'filename' => $filename, 'file_path' => $filePath, 'file_size' => $size, 'sha256_hash' => $hash];
+        return [
+            'file_path' => $filePath,
+            'file_size' => (int)filesize($filePath),
+            'sha256_hash' => hash_file('sha256', $filePath),
+        ];
     } catch (Throwable $e) {
         if (is_resource($fh)) {
             fclose($fh);
@@ -83,6 +69,96 @@ function bbms_create_backup(string $backupType = 'Manual', string $notes = ''): 
         @unlink($filePath);
         throw $e;
     }
+}
+
+function bbms_import_sql_file(string $filePath): int
+{
+    if (!is_file($filePath)) {
+        throw new RuntimeException('SQL file not found: ' . basename($filePath));
+    }
+    $fh = fopen($filePath, 'rb');
+    if (!$fh) {
+        throw new RuntimeException('Unable to open SQL file.');
+    }
+
+    $conn = db();
+    $executedStatements = 0;
+    $flushBatch = static function (string $batch) use ($conn): void {
+        if (trim($batch) === '') {
+            return;
+        }
+        if (!$conn->multi_query($batch)) {
+            throw new RuntimeException('SQL error: ' . $conn->error);
+        }
+        do {
+            if ($res = $conn->store_result()) {
+                $res->free();
+            }
+            if ($conn->errno) {
+                throw new RuntimeException('SQL error: ' . $conn->error);
+            }
+        } while ($conn->more_results() && $conn->next_result());
+        if ($conn->errno) {
+            throw new RuntimeException('SQL error: ' . $conn->error);
+        }
+    };
+
+    try {
+        $stmt = '';
+        $batch = '';
+        $hasData = false;
+        while (($line = fgets($fh)) !== false) {
+            $trimmed = trim($line);
+            if ($trimmed !== '') {
+                $hasData = true;
+            }
+            if ($stmt === '' && ($trimmed === '' || str_starts_with($trimmed, '--') || str_starts_with($trimmed, '#'))) {
+                continue;
+            }
+            $stmt .= $line;
+            if (str_ends_with(rtrim($line), ';')) {
+                $batch .= $stmt;
+                $stmt = '';
+                $executedStatements++;
+                if (strlen($batch) >= 200000) {
+                    $flushBatch($batch);
+                    $batch = '';
+                }
+            }
+        }
+        if (!$hasData) {
+            throw new RuntimeException('SQL file is empty.');
+        }
+        $batch .= $stmt;
+        $flushBatch($batch);
+    } finally {
+        fclose($fh);
+    }
+    return $executedStatements;
+}
+
+function bbms_create_backup(string $backupType = 'Manual', string $notes = ''): array
+{
+    $dir = bbms_resolve_backup_dir();
+    if (!is_dir($dir) || !is_writable($dir)) {
+        throw new RuntimeException("Backup directory is not writable: {$dir}");
+    }
+
+    $filename = 'bbms_backup_' . date('Ymd_His') . '_' . bin2hex(random_bytes(3)) . '.sql';
+    $filePath = $dir . DIRECTORY_SEPARATOR . $filename;
+
+    $dump = bbms_dump_database_to_file($filePath);
+    $size = $dump['file_size'];
+    $hash = $dump['sha256_hash'];
+    $uid = !empty($_SESSION['user_id']) ? (int)$_SESSION['user_id'] : null;
+
+    $bid = db_insert(
+        "INSERT INTO backup_history (filename, file_path, file_size, sha256_hash, backup_type, status, notes, created_by) VALUES (?, ?, ?, ?, ?, 'Completed', ?, ?)",
+        [$filename, $filePath, $size, $hash, $backupType, $notes, $uid]
+    );
+    audit_log('DATABASE_BACKUP_CREATED', 'backup', $bid, $filename, null, ['size' => $size, 'sha256' => $hash, 'type' => $backupType]);
+
+    return ['id' => $bid, 'filename' => $filename, 'file_path' => $filePath, 'file_size' => $size, 'sha256_hash' => $hash];
 }
 
 function bbms_verify_backup(int $backupId): array
@@ -113,52 +189,6 @@ function bbms_restore_backup(int $backupId): void
     // Create a Pre-Restore Safety snapshot before overwriting
     bbms_create_backup('Pre-Restore Safety', 'Auto snapshot before restoring ' . $rec['filename']);
 
-    $fh = fopen($rec['file_path'], 'rb');
-    if (!$fh) {
-        throw new RuntimeException('Unable to open backup file.');
-    }
-
-    $conn = db();
-    $flushBatch = static function (string $batch) use ($conn): void {
-        if (trim($batch) === '') {
-            return;
-        }
-        $conn->multi_query($batch);
-        do {
-            if ($res = $conn->store_result()) {
-                $res->free();
-            }
-        } while ($conn->more_results() && $conn->next_result());
-    };
-
-    try {
-        $stmt = '';
-        $batch = '';
-        $hasData = false;
-        while (($line = fgets($fh)) !== false) {
-            if (trim($line) !== '') {
-                $hasData = true;
-            }
-            if ($stmt === '' && (trim($line) === '' || str_starts_with(ltrim($line), '--'))) {
-                continue;
-            }
-            $stmt .= $line;
-            if (str_ends_with(rtrim($line), ';')) {
-                $batch .= $stmt;
-                $stmt = '';
-                if (strlen($batch) >= 200000) {
-                    $flushBatch($batch);
-                    $batch = '';
-                }
-            }
-        }
-        if (!$hasData) {
-            throw new RuntimeException('Backup file is empty.');
-        }
-        $batch .= $stmt;
-        $flushBatch($batch);
-    } finally {
-        fclose($fh);
-    }
+    bbms_import_sql_file($rec['file_path']);
     audit_log('DATABASE_RESTORED', 'backup', $backupId, $rec['filename']);
 }

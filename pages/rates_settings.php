@@ -197,11 +197,19 @@ include __DIR__ . '/../includes/layout_start.php';
                     </div>
                     <div class="col-12 mt-2 pt-2 border-top">
                         <label class="form-label small fw-semibold"><i class="bi bi-image text-primary me-1"></i>Blood Bank / Report Logo (لوگو اپلوڈ)</label>
-                        <?php $curLogoUrl = bbms_logo_url(); ?>
+                        <?php
+                        $curLogoUrl = bbms_logo_url();
+                        $rawLogoSetting = trim((string)setting('blood_bank_logo_path', ''));
+                        ?>
                         <div class="row g-2 align-items-center">
                             <div class="col-md-6">
                                 <input type="file" name="blood_bank_logo" accept="image/png,image/jpeg,image/webp,image/gif" class="form-control form-control-sm">
-                                <div class="form-text">PNG, JPG, GIF, or WebP (max 2 MB). Appears on Cross Match Report, Bill, Sidebar &amp; Login.</div>
+                                <div class="form-text">PNG, JPG, GIF, or WebP (max 2 MB). Appears on Cross Match Report, Consent Form, Bill, Sidebar &amp; Login.</div>
+                                <?php if ($curLogoUrl === '' && $rawLogoSetting !== ''): ?>
+                                <div class="alert alert-warning py-1 px-2 small mt-2 mb-0">
+                                    <i class="bi bi-exclamation-triangle me-1"></i>Saved logo file (<code><?= e($rawLogoSetting) ?></code>) was not found on this server. Re-upload the logo once above and Save to embed it directly into the database.
+                                </div>
+                                <?php endif; ?>
                             </div>
                             <?php if ($curLogoUrl !== ''): ?>
                             <div class="col-md-6 d-flex align-items-center gap-3">

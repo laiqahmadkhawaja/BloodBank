@@ -1,5 +1,7 @@
 <?php
 require_once __DIR__ . '/includes/init.php';
+require_once __DIR__ . '/includes/simple_ops.php';
+bbms_simple_defaults_ensure();
 
 if (is_logged_in()) {
     redirect('pages/dashboard.php');
@@ -79,15 +81,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         </form>
 
         <div class="mt-4 pt-3 border-top">
-            <div class="small text-muted text-center mb-2">Quick Demo Sign-In (Click a Role)</div>
-            <div class="d-flex flex-wrap justify-content-center gap-1">
-                <button type="button" class="btn btn-sm btn-outline-dark quick-login-btn" data-user="admin">Admin</button>
-                <button type="button" class="btn btn-sm btn-outline-primary quick-login-btn" data-user="reception">Reception</button>
-                <button type="button" class="btn btn-sm btn-outline-danger quick-login-btn" data-user="medical">Doctor</button>
-                <button type="button" class="btn btn-sm btn-outline-success quick-login-btn" data-user="labtech">Lab</button>
-                <button type="button" class="btn btn-sm btn-outline-secondary quick-login-btn" data-user="inventory">Inventory</button>
-            </div>
-            <div class="text-center text-muted mt-2" style="font-size:0.75rem;">
+            <div class="text-center text-muted" style="font-size:0.75rem;">
                 Authorized staff portal &bull; <?= e(setting('blood_bank_phone', '')) ?>
             </div>
         </div>
@@ -95,13 +89,5 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 </div>
 <script src="<?= e(url('assets/vendor/bootstrap.bundle.min.js')) ?>"></script>
 <script src="<?= e(url('assets/js/app.js')) ?>"></script>
-<script>
-document.querySelectorAll('.quick-login-btn').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-        document.getElementById('username').value = btn.getAttribute('data-user');
-        document.getElementById('password').value = 'Password@123';
-    });
-});
-</script>
 </body>
 </html>

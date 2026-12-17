@@ -45,6 +45,11 @@ function is_super_admin(): bool
     return has_role('super_admin');
 }
 
+function can_use_full_mode(): bool
+{
+    return has_role('super_admin') || has_role('admin');
+}
+
 function has_perm(string $permKey): bool
 {
     if (!is_logged_in()) {

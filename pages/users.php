@@ -1,6 +1,8 @@
 <?php
 require_once __DIR__ . '/../includes/init.php';
+require_once __DIR__ . '/../includes/simple_ops.php';
 require_any_perm(['users.view', 'roles.view']);
+bbms_simple_defaults_ensure();
 
 $tab = $_GET['tab'] ?? 'users';
 
@@ -20,6 +22,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $status = in_array($_POST['status'] ?? '', ['active','inactive','locked'], true) ? $_POST['status'] : 'active';
         $roleIds = array_map('intval', $_POST['role_ids'] ?? []);
         $password = (string)($_POST['password'] ?? '');
+
+        if ($editId > 0) {
+            $targetIsSuper = (int)db_fetch_val(
+                "SELECT COUNT(*) FROM user_roles ur INNER JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = ? AND r.role_key = 'super_admin'",
+                [$editId],
+                'i'
+            ) > 0;
+            if ($targetIsSuper && !is_super_admin()) {
+                set_flash('danger', 'Only Super Admin can modify a Super Admin account.');
+                redirect('pages/users.php?tab=users');
+            }
+        }
+        if (!is_super_admin() && !empty($roleIds)) {
+            $superRoleId = (int)(db_fetch_val("SELECT id FROM roles WHERE role_key = 'super_admin' LIMIT 1") ?: 0);
+            if ($superRoleId > 0 && in_array($superRoleId, $roleIds, true)) {
+                set_flash('danger', 'Only Super Admin can assign the Super Admin role.');
+                redirect('pages/users.php?tab=users');
+            }
+        }
 
         if ($username === '' || $fullName === '' || empty($roleIds)) {
             set_flash('danger', 'Username, full name, and at least one role are required.');
@@ -79,7 +100,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } elseif ($action === 'soft_delete_user') {
         require_perm('users.delete');
         $uid = (int)($_POST['user_id'] ?? 0);
-        if ($uid === (int)(current_user()['id'] ?? 0)) {
+        $targetIsSuper = $uid > 0 && (int)db_fetch_val(
+            "SELECT COUNT(*) FROM user_roles ur INNER JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = ? AND r.role_key = 'super_admin'",
+            [$uid],
+            'i'
+        ) > 0;
+        if ($targetIsSuper && !is_super_admin()) {
+            set_flash('danger', 'Only Super Admin can deactivate a Super Admin account.');
+        } elseif ($uid === (int)(current_user()['id'] ?? 0)) {
             set_flash('danger', 'You cannot delete your own active session account.');
         } elseif ($uid > 0) {
             $u = db_fetch_one("SELECT username FROM users WHERE id = ?", [$uid], 'i');
@@ -226,8 +254,10 @@ include __DIR__ . '/../includes/layout_start.php';
                 </div>
                 <div class="mb-2">
                     <label class="form-label small fw-semibold">Assigned Roles *</label>
-                    <div class="border rounded p-2 bg-light" style="max-height:150px;overflow-y:auto;">
-                        <?php foreach ($roles as $r): ?>
+                    <div class="border rounded p-2 bg-light" style="max-height:175px;overflow-y:auto;">
+                        <?php foreach ($roles as $r):
+                            if (($r['role_key'] ?? '') === 'super_admin' && !is_super_admin()) continue;
+                        ?>
                             <div class="form-check form-check-sm">
                                 <input class="form-check-input" type="checkbox" name="role_ids[]" value="<?= (int)$r['id'] ?>" id="role_<?= (int)$r['id'] ?>"
                                     <?= in_array((int)$r['id'], array_map('intval', $editUser['role_ids'] ?? []), true) ? 'checked' : '' ?>>
@@ -279,10 +309,11 @@ include __DIR__ . '/../includes/layout_start.php';
                             <td><?= format_datetime($u['last_login_at']) ?></td>
                             <td>
                                 <div class="d-flex gap-1">
-                                    <?php if (has_perm('users.edit')): ?>
+                                    <?php $rowIsSuper = str_contains((string)($u['role_names'] ?? ''), 'Super Admin'); ?>
+                                    <?php if (has_perm('users.edit') && (!$rowIsSuper || is_super_admin())): ?>
                                     <a href="<?= e(url('pages/users.php?tab=users&edit_user=' . $u['id'])) ?>" class="btn btn-sm btn-outline-primary">Edit</a>
                                     <?php endif; ?>
-                                    <?php if (has_perm('users.delete') && (int)$u['id'] !== (int)(current_user()['id'] ?? 0)): ?>
+                                    <?php if (has_perm('users.delete') && (int)$u['id'] !== (int)(current_user()['id'] ?? 0) && (!$rowIsSuper || is_super_admin())): ?>
                                     <form method="post" onsubmit="return confirm('Soft-delete user <?= e($u['username']) ?>?');">
                                         <?= csrf_field() ?>
                                         <input type="hidden" name="action" value="soft_delete_user">

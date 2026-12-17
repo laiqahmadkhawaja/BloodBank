@@ -47,8 +47,8 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?= $navItem('separation_only.php', 'bi-layers-half', 'Separation Only', 'inventory.create') ?>
             <?= $navItem('consumables.php', 'bi-box2-heart', 'Consumable Items', 'inventory.view') ?>
             <?= $navItem('inventory.php', 'bi-droplet-half', 'Blood Stock & Expiry', 'inventory.view') ?>
-            <?= $navItem('lab_register.php', 'bi-clipboard2-pulse', 'Lab Sheet (لیب رجسٹر)', 'dashboard.view') ?>
-            <?= $navItem('daily_report.php', 'bi-clipboard2-data', 'Daily Stock Report', 'dashboard.view') ?>
+            <?= $navItem('lab_register.php', 'bi-clipboard2-pulse', 'Lab Sheet (لیب رجسٹر)', 'laboratory.view') ?>
+            <?= $navItem('daily_report.php', 'bi-clipboard2-data', 'Daily Stock Report', 'reports.view') ?>
             <?= $navItem('shift_sheet.php', 'bi-file-earmark-richtext', 'Shift Register Sheet', 'reports.view') ?>
             <?= $navItem('simple_reports.php', 'bi-bar-chart-line', 'Sales & Reports', 'reports.view') ?>
             <?php if (has_perm('reports.view')): ?>
@@ -64,14 +64,20 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?php endif; ?>
             <?= $navItem('donors.php', 'bi-people', 'Donors List', 'donors.view') ?>
             <?= $navItem('patients.php', 'bi-person-vcard', 'Patients List', 'patients.view') ?>
+            <?= $navItem('users.php', 'bi-person-gear', 'Staff & Users', 'users.view') ?>
             <?= $navItem('rates_settings.php', 'bi-sliders', 'Rates & Screening Setup', 'settings.view') ?>
+            <?php if (is_super_admin()): ?>
+            <?= $navItem('system_update.php', 'bi-cloud-arrow-up', 'System Update', 'settings.edit') ?>
+            <?php endif; ?>
 
+            <?php if (can_use_full_mode()): ?>
             <div class="px-3 mt-4">
                 <a href="<?= e($toggleUrl) ?>" class="btn btn-sm btn-outline-light w-100 text-start d-flex align-items-center justify-content-between" style="opacity:0.85;">
                     <span><i class="bi bi-grid me-1"></i> Full Lab &amp; Admin</span>
                     <i class="bi bi-chevron-right small"></i>
                 </a>
             </div>
+            <?php endif; ?>
         <?php else: ?>
             <div class="px-3 pt-3">
                 <a href="<?= e($toggleUrl) ?>" class="btn btn-sm btn-light w-100 fw-semibold d-flex align-items-center justify-content-center gap-1">
@@ -144,7 +150,7 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             </a>
             <?php endif; ?>
             <?= $navItem('notifications.php', 'bi-chat-dots', 'Notifications Log', 'notifications.view') ?>
-            <?= $navItem('daily_report.php', 'bi-clipboard2-data', 'Daily Stock Report', 'dashboard.view') ?>
+            <?= $navItem('daily_report.php', 'bi-clipboard2-data', 'Daily Stock Report', 'reports.view') ?>
             <?= $navItem('shift_sheet.php', 'bi-file-earmark-richtext', 'Shift Register Sheet', 'reports.view') ?>
             <?= $navItem('reports.php', 'bi-bar-chart-line', 'Reports & Analytics', 'reports.view') ?>
             <?php endif; ?>
@@ -154,6 +160,9 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?= $navItem('users.php', 'bi-person-gear', 'Users & Roles', 'users.view') ?>
             <?= $navItem('settings.php', 'bi-sliders', 'System Settings', 'settings.view') ?>
             <?= $navItem('backup.php', 'bi-database-down', 'Backup & Recovery', 'backup.view') ?>
+            <?php if (is_super_admin()): ?>
+            <?= $navItem('system_update.php', 'bi-cloud-arrow-up', 'System Update', 'settings.edit') ?>
+            <?php endif; ?>
             <?php endif; ?>
         <?php endif; ?>
     </div>

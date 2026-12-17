@@ -69,8 +69,9 @@ foreach ($items as &$it) {
 unset($it);
 
 $reqView = trim((string)($_GET['view'] ?? ''));
+$isConsentPageView = ($reqView === 'consent');
 $hasMultipleItems = count($items) > 1;
-$isPerBagView = $hasMultipleItems && (
+$isPerBagView = !$isConsentPageView && $hasMultipleItems && (
     $reqView === 'per_bag'
     || ($reqView === '' && ($issue['transport_details'] ?? '') === 'Direct Replacement Bleed')
 );
@@ -247,8 +248,10 @@ $sigRightName = (string)setting('report_signatory_right_name', 'Dr. Mulazim Huss
 $sigRightTitle = (string)setting('report_signatory_right_title', 'M.B.B.S; M.PHIL | Consultant Pathologist');
 $footerAddr = (string)setting('report_footer_address', '');
 
-$page_title = 'Cross Match Report & Consent — ' . $issue['voucher_number'];
-$page_subtitle = 'Compact Printable Report & Patient Transfusion Consent Form (Single A4 Page)';
+$page_title = ($isConsentPageView ? 'Patient Transfusion Consent Form — ' : 'Cross Match Report & Issue Consent — ') . $issue['voucher_number'];
+$page_subtitle = $isConsentPageView
+    ? 'Full Printable In-Facility Patient Transfusion Consent Form (اجازت نامہ برائے انتقالِ خون)'
+    : 'Compact Printable Cross Match Report & Urdu Issue Consent Form (Single A4 Page)';
 $breadcrumbs = [['label' => 'Issue / Sell Blood', 'url' => 'pages/quick_issue.php'], ['label' => $issue['voucher_number']]];
 include __DIR__ . '/../includes/layout_start.php';
 ?>
@@ -270,18 +273,18 @@ include __DIR__ . '/../includes/layout_start.php';
     color: #111;
     max-width: 790px;
     margin: 0 auto;
-    padding: 16px 20px;
+    padding: 12px 16px;
     border: 1px solid #d5dbe3;
     border-radius: 6px;
     font-family: "Times New Roman", Georgia, serif;
 }
 .cm-card {
     border: 1.5px solid #222;
-    padding: 10px 14px 8px;
+    padding: 8px 12px 7px;
 }
 .cm-seal {
-    width: 58px;
-    height: 58px;
+    width: 54px;
+    height: 54px;
     border: 2px solid #222;
     border-radius: 50%;
     display: flex;
@@ -294,45 +297,45 @@ include __DIR__ . '/../includes/layout_start.php';
     flex-shrink: 0;
 }
 .cm-title {
-    font-size: 20px;
+    font-size: 19px;
     font-weight: 800;
-    letter-spacing: 0.8px;
-    line-height: 1.1;
+    letter-spacing: 0.7px;
+    line-height: 1.08;
     margin: 0;
     text-transform: uppercase;
 }
 .cm-sub {
-    font-size: 11px;
+    font-size: 10.5px;
     margin-top: 1px;
 }
 .cm-heading {
-    font-size: 14px;
+    font-size: 13.5px;
     font-weight: 700;
     text-decoration: underline;
-    letter-spacing: 0.6px;
+    letter-spacing: 0.5px;
     margin-top: 2px;
 }
 .bg-boxes {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
     gap: 8px;
-    margin: 7px 0 8px;
+    margin: 5px 0 6px;
 }
 .bg-box-wrap {
     text-align: center;
 }
 .bg-box-lbl {
-    font-size: 10px;
+    font-size: 9.5px;
     font-weight: 700;
-    margin-bottom: 2px;
+    margin-bottom: 1px;
 }
 .bg-box {
     border: 1.3px solid #222;
     border-radius: 6px;
-    padding: 2px 6px;
-    font-size: 13px;
+    padding: 1px 6px;
+    font-size: 12.5px;
     font-weight: 800;
-    min-height: 24px;
+    min-height: 22px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -341,30 +344,30 @@ include __DIR__ . '/../includes/layout_start.php';
 .detail-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 14px;
+    gap: 12px;
     border-top: 1px solid #888;
     border-bottom: 1px solid #888;
-    padding: 6px 0;
-    margin-bottom: 7px;
+    padding: 5px 0;
+    margin-bottom: 5px;
 }
 .detail-col-left {
     border-right: 1px dashed #444;
     padding-right: 10px;
 }
 .detail-heading {
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 700;
     text-decoration: underline;
     font-style: italic;
-    margin-bottom: 4px;
+    margin-bottom: 2px;
 }
 .detail-row {
     display: flex;
-    font-size: 11.5px;
-    line-height: 1.42;
+    font-size: 11px;
+    line-height: 1.35;
 }
 .detail-lbl {
-    width: 96px;
+    width: 94px;
     font-weight: 700;
     flex-shrink: 0;
 }
@@ -375,21 +378,21 @@ include __DIR__ . '/../includes/layout_start.php';
 }
 .scr-title {
     text-align: center;
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 700;
     text-decoration: underline;
-    letter-spacing: 0.5px;
-    margin-bottom: 4px;
+    letter-spacing: 0.4px;
+    margin-bottom: 3px;
 }
 .scr-table {
     width: 100%;
     max-width: 540px;
-    margin: 0 auto 5px;
+    margin: 0 auto 4px;
     border-collapse: collapse;
-    font-size: 11.5px;
+    font-size: 11px;
 }
 .scr-table td {
-    padding: 1px 4px;
+    padding: 0.5px 4px;
 }
 .scr-table td:first-child {
     font-weight: 700;
@@ -400,29 +403,29 @@ include __DIR__ . '/../includes/layout_start.php';
 }
 .cm-note {
     text-align: center;
-    font-size: 10.5px;
+    font-size: 10px;
     font-style: italic;
-    margin: 3px 0 2px;
+    margin: 2px 0 1px;
 }
 .cm-compat {
     text-align: center;
-    font-size: 10.5px;
+    font-size: 10px;
     font-weight: 700;
     text-transform: uppercase;
-    margin-bottom: 6px;
+    margin-bottom: 4px;
 }
 .cm-sigs {
     display: flex;
     justify-content: space-between;
     align-items: flex-end;
-    font-size: 10.5px;
-    padding-top: 8px;
+    font-size: 10px;
+    padding-top: 5px;
 }
 .cm-court {
     border: 1px solid #222;
     border-radius: 10px;
     padding: 1px 10px;
-    font-size: 9.5px;
+    font-size: 9px;
     font-weight: 700;
     font-style: italic;
 }
@@ -431,90 +434,183 @@ include __DIR__ . '/../includes/layout_start.php';
     color: #fff;
     text-align: center;
     font-family: Arial, sans-serif;
-    font-size: 9.5px;
-    padding: 4px 8px;
-    margin-top: 6px;
+    font-size: 9px;
+    padding: 3px 8px;
+    margin-top: 4px;
     border-radius: 2px;
 }
 .cm-instructions {
-    margin-top: 6px;
-    padding-top: 5px;
+    margin-top: 4px;
+    padding-top: 4px;
     border-top: 1px dashed #999;
     font-family: Arial, sans-serif;
-    font-size: 9.5px;
-    line-height: 1.32;
+    font-size: 8.8px;
+    line-height: 1.24;
     color: #222;
 }
 .cm-instructions-title {
     font-weight: 700;
     text-transform: uppercase;
-    font-size: 9.5px;
-    margin-bottom: 2px;
+    font-size: 8.8px;
+    margin-bottom: 1px;
 }
 .cut-divider {
     border-top: 1.5px dashed #555;
-    margin: 9px 0 7px;
+    margin: 7px 0 5px;
     position: relative;
     text-align: center;
 }
 .cut-divider span {
     background: #fff;
     padding: 0 8px;
-    font-size: 9px;
+    font-size: 8.5px;
     color: #555;
     position: relative;
-    top: -8px;
+    top: -7px;
     font-family: Arial, sans-serif;
 }
 .consent-card {
     border: 1.5px solid #222;
-    padding: 8px 13px 9px;
+    padding: 6px 11px 7px;
     background: #fcfcfd;
     font-family: Arial, sans-serif;
 }
 .consent-heading {
     text-align: center;
-    font-size: 11.5px;
+    font-size: 11px;
     font-weight: 700;
     text-transform: uppercase;
     border-bottom: 1px solid #888;
-    padding-bottom: 3px;
-    margin-bottom: 6px;
+    padding-bottom: 2px;
+    margin-bottom: 5px;
 }
 .consent-patient-strip {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    gap: 4px 10px;
-    font-size: 10px;
+    gap: 3px 8px;
+    font-size: 9.5px;
     background: #f3f5f8;
     border: 1px solid #d5dbe3;
     border-radius: 4px;
-    padding: 4px 8px;
+    padding: 3px 7px;
+    margin-bottom: 5px;
+}
+.consent-urdu-box {
+    direction: rtl;
+    text-align: right;
+    font-family: "Jameel Noori Nastaleeq", "Noto Nastaliq Urdu", "Noto Sans Arabic", Tahoma, Arial, sans-serif;
+    font-size: 9.4px;
+    line-height: 1.38;
+    color: #111;
+    background: #fff;
+    border: 1px solid #dfe3ea;
+    border-radius: 4px;
+    padding: 4px 9px 5px;
     margin-bottom: 6px;
 }
-.consent-ack {
+.consent-urdu-title {
+    font-weight: 700;
     font-size: 10px;
-    line-height: 1.35;
-    margin-bottom: 7px;
+    margin-bottom: 2px;
+    color: #000;
+}
+.consent-urdu-list {
+    margin: 0;
+    padding-right: 16px;
+    padding-left: 0;
+}
+.consent-urdu-list li {
+    margin-bottom: 1.5px;
 }
 .consent-meta {
     display: grid;
     grid-template-columns: 1.3fr 1fr 1fr;
     gap: 10px;
-    font-size: 10.5px;
-    margin-bottom: 24px;
+    font-size: 10px;
+    margin-bottom: 18px;
 }
 .consent-sigs {
     display: grid;
     grid-template-columns: repeat(2, 1fr);
     gap: 28px;
     text-align: center;
-    font-size: 10.5px;
+    font-size: 10px;
     font-weight: 600;
 }
 .consent-sig-line {
     border-top: 1px solid #222;
     padding-top: 3px;
+}
+/* Full standalone Patient Transfusion Consent Form (in-facility transfusion) */
+.full-consent-card {
+    border: 1.8px solid #1f242b;
+    padding: 14px 18px;
+    font-family: Arial, sans-serif;
+}
+.fc-section-title {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    background: #f1f4f8;
+    border-left: 3px solid #b91c1c;
+    padding: 4px 8px;
+    margin: 10px 0 6px;
+}
+.fc-info-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 5px 12px;
+    font-size: 11px;
+    border: 1px solid #cfd6df;
+    border-radius: 4px;
+    padding: 7px 10px;
+    background: #fafbfc;
+}
+.fc-units-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 10.5px;
+    margin-bottom: 8px;
+}
+.fc-units-table th, .fc-units-table td {
+    border: 1px solid #adb5bd;
+    padding: 4px 7px;
+}
+.fc-units-table th {
+    background: #eef1f5;
+    font-weight: 700;
+}
+.fc-terms-en {
+    font-size: 10.5px;
+    line-height: 1.42;
+    margin-bottom: 8px;
+}
+.fc-terms-en ol {
+    margin: 4px 0 0;
+    padding-left: 18px;
+}
+.fc-terms-en li {
+    margin-bottom: 2px;
+}
+.fc-vitals-grid {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 8px;
+    font-size: 10.5px;
+    border: 1px dashed #6c757d;
+    border-radius: 4px;
+    padding: 7px 9px;
+    margin: 8px 0 18px;
+}
+.fc-sigs-4 {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 28px 32px;
+    margin-top: 26px;
+    text-align: center;
+    font-size: 10.5px;
+    font-weight: 600;
 }
 </style>
 
@@ -557,8 +653,12 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
 ?>
 <div class="d-flex justify-content-between align-items-center mb-3 no-print mx-auto flex-wrap gap-2" style="max-width:790px;">
     <div class="d-flex align-items-center gap-2 flex-wrap">
+        <?php if ($isConsentPageView): ?>
+        <a href="<?= e(url('pages/issue_report.php?id=' . $issueId)) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Back to Cross Match Report</a>
+        <?php else: ?>
         <a href="<?= e(url($backPage)) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i><?= e($backLabel) ?></a>
-        <?php if ($hasMultipleItems): ?>
+        <?php endif; ?>
+        <?php if (!$isConsentPageView && $hasMultipleItems): ?>
         <div class="btn-group btn-group-sm" role="group">
             <a href="<?= e(url('pages/issue_report.php?id=' . $issueId . '&view=per_bag')) ?>" class="btn <?= $isPerBagView ? 'btn-primary fw-semibold' : 'btn-outline-primary' ?>">
                 Separate Report per Bag/Donor (<?= count($items) ?>)
@@ -577,8 +677,8 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
                 data-doc-download="1"
                 data-doc-selector=".a4-sheet"
                 data-doc-per-page="1"
-                data-doc-filename="<?= e('Report_' . $repFileSafe . '.pdf') ?>"
-                data-doc-title="<?= e('Cross Match Report - ' . ($issue['voucher_number'] ?: $issue['issue_code'])) ?>">
+                data-doc-filename="<?= e(($isConsentPageView ? 'Transfusion_Consent_' : 'Report_') . $repFileSafe . '.pdf') ?>"
+                data-doc-title="<?= e(($isConsentPageView ? 'Patient Transfusion Consent - ' : 'Cross Match Report - ') . ($issue['voucher_number'] ?: $issue['issue_code'])) ?>">
             <i class="bi bi-file-earmark-pdf me-1"></i>Download PDF
         </button>
         <a href="<?= e($waRepHref) ?>" target="_blank" rel="noopener" class="btn btn-sm btn-success fw-semibold" id="btnWaReport"
@@ -586,8 +686,8 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
                 data-wa-url="<?= e($waRepHref) ?>"
                 data-doc-selector=".a4-sheet"
                 data-doc-per-page="1"
-                data-doc-filename="<?= e('Report_' . $repFileSafe . '.pdf') ?>"
-                data-share-title="<?= e('Cross Match Report - ' . ($issue['voucher_number'] ?: $issue['issue_code'])) ?>"
+                data-doc-filename="<?= e(($isConsentPageView ? 'Transfusion_Consent_' : 'Report_') . $repFileSafe . '.pdf') ?>"
+                data-share-title="<?= e(($isConsentPageView ? 'Patient Transfusion Consent - ' : 'Cross Match Report - ') . ($issue['voucher_number'] ?: $issue['issue_code'])) ?>"
                 data-share-text="<?= e($waRepMsg) ?>">
             <i class="bi bi-whatsapp me-1"></i>WhatsApp PDF
         </a>
@@ -595,19 +695,150 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
                 data-doc-share="1"
                 data-doc-selector=".a4-sheet"
                 data-doc-per-page="1"
-                data-doc-filename="<?= e('Report_' . $repFileSafe . '.pdf') ?>"
-                data-share-title="<?= e('Cross Match Report - ' . ($issue['voucher_number'] ?: $issue['issue_code'])) ?>"
+                data-doc-filename="<?= e(($isConsentPageView ? 'Transfusion_Consent_' : 'Report_') . $repFileSafe . '.pdf') ?>"
+                data-share-title="<?= e(($isConsentPageView ? 'Patient Transfusion Consent - ' : 'Cross Match Report - ') . ($issue['voucher_number'] ?: $issue['issue_code'])) ?>"
                 data-share-text="<?= e($waRepMsg) ?>">
             <i class="bi bi-share me-1"></i>Share PDF
         </button>
+        <?php if (!$isConsentPageView): ?>
+        <a href="<?= e(url('pages/issue_report.php?id=' . $issueId . '&view=consent')) ?>" class="btn btn-sm btn-outline-danger fw-semibold" id="btnPatientConsentForm" title="Open Full Standalone Patient Transfusion Consent Form (for In-Facility Transfusion)">
+            <i class="bi bi-file-earmark-check me-1"></i>Patient Transfusion Consent Form
+        </a>
+        <?php endif; ?>
         <a href="<?= e(url('pages/issue_bill.php?id=' . $issueId)) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-receipt me-1"></i>Print Bill</a>
         <a href="<?= e(url('pages/rates_settings.php')) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-sliders me-1"></i>Edit Header / Consent Text</a>
-        <button type="button" onclick="window.print()" class="btn btn-blood"><i class="bi bi-printer me-1"></i>Print <?= $totalSheets > 1 ? "All {$totalSheets} Reports" : 'Report &amp; Consent Form' ?></button>
+        <button type="button" onclick="window.print()" class="btn btn-blood"><i class="bi bi-printer me-1"></i><?= $isConsentPageView ? 'Print Transfusion Consent Form' : ('Print ' . ($totalSheets > 1 ? "All {$totalSheets} Reports" : 'Report &amp; Issue Consent')) ?></button>
     </div>
 </div>
 
 <div class="bbms-doc-stage" data-doc-width="790">
 <div class="bbms-doc-scale">
+<?php if ($isConsentPageView):
+    $fcMeta = $prepareSheetData($items, 0, 1);
+?>
+<div class="a4-sheet" id="fullTransfusionConsentSheet">
+    <div class="full-consent-card">
+        <div class="d-flex justify-content-between align-items-center gap-2 border-bottom pb-2 mb-2">
+            <?php if ($reportLogoUrl !== ''): ?>
+            <div style="width:74px;height:58px;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+                <img src="<?= e($reportLogoUrl) ?>" alt="Logo" style="max-width:74px;max-height:58px;object-fit:contain;">
+            </div>
+            <?php else: ?>
+            <div class="cm-seal">
+                <span style="font-size:15px;font-weight:900;color:#b91c1c;">&#129656;</span>
+                <span style="font-size:7px;font-weight:700;">LIFE SAVERS</span>
+            </div>
+            <?php endif; ?>
+            <div class="text-center flex-grow-1">
+                <h2 class="cm-title"><?= e($centerTitle) ?></h2>
+                <div class="cm-sub"><?= e($centerSub) ?></div>
+                <div class="cm-heading">PATIENT TRANSFUSION CONSENT FORM</div>
+                <div class="small fw-bold" dir="rtl" style="font-size:12px;">(اجازت نامہ برائے انتقالِ خون)</div>
+            </div>
+            <div class="text-end small" style="min-width:120px;font-size:10px;">
+                <div><strong>Voucher:</strong> <?= e($issue['voucher_number'] ?: $issue['issue_code']) ?></div>
+                <div><strong>Issue #:</strong> <?= e($issue['issue_code']) ?></div>
+                <div><strong>Date:</strong> <?= e(date('d/m/Y', strtotime($issue['issue_datetime']))) ?></div>
+                <div><strong>Time:</strong> <?= e($fcMeta['timeOutDisplay']) ?></div>
+            </div>
+        </div>
+
+        <div class="fc-section-title">1. Patient &amp; Clinical Details (مریض کی تفصیلات)</div>
+        <div class="fc-info-grid">
+            <div><strong>Patient Name:</strong> <?= e($issue['patient_name']) ?></div>
+            <div><strong>Age / Sex:</strong> <?= e($patAgeSexPrint) ?></div>
+            <div><strong>Patient B. Group:</strong> <?= e($formatShortBg($issue['patient_bg'])) ?></div>
+            <div><strong>Patient Code:</strong> <?= e($issue['patient_code'] ?: '—') ?></div>
+            <div><strong>Hospital / Facility:</strong> <?= e($issue['hospital_name'] ?: $centerTitle) ?></div>
+            <div><strong>Physician:</strong> <?= e($issue['doctor_name'] ?: 'Attending Physician') ?></div>
+            <div><strong>Diagnosis / Indication:</strong> <?= e($issue['diagnosis'] ?: 'Blood Transfusion') ?></div>
+            <div><strong>Cross Match:</strong> <?= e($issue['special_requirements'] ?: 'Compatible') ?></div>
+            <div><strong>Contact #:</strong> <?= e($consentPhone !== '' ? $consentPhone : '—') ?></div>
+        </div>
+
+        <div class="fc-section-title">2. Blood Unit(s) Approved for Transfusion (منتقل کیے جانے والے بلڈ یونٹس)</div>
+        <table class="fc-units-table">
+            <thead>
+                <tr>
+                    <th>#</th>
+                    <th>Bag #</th>
+                    <th>Blood Group</th>
+                    <th>Component / Volume</th>
+                    <th>Screening Method &amp; Result</th>
+                    <th>Compatibility</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php foreach ($items as $uIdx => $it):
+                    $uBag = bbms_display_bag_no($it['unit_barcode']) ?: '—';
+                    $uComp = !empty($it['_ov_comp']) ? $it['_ov_comp'] : $it['comp_code'];
+                    $uVol = !empty($it['_ov_vol_ml']) ? (int)$it['_ov_vol_ml'] : (int)($it['volume_ml'] ?? 0);
+                ?>
+                <tr>
+                    <td><?= $uIdx + 1 ?></td>
+                    <td><strong><?= e($uBag) ?></strong></td>
+                    <td><strong><?= e(format_blood_group($it['blood_group'])) ?></strong></td>
+                    <td><?= e($uComp) ?><?= $uVol > 0 ? " ({$uVol} mL)" : '' ?></td>
+                    <td><?= e($it['_method']) ?> &mdash; Non-Reactive (Negative)</td>
+                    <td><?= e($isWithoutCrossmatch ? 'Without Cross Match' : 'Compatible') ?></td>
+                </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+
+        <div class="fc-section-title">3. Informed Transfusion Consent &amp; Safety Terms (اجازت نامہ برائے انتقالِ خون)</div>
+        <div class="fc-terms-en">
+            <div>I hereby confirm and consent for the transfusion of the screened blood / blood component unit(s) listed above to patient <strong><?= e($issue['patient_name']) ?></strong> at <strong><?= e($centerTitle) ?></strong>:</div>
+            <ol>
+                <?php if (!empty($instructionLines)): ?>
+                    <?php foreach ($instructionLines as $line): ?>
+                    <li><?= e(preg_replace('/^\d+\.\s*/', '', $line)) ?></li>
+                    <?php endforeach; ?>
+                <?php else: ?>
+                    <li>The purpose, expected benefits, alternatives, and possible risks of blood transfusion (including fever, chills, allergic rash, breathing difficulty, blood pressure changes, hemolytic or rare severe reactions) have been explained to me in understandable language.</li>
+                    <li>The blood unit(s) have been screened for mandatory transfusion-transmissible infections (HBsAg, Anti-HCV, Anti-HIV, Syphilis, Malaria) and tested prior to transfusion.</li>
+                    <li>Patient identity, blood group, bag number, and expiry will be double-checked before starting transfusion, and vital signs will be monitored during transfusion.</li>
+                    <li>If any fever, itching, shivering, chest discomfort, or shortness of breath occurs during or after transfusion, the nurse or doctor will be informed immediately.</li>
+                    <li>I voluntarily give full informed consent for administering this transfusion.</li>
+                <?php endif; ?>
+            </ol>
+        </div>
+
+        <div class="consent-urdu-box" style="font-size:10.5px; line-height:1.5; padding:6px 12px;">
+            <div class="consent-urdu-title" style="font-size:11px;">اقرار نامہ و اجازت برائے انتقالِ خون (Patient / Attendant Declaration):</div>
+            <div>
+                میں تصدیق کرتا / کرتی ہوں کہ مجھے مریض <strong><?= e($issue['patient_name']) ?></strong> کو خون / بلڈ کمپوننٹ لگوانے کے تمام فوائد، ممکنہ خطرات اور ری ایکشن (مثلاً بخار، کپکپی، خارش، سانس میں دشواری یا بلڈ پریشر کی تبدیلی وغیرہ) کے بارے میں اردو زبان میں مکمل طور پر سمجھا دیا گیا ہے۔ مجھے لازمی ٹیسٹوں (HBsAg, HCV, HIV, Syphilis, Malaria) اور دورانِ انتقالِ خون مکمل نگرانی و کسی بھی تکلیف کی صورت میں فوری عملے کو اطلاع دینے کی ہدایت کر دی گئی ہے۔ میں اپنی مکمل رضامندی سے بلڈ ٹرانسفیوژن (انتقالِ خون) کی اجازت دیتا / دیتی ہوں۔
+            </div>
+        </div>
+
+        <div class="fc-section-title">4. Pre-Transfusion Verification &amp; Monitoring (ٹرانسفیوژن سے قبل معائنہ)</div>
+        <div class="fc-vitals-grid">
+            <div><strong>Pre-Tx BP:</strong> __________</div>
+            <div><strong>Pulse:</strong> __________</div>
+            <div><strong>Temp:</strong> __________</div>
+            <div><strong>Start Time:</strong> __________</div>
+            <div><strong>End Time:</strong> __________</div>
+        </div>
+
+        <div class="consent-meta" style="margin-bottom:10px;">
+            <div><strong>Attendant / Signer:</strong> <?= e($issue['received_by'] ?: '_______________________') ?></div>
+            <div><strong>Relation:</strong> <?= !empty($issue['receiver_relation']) ? e($issue['receiver_relation']) : '______________________' ?></div>
+            <div><strong>Phone / CNIC:</strong> <?= e($consentPhone !== '' ? $consentPhone : '_________________') ?></div>
+        </div>
+
+        <div class="fc-sigs-4">
+            <div class="consent-sig-line">Patient / Attendant Signature (دستخط مریض / لواحقین)</div>
+            <div class="consent-sig-line">Witness Signature &amp; Name (دستخط گواہ)</div>
+            <div class="consent-sig-line">Transfusion Officer / Nurse Signature</div>
+            <div class="consent-sig-line">Doctor / Issued By: <?= e($issue['issued_by_name'] ?? 'Blood Bank Staff') ?></div>
+        </div>
+
+        <?php if ($footerAddr !== ''): ?>
+        <div class="cm-footer mt-3"><?= e($footerAddr) ?></div>
+        <?php endif; ?>
+    </div>
+</div>
+<?php else: ?>
 <?php foreach ($reportSheets as $sheetIdx => $sheetItems):
     $sd = $prepareSheetData($sheetItems, $sheetIdx, $totalSheets);
 ?>
@@ -733,12 +964,12 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
     </div>
 
     <!-- TEAR-OFF DIVIDER -->
-    <div class="cut-divider"><span>&#9986; TEAR HERE &mdash; PATIENT TRANSFUSION CONSENT FORM &#9986;</span></div>
+    <div class="cut-divider"><span>&#9986; TEAR HERE &mdash; ISSUE CONSENT FORM &#9986;</span></div>
 
-    <!-- BOTTOM: TEAR-OFF CONSENT FORM -->
+    <!-- BOTTOM: TEAR-OFF ISSUE CONSENT FORM -->
     <div class="consent-card">
         <div class="consent-heading">
-            Patient Transfusion Consent Form (اجازت نامہ برائے انتقالِ خون) &mdash; <?= e($sd['voucherTag']) ?>
+            Issue Consent Form (اجازت نامہ برائے اجراء خون) &mdash; <?= e($sd['voucherTag']) ?>
         </div>
 
         <div class="consent-patient-strip">
@@ -752,8 +983,17 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
             <div><strong>Units:</strong> <?= e($sd['consentUnitsDisplay']) ?></div>
         </div>
 
-        <div class="consent-ack">
-            I confirm that the blood transfusion procedure, risks, and instructions above have been explained to me, and I give consent to transfuse the above blood unit(s) to patient <strong><?= e($issue['patient_name']) ?></strong>.
+        <div class="consent-urdu-box" dir="rtl">
+            <div class="consent-urdu-title">میں تصدیق کرتا / کرتی ہوں کہ:</div>
+            <ol class="consent-urdu-list">
+                <li>بلڈ بینک کے عملے نے مجھے بلڈ لگوانے کے تمام فوائد، خطرات اور ممکنہ ری ایکشن کے بارے میں اردو میں مکمل طور پر سمجھا دیا ہے۔</li>
+                <li>مجھے بتایا گیا ہے کہ بلڈ لگنے کے دوران یا بعد میں مندرجہ ذیل ری ایکشن ہو سکتے ہیں: بخار، سردی لگنا، کپکپی، جسم پر خارش / دانے، سانس میں دشواری، سینے میں درد، پیشاب کا رنگ گہرا ہونا، بلڈ پریشر کا کم یا زیادہ ہونا، اور انتہائی نایاب صورت میں شدید ری ایکشن بھی ہو سکتا ہے۔</li>
+                <li>مجھے ہدایت دی گئی ہے کہ بلڈ لگنے کے دوران مریض کو مکمل نگرانی میں رکھا جائے گا، اور اگر کوئی بھی تکلیف، بخار، خارش یا سانس کی تکلیف ہو تو فوراً نرس / ڈاکٹر کو اطلاع دی جائے گی۔</li>
+                <li>مجھے بتایا گیا ہے کہ بلڈ بینک نے بلڈ کو تمام لازمی ٹیسٹ (HBsAg, HCV, HIV, Syphilis, Malaria) کے بعد چیک کر کے فریش بلڈ حوالے کیا ہے۔ بلڈ کی کوالٹی اور ٹیسٹنگ کی ذمہ داری بلڈ بینک کی ہے۔</li>
+                <li>مجھے واضح طور پر بتایا گیا ہے کہ <strong>بلڈ اجراء (Issue) ہونے کے 30 منٹ کے بعد بلڈ واپس یا ریفنڈ نہیں ہو گا،</strong> کیونکہ بلڈ ایک فریز / کولڈ چین آئٹم ہے اور ایک بار کولڈ چین ٹوٹنے کے بعد اسے دوبارہ استعمال نہیں کیا جا سکتا۔</li>
+                <li>مجھے بتایا گیا ہے کہ <strong>بلڈ کی منتقلی (Transfusion) کی ذمہ داری ٹرانسفیوژن آفیسر / لے جانے والے شخص کی ہوگی۔</strong> بلڈ کو صحیح درجہ حرارت پر، مقررہ وقت کے اندر ہسپتال / وارڈ تک پہنچانا ان کی ذمہ داری ہے۔ راستے میں خراب ہونے والے بلڈ کا بلڈ بینک ذمہ دار نہیں ہوگا۔</li>
+                <li>میں نے تمام ہدایات کو سمجھ لیا ہے اور اپنی مرضی سے اس بلڈ کو وصول کر رہا / رہی ہوں۔</li>
+            </ol>
         </div>
 
         <div class="consent-meta">
@@ -769,6 +1009,7 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
     </div>
 </div>
 <?php endforeach; ?>
+<?php endif; ?>
 </div>
 </div>
 

@@ -344,12 +344,15 @@ require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/permissions.php';
 require_once __DIR__ . '/helpers.php';
 
-// Simple Mode (default for everyday users) vs Full ERP Mode toggle
+// Simple Mode (default for everyday users) vs Full ERP Mode toggle (Admin / Super Admin only)
 if (isset($_GET['ui_mode']) && in_array($_GET['ui_mode'], ['simple', 'full'], true)) {
-    $_SESSION['ui_mode'] = $_GET['ui_mode'];
+    $_SESSION['ui_mode'] = ($_GET['ui_mode'] === 'full' && can_use_full_mode()) ? 'full' : 'simple';
 }
 function is_simple_mode(): bool
 {
+    if (!can_use_full_mode()) {
+        return true;
+    }
     return ($_SESSION['ui_mode'] ?? 'simple') === 'simple';
 }
 

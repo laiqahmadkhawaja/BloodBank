@@ -1,5 +1,7 @@
 config/config.local.php
 storage/backups/*.sql
+storage/system_backups/*
+!storage/system_backups/.htaccess
 storage/logs/*.log
 storage/uploads/*
 assets/uploads/*

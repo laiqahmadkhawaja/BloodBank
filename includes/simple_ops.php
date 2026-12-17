@@ -201,6 +201,210 @@ function bbms_simple_defaults_ensure(): void
     }
 
     bbms_ensure_issue_share_columns();
+    bbms_ensure_rbac_roles_and_staff();
+}
+
+function bbms_ensure_rbac_roles_and_staff(bool $forceSync = false): void
+{
+    static $done = false;
+    if ($done && !$forceSync) {
+        return;
+    }
+    $done = true;
+
+    if (!$forceSync && (string)setting('bbms_rbac_roles_v1_synced', '') === '1') {
+        return;
+    }
+
+    $allPermRows = db_fetch_all("SELECT id, permission_key FROM permissions");
+    $permIdByKey = [];
+    foreach ($allPermRows as $pr) {
+        $permIdByKey[(string)$pr['permission_key']] = (int)$pr['id'];
+    }
+    if (empty($permIdByKey)) {
+        return;
+    }
+
+    $adminExcluded = [
+        'settings.view', 'settings.edit',
+        'roles.view', 'roles.create', 'roles.edit',
+        'backup.view', 'backup.create', 'backup.approve', 'backup.export',
+    ];
+    $adminPermKeys = array_values(array_diff(array_keys($permIdByKey), $adminExcluded));
+
+    $bloodBankKeys = [
+        'dashboard.view', 'dashboard.export',
+        'requests.view', 'requests.create', 'requests.edit', 'requests.approve',
+        'inventory.view', 'inventory.create', 'inventory.edit', 'inventory.approve', 'inventory.adjust_stock', 'inventory.export', 'inventory.print',
+        'components.view', 'components.create', 'components.edit', 'components.print',
+        'issues.view', 'issues.create', 'issues.issue', 'issues.approve', 'issues.print', 'issues.export',
+        'returns.view', 'returns.create', 'returns.receive', 'returns.approve',
+        'discards.view', 'discards.create', 'discards.print',
+        'donations.view', 'donations.create', 'donations.edit', 'donations.print',
+        'donor_screening.view', 'donor_screening.create',
+        'donors.view', 'donors.create', 'donors.edit', 'donors.print',
+        'emergency_finder.view', 'emergency_finder.create',
+        'certificates.view', 'certificates.create', 'certificates.print',
+        'patients.view', 'patients.create', 'patients.edit',
+        'hospitals.view', 'hospitals.create', 'hospitals.edit',
+        'crossmatch.view', 'crossmatch.create', 'crossmatch.approve', 'crossmatch.print',
+        'reservations.view', 'reservations.create',
+        'reports.view', 'reports.print', 'reports.export',
+        'finance.create',
+    ];
+
+    $labOnlyKeys = [
+        'dashboard.view',
+        'laboratory.view', 'laboratory.create', 'laboratory.edit', 'laboratory.approve', 'laboratory.reject', 'laboratory.view_restricted',
+    ];
+
+    $dualKeys = array_values(array_unique(array_merge($bloodBankKeys, $labOnlyKeys)));
+
+    $roleDefs = [
+        'admin' => [
+            'role_name' => 'Admin',
+            'description' => 'All operational controls (Blood Bank, Lab, Users, Finance, Reports) — excludes System Settings, Role Matrix & Backups',
+            'is_system' => 1,
+            'perms' => $adminPermKeys,
+        ],
+        'dual_operator' => [
+            'role_name' => 'Blood Bank + Lab Operator',
+            'description' => 'Full Blood Bank operations + Requests, Stock In/Out, Separation, Shift Sheet AND Lab Sheet (e.g. Samar)',
+            'is_system' => 0,
+            'perms' => $dualKeys,
+        ],
+        'blood_bank_operator' => [
+            'role_name' => 'Blood Bank Only',
+            'description' => 'Blood Bank operations, Requests, Pending Stock, Report/Issue, Stock In/Out, FFP, Separation & Shift Sheet — No Lab (e.g. Fatima)',
+            'is_system' => 0,
+            'perms' => $bloodBankKeys,
+        ],
+        'lab_operator' => [
+            'role_name' => 'Lab Only',
+            'description' => 'Lab Register Sheet & Screening access only — No Blood Bank stock or billing (e.g. Sneha)',
+            'is_system' => 0,
+            'perms' => $labOnlyKeys,
+        ],
+    ];
+
+    $roleIdsByKey = [];
+    foreach ($roleDefs as $rKey => $def) {
+        $existingRole = db_fetch_one("SELECT id FROM roles WHERE role_key = ? LIMIT 1", [$rKey], 's');
+        if ($existingRole) {
+            $rid = (int)$existingRole['id'];
+            db_exec(
+                "UPDATE roles SET role_name = ?, description = ?, is_active = 1 WHERE id = ?",
+                [$def['role_name'], $def['description'], $rid],
+                'ssi'
+            );
+        } else {
+            $rid = db_insert(
+                "INSERT INTO roles (role_key, role_name, description, is_system, is_active) VALUES (?, ?, ?, ?, 1)",
+                [$rKey, $def['role_name'], $def['description'], $def['is_system']]
+            );
+        }
+        $roleIdsByKey[$rKey] = $rid;
+
+        db_exec("DELETE FROM role_permissions WHERE role_id = ?", [$rid], 'i');
+        foreach ($def['perms'] as $pKey) {
+            $pid = $permIdByKey[$pKey] ?? 0;
+            if ($pid > 0) {
+                db_exec(
+                    "INSERT IGNORE INTO role_permissions (role_id, permission_id, record_scope) VALUES (?, ?, 'all')",
+                    [$rid, $pid],
+                    'ii'
+                );
+            }
+        }
+    }
+
+    $staffSpecs = [
+        [
+            'aliases' => ['samar', 'sammar', 'samar_khan'],
+            'username' => 'samar',
+            'full_name' => 'Samar',
+            'designation' => 'Blood Bank & Lab Operator',
+            'department' => 'Blood Bank & Laboratory',
+            'role_key' => 'dual_operator',
+        ],
+        [
+            'aliases' => ['sneha', 'saniha', 'snaha', 'sania'],
+            'username' => 'sneha',
+            'full_name' => 'Sneha',
+            'designation' => 'Lab Operator',
+            'department' => 'Laboratory',
+            'role_key' => 'lab_operator',
+        ],
+        [
+            'aliases' => ['fatima', 'fatma'],
+            'username' => 'fatima',
+            'full_name' => 'Fatima',
+            'designation' => 'Blood Bank Operator',
+            'department' => 'Blood Bank',
+            'role_key' => 'blood_bank_operator',
+        ],
+    ];
+
+    $defaultPassHash = password_hash('12345678', PASSWORD_DEFAULT);
+    foreach ($staffSpecs as $sp) {
+        $targetRoleId = (int)($roleIdsByKey[$sp['role_key']] ?? 0);
+        if ($targetRoleId <= 0) {
+            continue;
+        }
+
+        $placeholders = implode(',', array_fill(0, count($sp['aliases']), '?'));
+        $userRow = db_fetch_one(
+            "SELECT * FROM users WHERE LOWER(TRIM(username)) IN ({$placeholders}) ORDER BY is_deleted ASC, id ASC LIMIT 1",
+            $sp['aliases']
+        );
+        if (!$userRow) {
+            foreach ($sp['aliases'] as $al) {
+                $userRow = db_fetch_one(
+                    "SELECT * FROM users WHERE LOWER(TRIM(full_name)) LIKE ? ORDER BY is_deleted ASC, id ASC LIMIT 1",
+                    [$al . '%']
+                );
+                if ($userRow) {
+                    break;
+                }
+            }
+        }
+
+        if ($userRow) {
+            $uId = (int)$userRow['id'];
+            $passSql = (!empty($userRow['password_hash'])) ? (string)$userRow['password_hash'] : $defaultPassHash;
+            db_exec(
+                "UPDATE users
+                 SET status = 'active', is_deleted = 0, deleted_at = NULL, deleted_by = NULL,
+                     failed_login_attempts = 0, locked_until = NULL,
+                     designation = IF(COALESCE(designation, '') = '', ?, designation),
+                     department = IF(COALESCE(department, '') = '', ?, department),
+                     password_hash = ?
+                 WHERE id = ?",
+                [$sp['designation'], $sp['department'], $passSql, $uId],
+                'sssi'
+            );
+        } else {
+            $uId = db_insert(
+                "INSERT INTO users (username, full_name, designation, department, password_hash, status)
+                 VALUES (?, ?, ?, ?, ?, 'active')",
+                [$sp['username'], $sp['full_name'], $sp['designation'], $sp['department'], $defaultPassHash]
+            );
+        }
+
+        db_exec("DELETE FROM user_roles WHERE user_id = ?", [$uId], 'i');
+        db_insert("INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)", [$uId, $targetRoleId], 'ii');
+    }
+
+    $syncExists = db_fetch_val("SELECT id FROM system_settings WHERE setting_key = 'bbms_rbac_roles_v1_synced'");
+    if ($syncExists) {
+        db_exec("UPDATE system_settings SET setting_value = '1' WHERE setting_key = 'bbms_rbac_roles_v1_synced'");
+    } else {
+        db_exec(
+            "INSERT IGNORE INTO system_settings (setting_group, setting_key, setting_value, value_type, label, description)
+             VALUES ('security', 'bbms_rbac_roles_v1_synced', '1', 'string', 'RBAC Staff Hierarchy Synced', 'Auto-configured Super Admin, Admin, Blood Bank + Lab, Blood Bank Only, and Lab Only roles and staff accounts')"
+        );
+    }
+    load_settings(true);
 }
 
 function bbms_ensure_issue_share_columns(): void
@@ -1334,7 +1538,7 @@ function bbms_encode_logo_data_uri(string $tmpFile): ?string
 
 /**
  * Validate and store an uploaded Blood Bank logo image (PNG/JPG/GIF/WebP, max 2 MB).
- * Tries assets/uploads/, then storage/uploads/, and falls back to DB-stored compact data URI if folders are read-only.
+ * Prefers compact DB-stored data URI so logos persist across deployments/backups, and falls back to assets/uploads/ or storage/uploads/.
  */
 function bbms_handle_logo_upload(array $file, string $oldRelPath = ''): string
 {
@@ -1361,6 +1565,15 @@ function bbms_handle_logo_upload(array $file, string $oldRelPath = ''): string
     ];
     if (!isset($extMap[$mime])) {
         throw new RuntimeException('Logo must be a valid PNG, JPG, GIF, or WebP image.');
+    }
+
+    // Prefer compact DB-stored data URI so logo renders reliably across local/live syncs & PDF export
+    $dataUri = bbms_encode_logo_data_uri($tmp);
+    if ($dataUri !== null) {
+        if ($oldRelPath !== '') {
+            bbms_delete_logo_file($oldRelPath);
+        }
+        return $dataUri;
     }
 
     $fileName = 'bbms_logo_' . bin2hex(random_bytes(6)) . '.' . $extMap[$mime];
@@ -1390,15 +1603,6 @@ function bbms_handle_logo_upload(array $file, string $oldRelPath = ''): string
             }
             return $relDir . '/' . $fileName;
         }
-    }
-
-    // Fallback when server folders are not writable by web user: store compact resized image in DB setting
-    $dataUri = bbms_encode_logo_data_uri($tmp);
-    if ($dataUri !== null) {
-        if ($oldRelPath !== '') {
-            bbms_delete_logo_file($oldRelPath);
-        }
-        return $dataUri;
     }
 
     throw new RuntimeException('Upload folder is not writable. Please allow write permission on assets/uploads/ or storage/uploads/.');
