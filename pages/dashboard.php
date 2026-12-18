@@ -550,14 +550,19 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
 
         <?php
         $activityTimeline = [];
+        $dashSepIssueMeta = [];
         foreach (($dailyProgress['stock_out_rows'] ?? []) as $po) {
+            $issId = (int)$po['issue_id'];
+            if (!empty($po['sep_code'])) {
+                $dashSepIssueMeta[$issId] = $po;
+                continue; // Merged into single Separation Only row below
+            }
             $ts = (int)strtotime((string)$po['issue_datetime']);
-            $isSepOut = !empty($po['sep_code']);
             $activityTimeline[] = [
                 'sort_ts' => $ts,
-                'sort_seq' => 200000 + (int)$po['issue_id'],
-                'kind' => $isSepOut ? 'sep_out' : 'out',
-                'is_sep' => $isSepOut,
+                'sort_seq' => 200000 + $issId,
+                'kind' => 'out',
+                'is_sep' => false,
                 'row' => $po,
             ];
         }
@@ -572,20 +577,20 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
             ];
         }
         foreach (($dailyProgress['stock_in_rows'] ?? []) as $pi) {
-            $ts = (int)strtotime((string)($pi['collection_datetime'] ?: $pi['created_at']));
             $isSepIn = (($pi['donation_type'] ?? '') === 'Separation Only' || stripos((string)($pi['notes'] ?? ''), 'Separation Only') !== false);
+            if ($isSepIn) {
+                continue; // Merged into single Separation Only row below
+            }
+            $ts = (int)strtotime((string)($pi['collection_datetime'] ?: $pi['created_at']));
             $activityTimeline[] = [
                 'sort_ts' => $ts,
                 'sort_seq' => 100000 + (int)$pi['id'],
-                'kind' => $isSepIn ? 'sep_in' : 'in',
-                'is_sep' => $isSepIn,
+                'kind' => 'in',
+                'is_sep' => false,
                 'row' => $pi,
             ];
         }
         foreach (($dailyProgress['separation_rows'] ?? []) as $sp) {
-            if (!empty($sp['issue_id'])) {
-                continue;
-            }
             $ts = (int)strtotime((string)$sp['created_at']);
             $activityTimeline[] = [
                 'sort_ts' => $ts,
@@ -730,19 +735,32 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                     </tr>
                     <?php else:
                             $sp = $act['row'];
-                            $searchStr = strtolower('separation ' . $sp['sep_code'] . ' ' . $sp['hospital_name'] . ' ' . ($sp['blood_group'] ?? '') . ' ' . date('h:i A', $ts));
+                            $spIssId = (int)($sp['issue_id'] ?? 0);
+                            $spMeta = $spIssId > 0 ? ($dashSepIssueMeta[$spIssId] ?? null) : null;
+                            $issComps = trim((string)($sp['issued_components'] ?? ''));
+                            $resComps = trim((string)($sp['reserved_components'] ?? ''));
+                            $compSummary = [];
+                            if ($issComps !== '') $compSummary[] = 'Issued: ' . $issComps;
+                            if ($resComps !== '') $compSummary[] = 'Reserved (+Stock): ' . $resComps;
+                            $bgLbl = !empty($sp['blood_group']) ? format_blood_group($sp['blood_group']) : 'General';
+                            $amtTot = $spMeta ? (float)$spMeta['total_amount'] : (float)$sp['fee_amount'];
+                            $amtBal = $spMeta ? (float)$spMeta['balance_amount'] : (stripos((string)$sp['payment_method'], 'Due') !== false ? (float)$sp['fee_amount'] : 0.0);
+                            $searchStr = strtolower('separation ' . $sp['sep_code'] . ' ' . $sp['hospital_name'] . ' ' . ($sp['blood_group'] ?? '') . ' ' . $issComps . ' ' . $resComps . ' ' . date('h:i A', $ts));
                     ?>
                     <tr class="dash-act-row" data-act-cat="sep" data-search="<?= e($searchStr) ?>">
                         <td class="text-nowrap" data-sort-val="<?= $ts ?>"><?= e(date('h:i A', $ts)) ?></td>
-                        <td data-sort-val="Separation"><span class="badge bg-warning text-dark">Separation</span></td>
+                        <td data-sort-val="Separation Only"><span class="badge bg-warning text-dark">Separation Only</span></td>
                         <td data-sort-val="<?= e(strtolower($sp['hospital_name'])) ?>">
                             <div class="fw-semibold"><?= e($sp['hospital_name']) ?></div>
-                            <small class="text-muted"><?= e($sp['sep_code']) ?></small>
+                            <small class="text-muted"><?= e($sp['sep_code']) ?><?= !empty($spMeta['voucher_number']) ? ' &bull; ' . e($spMeta['voucher_number']) : '' ?></small>
                         </td>
-                        <td><?= (int)$sp['quantity'] ?> Bag(s) &bull; <small>Resv: <?= e($sp['reserved_components'] ?: 'None') ?></small></td>
-                        <td class="text-end fw-semibold" data-sort-val="<?= e(number_format((float)$sp['fee_amount'], 2, '.', '')) ?>">
-                            <div><?= format_money($sp['fee_amount']) ?> <small class="text-muted">(<?= e($sp['payment_method']) ?>)</small></div>
-                            <div class="mt-1 bbms-no-print">
+                        <td><?= (int)$sp['quantity'] ?> Bag(s) (<?= e($bgLbl) ?>) &bull; <small><?= e(implode(' | ', $compSummary) ?: 'Separation') ?></small></td>
+                        <td class="text-end fw-semibold" data-sort-val="<?= e(number_format($amtTot, 2, '.', '')) ?>">
+                            <div><?= format_money($amtTot) ?><?= $amtBal > 0 ? ' <span class="text-danger">(Due ' . format_money($amtBal) . ')</span>' : ' <small class="text-muted">(' . e($sp['payment_method']) . ')</small>' ?></div>
+                            <div class="mt-1 d-flex justify-content-end gap-1 bbms-no-print">
+                                <?php if ($spIssId > 0): ?>
+                                <a href="<?= e(url('pages/issue_bill.php?id=' . $spIssId)) ?>" class="btn btn-sm btn-outline-dark py-0 px-2"><i class="bi bi-receipt me-1"></i>Bill</a>
+                                <?php endif; ?>
                                 <a href="<?= e(url('pages/separation_only.php')) ?>" class="btn btn-sm btn-outline-dark py-0 px-2"><i class="bi bi-layers-half me-1"></i>Open</a>
                             </div>
                         </td>

@@ -47,6 +47,7 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?= $navItem('quick_donate.php', 'bi-heart-pulse', 'Donor Entry (New Donor)', 'donations.create') ?>
             <?= $navItem('consumables.php', 'bi-box2-heart', 'Consumable Items', 'inventory.view') ?>
             <?= $navItem('shift_sheet.php', 'bi-file-earmark-richtext', 'Shift Register Sheet', 'reports.view') ?>
+            <?= $navItem('activity_history.php', 'bi-activity', 'Live Activity History', 'issues.view') ?>
             <?= $navItem('inventory.php', 'bi-droplet-half', 'Blood Stock & Expiry', 'inventory.view') ?>
             <?= $navItem('lab_register.php', 'bi-clipboard2-pulse', 'Lab Sheet (لیب رجسٹر)', 'laboratory.view') ?>
             <?= $navItem('daily_report.php', 'bi-clipboard2-data', 'Daily Stock Report', 'reports.view') ?>
@@ -152,6 +153,7 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?= $navItem('notifications.php', 'bi-chat-dots', 'Notifications Log', 'notifications.view') ?>
             <?= $navItem('daily_report.php', 'bi-clipboard2-data', 'Daily Stock Report', 'reports.view') ?>
             <?= $navItem('shift_sheet.php', 'bi-file-earmark-richtext', 'Shift Register Sheet', 'reports.view') ?>
+            <?= $navItem('activity_history.php', 'bi-activity', 'Live Activity History', 'issues.view') ?>
             <?= $navItem('reports.php', 'bi-bar-chart-line', 'Reports & Analytics', 'reports.view') ?>
             <?php endif; ?>
 

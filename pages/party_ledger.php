@@ -237,57 +237,93 @@ if (in_array($mode, ['party', 'all'], true) && $selectedPartyParam !== '') {
     }
 }
 
-if ($selectedKhata !== null) {
-    $invIds = array_map(fn($i) => (int)$i['invoice_id'], $selectedKhata['invoices']);
-    $payRows = [];
-    if (!empty($invIds)) {
-        $ph = implode(',', array_fill(0, count($invIds), '?'));
-        $payRows = db_fetch_all(
-            "SELECT p.*, inv.invoice_number
-             FROM payments p
-             INNER JOIN invoices inv ON inv.id = p.invoice_id
-             WHERE p.invoice_id IN ({$ph}) AND p.status = 'Completed'
-             ORDER BY p.payment_date ASC, p.id ASC",
-            $invIds
-        );
+$buildReceivableTimeline = static function (array $invoices, string $mode, bool $includePatient): array {
+    $timeline = [];
+    if (empty($invoices)) {
+        return $timeline;
     }
-    foreach ($selectedKhata['invoices'] as $inv) {
-        $ledgerTimeline[] = [
+    $invById = [];
+    foreach ($invoices as $inv) {
+        $invById[(int)$inv['invoice_id']] = $inv;
+    }
+    $invIds = array_keys($invById);
+    $ph = implode(',', array_fill(0, count($invIds), '?'));
+    $payRows = db_fetch_all(
+        "SELECT p.*, inv.invoice_number, inv.issue_id AS inv_issue_id
+         FROM payments p
+         INNER JOIN invoices inv ON inv.id = p.invoice_id
+         WHERE p.invoice_id IN ({$ph}) AND p.status = 'Completed'
+         ORDER BY p.payment_date ASC, p.id ASC",
+        $invIds
+    );
+    $sameDayPaidByInv = [];
+    $sameDayRcptsByInv = [];
+    $sameDayMethodsByInv = [];
+    $laterPayRows = [];
+    foreach ($payRows as $pr) {
+        $iid = (int)$pr['invoice_id'];
+        $invRow = $invById[$iid] ?? null;
+        if ($invRow && empty($pr['is_refund']) && $pr['payment_date'] === $invRow['invoice_date']) {
+            $sameDayPaidByInv[$iid] = ($sameDayPaidByInv[$iid] ?? 0.0) + (float)$pr['amount'];
+            $sameDayRcptsByInv[$iid][] = (string)$pr['receipt_number'];
+            $sameDayMethodsByInv[$iid][] = (string)$pr['payment_method'];
+        } else {
+            $laterPayRows[] = $pr;
+        }
+    }
+    foreach ($invoices as $inv) {
+        $iid = (int)$inv['invoice_id'];
+        $samePaid = round($sameDayPaidByInv[$iid] ?? 0.0, 2);
+        $methodsTxt = !empty($sameDayMethodsByInv[$iid]) ? implode('/', array_unique($sameDayMethodsByInv[$iid])) : '';
+        $timeline[] = [
             'sort_date' => $inv['invoice_date'],
             'sort_type' => 1,
-            'sort_id' => (int)$inv['invoice_id'],
+            'sort_id' => $iid,
             'date' => $inv['invoice_date'],
             'ref' => $inv['invoice_number'],
             'voucher' => $inv['voucher_number'] ?? '',
             'issue_id' => (int)($inv['issue_id'] ?? 0),
-            'particulars' => ($mode === 'hospital' && !empty($inv['patient_name']) ? $inv['patient_name'] . ' — ' : '')
-                . (bbms_format_bags_list($inv['bags_list'] ?? '') ?: 'Blood Issue / Bill'),
+            'same_day_rcpt' => !empty($sameDayRcptsByInv[$iid]) ? implode(', ', $sameDayRcptsByInv[$iid]) : '',
+            'same_day_method' => $methodsTxt,
+            'is_payment_row' => false,
+            'particulars' => ($includePatient && !empty($inv['patient_name']) ? $inv['patient_name'] . ' — ' : '')
+                . (bbms_format_bags_list($inv['bags_list'] ?? '') ?: ($inv['notes'] ?: 'Blood Issue / Bill')),
             'debit' => (float)$inv['total_amount'],
-            'credit' => 0.0,
+            'credit' => $samePaid,
             'status' => $inv['status'],
         ];
     }
-    foreach ($payRows as $pr) {
+    foreach ($laterPayRows as $pr) {
         $isRef = !empty($pr['is_refund']);
-        $ledgerTimeline[] = [
+        $timeline[] = [
             'sort_date' => $pr['payment_date'],
             'sort_type' => 2,
             'sort_id' => (int)$pr['id'],
             'date' => $pr['payment_date'],
             'ref' => $pr['receipt_number'],
             'voucher' => $pr['invoice_number'],
-            'issue_id' => 0,
+            'issue_id' => (int)($pr['inv_issue_id'] ?? 0),
+            'same_day_rcpt' => '',
+            'same_day_method' => (string)$pr['payment_method'],
+            'is_payment_row' => true,
             'particulars' => "Payment ({$pr['payment_method']})" . ($pr['reference_no'] ? " [Ref: {$pr['reference_no']}]" : '') . ($pr['notes'] ? " — {$pr['notes']}" : ''),
             'debit' => $isRef ? (float)$pr['amount'] : 0.0,
             'credit' => $isRef ? 0.0 : (float)$pr['amount'],
-            'status' => 'Received',
+            'status' => $isRef ? 'Refund' : 'Received',
         ];
     }
-    usort($ledgerTimeline, function ($a, $b) {
+    usort($timeline, static function (array $a, array $b): int {
         return strcmp($a['sort_date'], $b['sort_date'])
             ?: ($a['sort_type'] <=> $b['sort_type'])
             ?: ($a['sort_id'] <=> $b['sort_id']);
     });
+    return $timeline;
+};
+
+if ($selectedUnified !== null) {
+    $ledgerTimeline = $buildReceivableTimeline($selectedUnified['invoices'], $mode, true);
+} elseif ($selectedKhata !== null) {
+    $ledgerTimeline = $buildReceivableTimeline($selectedKhata['invoices'], $mode, ($mode === 'hospital'));
 }
 
 $page_title = $isPatientScope ? 'Patient Khata (مریض کھاتہ)' : 'Party Khata (پارٹی کھاتہ)';
@@ -300,13 +336,35 @@ $breadcrumbs = [
 ];
 include __DIR__ . '/../includes/layout_start.php';
 ?>
+<style>
+.khata-rec { color: #dc2626 !important; }
+.khata-rec-bg { background-color: #fef2f2 !important; border-color: #fecaca !important; color: #dc2626 !important; }
+.khata-rec-border { border-color: #dc2626 !important; }
+.khata-rec-badge { background-color: #dc2626 !important; color: #fff !important; }
+.khata-pay { color: #6d28d9 !important; }
+.khata-pay-bg { background-color: #f5f3ff !important; border-color: #ddd6fe !important; color: #6d28d9 !important; }
+.khata-pay-border { border-color: #6d28d9 !important; }
+.khata-pay-badge { background-color: #6d28d9 !important; color: #fff !important; }
+.btn-khata-pay { background-color: #6d28d9; border-color: #6d28d9; color: #fff; }
+.btn-khata-pay:hover { background-color: #5b21b6; border-color: #5b21b6; color: #fff; }
+.btn-outline-khata-pay { color: #6d28d9; border-color: #6d28d9; }
+.btn-outline-khata-pay:hover { background-color: #6d28d9; color: #fff; }
+.pl-pane-card { cursor: pointer; transition: transform .12s ease, box-shadow .12s ease, opacity .12s ease; }
+.pl-pane-card:hover { transform: translateY(-1px); box-shadow: 0 3px 10px rgba(0,0,0,0.08); }
+.pl-pane-card.is-active { box-shadow: 0 0 0 2px currentColor; }
+.pl-pane-card:not(.is-active) { opacity: 0.82; }
+</style>
 
+<?php
+$isDetailView = ($selectedUnified !== null || $selectedKhata !== null || $selectedSupplier !== null);
+if (!$isDetailView):
+?>
 <?php if ($isPatientScope): ?>
 <div class="row g-2 mb-3 bbms-no-print">
     <div class="col-md-5">
-        <div class="bbms-stat-card py-2 px-3 border-start border-4 border-primary">
-            <div class="small fw-bold text-primary"><i class="bi bi-person-vcard-fill me-1"></i>PATIENT RECEIVABLE KHATA (مریض کھاتہ — لینے ہیں)</div>
-            <div class="fs-4 fw-bold text-primary"><?= format_money($totalPatientReceivable) ?> <span class="fs-6 text-muted fw-normal">(<?= $duePatientCount ?> open / <?= count($patientKhatas) ?> patients)</span></div>
+        <div class="bbms-stat-card py-2 px-3 border-start border-4 khata-rec-border">
+            <div class="small fw-bold khata-rec"><i class="bi bi-person-vcard-fill me-1"></i>PATIENT RECEIVABLE KHATA (مریض کھاتہ — لینے ہیں)</div>
+            <div class="fs-4 fw-bold khata-rec"><?= format_money($totalPatientReceivable) ?> <span class="fs-6 text-muted fw-normal">(<?= $duePatientCount ?> open / <?= count($patientKhatas) ?> patients)</span></div>
         </div>
     </div>
     <div class="col-md-7 d-flex align-items-center justify-content-md-end flex-wrap gap-2">
@@ -318,15 +376,15 @@ include __DIR__ . '/../includes/layout_start.php';
 <?php else: ?>
 <div class="row g-2 mb-3 bbms-no-print">
     <div class="col-md-4">
-        <div class="bbms-stat-card py-2 px-3 border-start border-4 border-primary">
-            <div class="small fw-bold text-primary"><i class="bi bi-arrow-down-left-circle me-1"></i>PARTY RECEIVABLE KHATA (لینے ہیں)</div>
-            <div class="fs-4 fw-bold text-primary"><?= format_money($totalReceivableAll) ?> <span class="fs-6 text-muted fw-normal">(<?= $dueBuyerCount ?> open)</span></div>
+        <div class="bbms-stat-card py-2 px-3 border-start border-4 khata-rec-border">
+            <div class="small fw-bold khata-rec"><i class="bi bi-arrow-down-left-circle me-1"></i>PARTY RECEIVABLE KHATA (لینے ہیں)</div>
+            <div class="fs-4 fw-bold khata-rec"><?= format_money($totalReceivableAll) ?> <span class="fs-6 text-muted fw-normal">(<?= $dueBuyerCount ?> open)</span></div>
         </div>
     </div>
     <div class="col-md-4">
-        <div class="bbms-stat-card py-2 px-3 border-start border-4 border-danger">
-            <div class="small fw-bold text-danger"><i class="bi bi-arrow-up-right-circle me-1"></i>TOTAL PAYABLE KHATA (دینے ہیں)</div>
-            <div class="fs-4 fw-bold text-danger"><?= format_money($totalPayableAll) ?></div>
+        <div class="bbms-stat-card py-2 px-3 border-start border-4 khata-pay-border">
+            <div class="small fw-bold khata-pay"><i class="bi bi-arrow-up-right-circle me-1"></i>TOTAL PAYABLE KHATA (دینے ہیں)</div>
+            <div class="fs-4 fw-bold khata-pay"><?= format_money($totalPayableAll) ?></div>
         </div>
     </div>
     <div class="col-md-4 d-flex align-items-center justify-content-md-end flex-wrap gap-2">
@@ -335,13 +393,22 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
 </div>
 <?php endif; ?>
+<?php endif; ?>
 
 <?php if ($selectedUnified !== null):
     $recCollectMode = $selectedUnified['hospital_key'] !== '' ? 'hospital' : 'buyer';
     $recCollectKey = $selectedUnified['hospital_key'] !== '' ? $selectedUnified['hospital_key'] : $selectedUnified['buyer_key'];
     $backUnifiedMode = ($mode === 'party') ? 'party' : 'all';
+    $rawPane = (string)($_GET['pane'] ?? '');
+    if (in_array($rawPane, ['rec', 'pay', 'all'], true)) {
+        $activePane = $rawPane;
+    } elseif ($selectedUnified['payable_due'] > 0.009 && $selectedUnified['receivable_due'] <= 0.009) {
+        $activePane = 'pay';
+    } else {
+        $activePane = 'rec';
+    }
 ?>
-<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3 bbms-no-print">
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2 bbms-no-print">
     <a href="<?= e(url('pages/party_ledger.php?mode=' . urlencode($backUnifiedMode))) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Back to Party List</a>
     <div class="d-flex gap-2">
         <?php if ($selectedUnified['hospital_id'] > 0): ?>
@@ -351,41 +418,44 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
 </div>
 
-<!-- COMBINED PARTY HEADER -->
-<div class="bbms-card p-3 mb-3 border border-primary-subtle">
-    <div class="row g-3 align-items-center">
-        <div class="col-lg-5">
-            <div class="small fw-bold text-uppercase text-muted mb-1">Combined Party Khata (لینے اور دینے والا مکمل کھاتہ)</div>
-            <h2 class="h4 fw-bold mb-1"><?= e($selectedUnified['name']) ?></h2>
-            <div class="small text-muted">
-                <?php if ($selectedUnified['phone'] !== ''): ?><span class="me-2"><i class="bi bi-telephone"></i> <?= e($selectedUnified['phone']) ?></span><?php endif; ?>
-                <?php foreach ($selectedUnified['categories'] as $cat): ?>
-                    <span class="badge bg-light text-dark border me-1"><?= e($cat) ?></span>
-                <?php endforeach; ?>
+<!-- PARTY HEADER & SIDE-BY-SIDE CLICKABLE KHATA TABS (LEFT = RECEIVABLE RED | RIGHT = PAYABLE PURPLE) -->
+<div class="bbms-card p-3 mb-3 border border-dark-subtle">
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 pb-2 mb-3 border-bottom">
+        <div>
+            <div class="small fw-bold text-uppercase text-muted" style="font-size:0.7rem;">Party Khata Account (پارٹی کھاتہ)</div>
+            <h2 class="h4 fw-bold mb-0"><?= e($selectedUnified['name']) ?></h2>
+        </div>
+        <div class="small text-muted text-md-end">
+            <?php if ($selectedUnified['phone'] !== ''): ?><span class="me-2 fw-semibold text-dark"><i class="bi bi-telephone"></i> <?= e($selectedUnified['phone']) ?></span><?php endif; ?>
+            <?php foreach ($selectedUnified['categories'] as $cat): ?>
+                <span class="badge bg-light text-dark border me-1"><?= e($cat) ?></span>
+            <?php endforeach; ?>
+        </div>
+    </div>
+
+    <div class="row g-2 text-center bbms-no-print" id="plSideTabs">
+        <div class="col-12 col-md-5">
+            <div class="p-2 rounded border border-2 khata-rec-bg khata-rec-border pl-pane-card <?= $activePane === 'rec' ? 'is-active' : '' ?>" data-pane-target="rec" role="button" tabindex="0">
+                <div class="khata-rec fw-bold small"><i class="bi bi-arrow-down-left-circle-fill me-1"></i>Receivable — لینے ہیں</div>
+                <div class="fw-bold khata-rec fs-4"><?= format_money($selectedUnified['receivable_due']) ?></div>
+                <div class="khata-rec" style="font-size:0.72rem;"><?= count($selectedUnified['invoices']) ?> Bill(s) &bull; Click to open</div>
             </div>
         </div>
-        <div class="col-lg-7">
-            <div class="row g-2 text-center">
-                <div class="col-4">
-                    <div class="p-2 rounded bg-primary-subtle border border-primary-subtle">
-                        <div class="text-primary fw-semibold" style="font-size:0.72rem;">Receivable (لینے ہیں)</div>
-                        <div class="fw-bold text-primary fs-6"><?= format_money($selectedUnified['receivable_due']) ?></div>
-                    </div>
+        <div class="col-12 col-md-5">
+            <div class="p-2 rounded border border-2 khata-pay-bg khata-pay-border pl-pane-card <?= $activePane === 'pay' ? 'is-active' : '' ?>" data-pane-target="pay" role="button" tabindex="0">
+                <div class="khata-pay fw-bold small"><i class="bi bi-arrow-up-right-circle-fill me-1"></i>Payable — دینے ہیں</div>
+                <div class="fw-bold khata-pay fs-4"><?= format_money($selectedUnified['payable_due']) ?></div>
+                <div class="khata-pay" style="font-size:0.72rem;"><?= count($selectedUnified['expenses']) ?> Entry(s) &bull; Click to open</div>
+            </div>
+        </div>
+        <div class="col-12 col-md-2">
+            <div class="p-2 rounded bg-light border border-2 border-dark-subtle h-100 d-flex flex-column justify-content-center pl-pane-card <?= $activePane === 'all' ? 'is-active' : '' ?>" data-pane-target="all" role="button" tabindex="0">
+                <div class="text-dark fw-bold" style="font-size:0.72rem;">Net / Both</div>
+                <div class="fw-bold fs-6 <?= $selectedUnified['net_balance'] >= 0 ? 'khata-rec' : 'khata-pay' ?>">
+                    <?= format_money(abs($selectedUnified['net_balance'])) ?>
                 </div>
-                <div class="col-4">
-                    <div class="p-2 rounded bg-danger-subtle border border-danger-subtle">
-                        <div class="text-danger fw-semibold" style="font-size:0.72rem;">Payable (دینے ہیں)</div>
-                        <div class="fw-bold text-danger fs-6"><?= format_money($selectedUnified['payable_due']) ?></div>
-                    </div>
-                </div>
-                <div class="col-4">
-                    <div class="p-2 rounded bg-light border">
-                        <div class="text-dark fw-semibold" style="font-size:0.72rem;">Net Position</div>
-                        <div class="fw-bold fs-6 <?= $selectedUnified['net_balance'] >= 0 ? 'text-primary' : 'text-danger' ?>">
-                            <?= format_money(abs($selectedUnified['net_balance'])) ?>
-                            <div style="font-size:0.68rem;"><?= $selectedUnified['net_balance'] >= 0 ? '(Net Receivable)' : '(Net Payable)' ?></div>
-                        </div>
-                    </div>
+                <div class="<?= $selectedUnified['net_balance'] >= 0 ? 'khata-rec' : 'khata-pay' ?>" style="font-size:0.68rem;">
+                    <?= $selectedUnified['net_balance'] >= 0 ? '(Net Rec) &bull; Show Both' : '(Net Pay) &bull; Show Both' ?>
                 </div>
             </div>
         </div>
@@ -421,11 +491,11 @@ include __DIR__ . '/../includes/layout_start.php';
     </form>
 </div>
 
-<!-- SECTION A: RECEIVABLE KHATA -->
-<div class="bbms-card mb-3 border border-primary-subtle">
-    <div class="bbms-card-header bg-primary-subtle text-primary fw-bold">
-        <span><i class="bi bi-arrow-down-left-circle-fill me-2"></i>RECEIVABLE KHATA — لینے ہیں (<?= count($selectedUnified['invoices']) ?> Bills)</span>
-        <span class="badge bg-primary">Due: <?= format_money($selectedUnified['receivable_due']) ?></span>
+<!-- SECTION A: RECEIVABLE KHATA (CHRONOLOGICAL DATE-WISE STATEMENT) -->
+<div class="bbms-card mb-3 border khata-rec-border <?= ($activePane === 'pay') ? 'd-none' : '' ?>" id="plPaneRec">
+    <div class="bbms-card-header khata-rec-bg fw-bold">
+        <span><i class="bi bi-arrow-down-left-circle-fill me-2"></i>RECEIVABLE KHATA — لینے ہیں (<?= count($selectedUnified['invoices']) ?> Bills &bull; Chronological Statement)</span>
+        <span class="badge khata-rec-badge">Due: <?= format_money($selectedUnified['receivable_due']) ?></span>
     </div>
     <?php if ($selectedUnified['receivable_due'] > 0.009 && $recCollectKey !== '' && has_any_perm(['finance.create', 'issues.issue'])): ?>
     <div class="p-3 border-bottom bg-light bbms-no-print">
@@ -455,27 +525,47 @@ include __DIR__ . '/../includes/layout_start.php';
                 <input type="text" name="notes" class="form-control form-control-sm" placeholder="Optional note">
             </div>
             <div class="col-md-2">
-                <button type="submit" class="btn btn-sm btn-primary w-100 fw-semibold">Collect Payment</button>
+                <button type="submit" class="btn btn-sm btn-danger w-100 fw-semibold">Collect Payment</button>
             </div>
         </form>
     </div>
     <?php endif; ?>
     <div class="table-responsive">
-        <table class="table table-sm align-middle mb-0 small">
-            <thead class="table-light"><tr><th>Date</th><th>Invoice / Voucher</th><th>Bags / Particulars</th><th class="text-end">Total</th><th class="text-end">Paid</th><th class="text-end text-primary">Due</th><th>Status</th></tr></thead>
-            <tbody>
-                <?php foreach ($selectedUnified['invoices'] as $inv): ?>
+        <table class="table table-sm table-hover align-middle mb-0 small" id="plRecLedgerTable">
+            <thead class="table-light">
                 <tr>
-                    <td><?= e(format_date($inv['invoice_date'])) ?></td>
+                    <th>Date</th>
+                    <th>Ref / Invoice / Receipt</th>
+                    <th>Particulars (بل اور وصولی کی تاریخ وائز تفصیل)</th>
+                    <th class="text-end">Bill / Debit (+)</th>
+                    <th class="text-end text-success">Received (-)</th>
+                    <th class="text-end khata-rec">Running Balance (لینے ہیں)</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php
+                $uRunning = 0.0;
+                foreach ($ledgerTimeline as $tRow):
+                    $uRunning = round($uRunning + $tRow['debit'] - $tRow['credit'], 2);
+                    $isRecPayRow = !empty($tRow['is_payment_row']);
+                ?>
+                <tr class="<?= $isRecPayRow ? 'table-success bg-opacity-10' : '' ?>">
+                    <td class="text-nowrap">
+                        <div class="fw-semibold"><?= e(format_date($tRow['date'])) ?></div>
+                        <a href="<?= e(url('pages/shift_sheet.php?date=' . urlencode($tRow['date']))) ?>" class="text-muted bbms-no-print" style="font-size:0.7rem;" title="Check this date's Shift Register Sheet"><i class="bi bi-calendar2-check"></i> Sheet</a>
+                    </td>
                     <td>
-                        <code><?= e($inv['invoice_number']) ?></code>
-                        <?php if (!empty($inv['issue_id'])): ?>
+                        <code><?= e($tRow['ref']) ?></code>
+                        <?php if (!empty($tRow['same_day_rcpt'])): ?>
+                        <div class="text-muted" style="font-size:0.7rem;"><?= e($tRow['same_day_rcpt']) ?><?= !empty($tRow['same_day_method']) ? ' (' . e($tRow['same_day_method']) . ')' : '' ?></div>
+                        <?php endif; ?>
+                        <?php if (!$isRecPayRow && $tRow['voucher'] !== '' && $tRow['issue_id'] > 0): ?>
                         <div class="d-flex gap-2 align-items-center bbms-no-print" style="font-size:0.72rem;">
-                            <a href="<?= e(url('pages/issue_bill.php?id=' . (int)$inv['issue_id'])) ?>" class="text-decoration-none"><i class="bi bi-receipt"></i> Bill</a>
-                            <a href="<?= e(url('pages/issue_report.php?id=' . (int)$inv['issue_id'])) ?>" class="text-decoration-none text-danger"><?= e($inv['voucher_number'] ?? '') ?></a>
+                            <a href="<?= e(url('pages/issue_bill.php?id=' . (int)$tRow['issue_id'])) ?>" class="text-decoration-none"><i class="bi bi-receipt"></i> Bill</a>
+                            <a href="<?= e(url('pages/issue_report.php?id=' . (int)$tRow['issue_id'])) ?>" class="text-decoration-none khata-rec"><?= e($tRow['voucher']) ?></a>
                             <?php if (has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
                             <?= bbms_render_return_issue_form(
-                                (int)$inv['issue_id'],
+                                (int)$tRow['issue_id'],
                                 (string)$selectedUnified['name'],
                                 '<input type="hidden" name="return_party" value="' . e($selectedUnified['name']) . '"><input type="hidden" name="return_mode" value="' . e($backUnifiedMode) . '">',
                                 'btn btn-link text-danger p-0 border-0 text-decoration-none small',
@@ -483,27 +573,40 @@ include __DIR__ . '/../includes/layout_start.php';
                             ) ?>
                             <?php endif; ?>
                         </div>
+                        <?php elseif ($tRow['voucher'] !== ''): ?>
+                        <div class="text-muted" style="font-size:0.7rem;">
+                            Against: <?= e($tRow['voucher']) ?>
+                            <?php if (!empty($tRow['issue_id']) && $tRow['issue_id'] > 0): ?>
+                            &bull; <a href="<?= e(url('pages/issue_bill.php?id=' . (int)$tRow['issue_id'])) ?>" class="text-decoration-none bbms-no-print"><i class="bi bi-receipt"></i> Bill</a>
+                            <?php endif; ?>
+                        </div>
                         <?php endif; ?>
                     </td>
-                    <td><?= e(bbms_format_bags_list($inv['bags_list'] ?? '') ?: ($inv['notes'] ?: 'Blood Issue / Khata')) ?></td>
-                    <td class="text-end"><?= format_money($inv['total_amount']) ?></td>
-                    <td class="text-end text-success"><?= format_money($inv['paid_amount']) ?></td>
-                    <td class="text-end fw-bold <?= (float)$inv['balance_amount'] > 0 ? 'text-primary' : 'text-muted' ?>"><?= format_money($inv['balance_amount']) ?></td>
-                    <td><?= status_badge($inv['status']) ?></td>
+                    <td>
+                        <?php if ($isRecPayRow): ?>
+                            <span class="badge bg-success-subtle text-success me-1">Payment Received</span>
+                        <?php else: ?>
+                            <?= status_badge($tRow['status']) ?>
+                        <?php endif; ?>
+                        <span class="ms-1"><?= e($tRow['particulars']) ?></span>
+                    </td>
+                    <td class="text-end fw-semibold"><?= $tRow['debit'] > 0 ? format_money($tRow['debit']) : '—' ?></td>
+                    <td class="text-end fw-bold text-success"><?= $tRow['credit'] > 0 ? format_money($tRow['credit']) : '—' ?></td>
+                    <td class="text-end fw-bold <?= $uRunning > 0.009 ? 'khata-rec' : 'text-success' ?>"><?= format_money($uRunning) ?></td>
                 </tr>
                 <?php endforeach; ?>
-                <?php if (empty($selectedUnified['invoices'])): ?><tr><td colspan="7" class="text-center text-muted py-3">No receivable entries for this party.</td></tr><?php endif; ?>
+                <?php if (empty($ledgerTimeline)): ?><tr><td colspan="6" class="text-center text-muted py-3">No receivable entries for this party.</td></tr><?php endif; ?>
             </tbody>
         </table>
     </div>
 </div>
 
 <!-- SECTION B: PAYABLE KHATA -->
-<div class="bbms-card border border-danger-subtle">
-    <div class="bbms-card-header bg-danger-subtle text-danger fw-bold">
+<div class="bbms-card border khata-pay-border <?= ($activePane === 'rec') ? 'd-none' : '' ?>" id="plPanePay">
+    <div class="bbms-card-header khata-pay-bg fw-bold">
         <span><i class="bi bi-arrow-up-right-circle-fill me-2"></i>PAYABLE KHATA — دینے ہیں (<?= count($selectedUnified['expenses']) ?> Entries)</span>
         <div class="d-flex align-items-center gap-2">
-            <span class="badge bg-danger">Due: <?= format_money($selectedUnified['payable_due']) ?></span>
+            <span class="badge khata-pay-badge">Due: <?= format_money($selectedUnified['payable_due']) ?></span>
             <?php if ($selectedUnified['payable_due'] > 0.009 && $selectedUnified['supplier_key'] !== '' && has_any_perm(['finance.approve', 'inventory.create'])): ?>
             <form method="post" class="d-flex gap-1 bbms-no-print">
                 <?= csrf_field() ?>
@@ -514,22 +617,25 @@ include __DIR__ . '/../includes/layout_start.php';
                 <select name="payment_method" class="form-select form-select-sm" style="width:105px;" data-no-search="1">
                     <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
                 </select>
-                <button type="submit" class="btn btn-sm btn-danger text-nowrap">Pay All Due</button>
+                <button type="submit" class="btn btn-sm btn-khata-pay text-nowrap">Pay All Due</button>
             </form>
             <?php endif; ?>
         </div>
     </div>
     <div class="table-responsive">
         <table class="table table-sm align-middle mb-0 small">
-            <thead class="table-light"><tr><th>Code</th><th>Date</th><th>Description</th><th>Method</th><th class="text-end text-danger">Amount</th><th class="bbms-no-print">Action</th></tr></thead>
+            <thead class="table-light"><tr><th>Code</th><th>Date</th><th>Description</th><th>Method</th><th class="text-end khata-pay">Amount</th><th class="bbms-no-print">Action</th></tr></thead>
             <tbody>
                 <?php foreach ($selectedUnified['expenses'] as $ex): $isDue = stripos((string)$ex['payment_method'], 'Due') !== false; ?>
                 <tr>
                     <td><code><?= e($ex['expense_code']) ?></code></td>
-                    <td><?= e(format_date($ex['expense_date'])) ?></td>
+                    <td class="text-nowrap">
+                        <div><?= e(format_date($ex['expense_date'])) ?></div>
+                        <a href="<?= e(url('pages/shift_sheet.php?date=' . urlencode($ex['expense_date']))) ?>" class="text-muted bbms-no-print" style="font-size:0.7rem;"><i class="bi bi-calendar2-check"></i> Sheet</a>
+                    </td>
                     <td><?= e($ex['description']) ?></td>
-                    <td><span class="badge <?= $isDue ? 'bg-danger-subtle text-danger' : 'bg-success-subtle text-success' ?>"><?= e($ex['payment_method']) ?></span></td>
-                    <td class="text-end fw-bold"><?= format_money($ex['amount']) ?></td>
+                    <td><span class="badge <?= $isDue ? 'khata-pay-bg border' : 'bg-success-subtle text-success' ?>"><?= e($ex['payment_method']) ?></span></td>
+                    <td class="text-end fw-bold <?= $isDue ? 'khata-pay' : '' ?>"><?= format_money($ex['amount']) ?></td>
                     <td class="bbms-no-print">
                         <?php if ($isDue && has_any_perm(['finance.approve', 'inventory.create'])): ?>
                         <form method="post" class="d-flex gap-1">
@@ -542,7 +648,7 @@ include __DIR__ . '/../includes/layout_start.php';
                             <select name="payment_method" class="form-select form-select-sm" style="width:100px;" data-no-search="1">
                                 <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
                             </select>
-                            <button type="submit" class="btn btn-sm btn-danger">Mark Paid</button>
+                            <button type="submit" class="btn btn-sm btn-khata-pay">Mark Paid</button>
                         </form>
                         <?php else: ?>
                         <span class="text-muted">Settled</span>
@@ -606,9 +712,9 @@ include __DIR__ . '/../includes/layout_start.php';
                     </div>
                 </div>
                 <div class="col-4">
-                    <div class="p-2 rounded bg-primary-subtle border border-primary-subtle">
-                        <div class="text-primary fw-semibold" style="font-size:0.72rem;">Due Balance (بقایا)</div>
-                        <div class="fw-bold text-primary"><?= format_money($selectedKhata['balance_amount']) ?></div>
+                    <div class="p-2 rounded border khata-rec-bg">
+                        <div class="khata-rec fw-semibold" style="font-size:0.72rem;">Due Balance (بقایا)</div>
+                        <div class="fw-bold khata-rec"><?= format_money($selectedKhata['balance_amount']) ?></div>
                     </div>
                 </div>
             </div>
@@ -690,7 +796,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <th>Particulars (تفصیل)</th>
                     <th class="text-end">Bill / Debit (+)</th>
                     <th class="text-end text-success">Paid / Credit (-)</th>
-                    <th class="text-end text-primary">Running Balance (بقایا)</th>
+                    <th class="text-end khata-rec">Running Balance (بقایا)</th>
                 </tr>
             </thead>
             <tbody>
@@ -698,12 +804,19 @@ include __DIR__ . '/../includes/layout_start.php';
                 $running = 0.0;
                 foreach ($ledgerTimeline as $row):
                     $running = round($running + $row['debit'] - $row['credit'], 2);
+                    $isPatPayRow = !empty($row['is_payment_row']);
                 ?>
-                <tr class="<?= $row['credit'] > 0 ? 'table-success bg-opacity-10' : '' ?>">
-                    <td><?= e(format_date($row['date'])) ?></td>
+                <tr class="<?= $isPatPayRow ? 'table-success bg-opacity-10' : '' ?>">
+                    <td class="text-nowrap">
+                        <div><?= e(format_date($row['date'])) ?></div>
+                        <a href="<?= e(url('pages/shift_sheet.php?date=' . urlencode($row['date']))) ?>" class="text-muted bbms-no-print" style="font-size:0.7rem;"><i class="bi bi-calendar2-check"></i> Sheet</a>
+                    </td>
                     <td>
                         <code><?= e($row['ref']) ?></code>
-                        <?php if ($row['voucher'] !== '' && $row['issue_id'] > 0): ?>
+                        <?php if (!empty($row['same_day_rcpt'])): ?>
+                        <div class="text-muted" style="font-size:0.7rem;"><?= e($row['same_day_rcpt']) ?><?= !empty($row['same_day_method']) ? ' (' . e($row['same_day_method']) . ')' : '' ?></div>
+                        <?php endif; ?>
+                        <?php if (!$isPatPayRow && $row['voucher'] !== '' && $row['issue_id'] > 0): ?>
                             <div class="d-flex gap-2 align-items-center bbms-no-print" style="font-size:0.72rem;">
                                 <a href="<?= e(url('pages/issue_bill.php?id=' . $row['issue_id'])) ?>" class="text-decoration-none"><i class="bi bi-receipt"></i> Bill</a>
                                 <a href="<?= e(url('pages/issue_report.php?id=' . $row['issue_id'])) ?>" class="text-decoration-none text-danger"><?= e($row['voucher']) ?></a>
@@ -717,12 +830,19 @@ include __DIR__ . '/../includes/layout_start.php';
                                 ) ?>
                                 <?php endif; ?>
                             </div>
+                        <?php elseif ($row['voucher'] !== ''): ?>
+                            <div class="text-muted" style="font-size:0.7rem;">
+                                Against: <?= e($row['voucher']) ?>
+                                <?php if (!empty($row['issue_id']) && $row['issue_id'] > 0): ?>
+                                &bull; <a href="<?= e(url('pages/issue_bill.php?id=' . (int)$row['issue_id'])) ?>" class="text-decoration-none bbms-no-print"><i class="bi bi-receipt"></i> Bill</a>
+                                <?php endif; ?>
+                            </div>
                         <?php endif; ?>
                     </td>
                     <td><?= e($row['particulars']) ?></td>
                     <td class="text-end fw-semibold"><?= $row['debit'] > 0 ? format_money($row['debit']) : '—' ?></td>
                     <td class="text-end fw-semibold text-success"><?= $row['credit'] > 0 ? format_money($row['credit']) : '—' ?></td>
-                    <td class="text-end fw-bold <?= $running > 0.009 ? 'text-primary' : 'text-success' ?>"><?= format_money($running) ?></td>
+                    <td class="text-end fw-bold <?= $running > 0.009 ? 'khata-rec' : 'text-success' ?>"><?= format_money($running) ?></td>
                 </tr>
                 <?php endforeach; ?>
                 <?php if (empty($ledgerTimeline)): ?><tr><td colspan="6" class="text-center text-muted py-4">No transactions recorded yet.</td></tr><?php endif; ?>
@@ -742,21 +862,21 @@ include __DIR__ . '/../includes/layout_start.php';
         <select name="payment_method" class="form-select form-select-sm" style="width:140px;" data-no-search="1">
             <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
         </select>
-        <button type="submit" class="btn btn-sm btn-danger text-nowrap"><i class="bi bi-check2-all me-1"></i>Pay All Due (<?= format_money($selectedSupplier['due_amount']) ?>)</button>
+        <button type="submit" class="btn btn-sm btn-khata-pay text-nowrap"><i class="bi bi-check2-all me-1"></i>Pay All Due (<?= format_money($selectedSupplier['due_amount']) ?>)</button>
     </form>
     <?php endif; ?>
 </div>
 
-<div class="bbms-card p-3 mb-3 border border-danger-subtle">
+<div class="bbms-card p-3 mb-3 border khata-pay-border">
     <div class="row align-items-center">
         <div class="col-md-6">
-            <div class="text-uppercase small fw-bold text-danger">Supplier Payable Khata (سپلائر کھاتہ — پیسے دینے ہیں)</div>
+            <div class="text-uppercase small fw-bold khata-pay">Supplier Payable Khata (سپلائر کھاتہ — پیسے دینے ہیں)</div>
             <h2 class="h4 fw-bold mb-0"><?= e($selectedSupplier['name']) ?></h2>
         </div>
         <div class="col-md-6 text-md-end">
             <span class="me-3 small">Total Purchased: <strong><?= format_money($selectedSupplier['total_amount']) ?></strong></span>
             <span class="me-3 small text-success">Paid: <strong><?= format_money($selectedSupplier['paid_amount']) ?></strong></span>
-            <span class="small text-danger fw-bold">Payable Due: <?= format_money($selectedSupplier['due_amount']) ?></span>
+            <span class="small khata-pay fw-bold">Payable Due: <?= format_money($selectedSupplier['due_amount']) ?></span>
         </div>
     </div>
 </div>
@@ -771,8 +891,8 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td><code><?= e($ex['expense_code']) ?></code></td>
                     <td><?= e(format_date($ex['expense_date'])) ?></td>
                     <td><?= e($ex['description']) ?></td>
-                    <td><span class="badge <?= $isDue ? 'bg-danger-subtle text-danger' : 'bg-success-subtle text-success' ?>"><?= e($ex['payment_method']) ?></span></td>
-                    <td class="text-end fw-bold"><?= format_money($ex['amount']) ?></td>
+                    <td><span class="badge <?= $isDue ? 'khata-pay-bg border' : 'bg-success-subtle text-success' ?>"><?= e($ex['payment_method']) ?></span></td>
+                    <td class="text-end fw-bold <?= $isDue ? 'khata-pay' : '' ?>"><?= format_money($ex['amount']) ?></td>
                     <td class="bbms-no-print">
                         <?php if ($isDue && has_any_perm(['finance.approve', 'inventory.create'])): ?>
                         <form method="post" class="d-flex gap-1">
@@ -783,7 +903,7 @@ include __DIR__ . '/../includes/layout_start.php';
                             <select name="payment_method" class="form-select form-select-sm" style="width:105px;" data-no-search="1">
                                 <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
                             </select>
-                            <button type="submit" class="btn btn-sm btn-danger">Mark Paid</button>
+                            <button type="submit" class="btn btn-sm btn-khata-pay">Mark Paid</button>
                         </form>
                         <?php else: ?>
                         <span class="text-muted">Settled</span>
@@ -805,12 +925,12 @@ include __DIR__ . '/../includes/layout_start.php';
         </a>
     </li>
     <li class="nav-item">
-        <a class="nav-link <?= $mode === 'hospital' ? 'active fw-bold text-primary' : '' ?>" href="<?= e(url('pages/party_ledger.php?mode=hospital' . ($dueOnly ? '&show=due' : '&show=all'))) ?>">
+        <a class="nav-link <?= $mode === 'hospital' ? 'active fw-bold khata-rec' : 'khata-rec' ?>" href="<?= e(url('pages/party_ledger.php?mode=hospital' . ($dueOnly ? '&show=due' : '&show=all'))) ?>">
             <i class="bi bi-hospital me-1"></i>Hospital / Regular Parties (<?= count($hospitalKhatas) ?>)
         </a>
     </li>
     <li class="nav-item">
-        <a class="nav-link <?= $mode === 'supplier' ? 'active fw-bold text-danger' : 'text-danger' ?>" href="<?= e(url('pages/party_ledger.php?mode=supplier' . ($dueOnly ? '&show=due' : '&show=all'))) ?>">
+        <a class="nav-link <?= $mode === 'supplier' ? 'active fw-bold khata-pay' : 'khata-pay' ?>" href="<?= e(url('pages/party_ledger.php?mode=supplier' . ($dueOnly ? '&show=due' : '&show=all'))) ?>">
             <i class="bi bi-box-seam me-1"></i>Supplier Payable (<?= count($supplierKhatas) ?>)
         </a>
     </li>
@@ -906,8 +1026,8 @@ include __DIR__ . '/../includes/layout_start.php';
                     <th>Party Name</th>
                     <th>Type</th>
                     <th>Phone</th>
-                    <th class="text-end text-primary">Receivable (لینے ہیں)</th>
-                    <th class="text-end text-danger">Payable (دینے ہیں)</th>
+                    <th class="text-end khata-rec">Receivable (لینے ہیں)</th>
+                    <th class="text-end khata-pay">Payable (دینے ہیں)</th>
                     <th class="text-end">Net</th>
                     <th data-no-sort="1">Combined Khata</th>
                 </tr>
@@ -925,9 +1045,9 @@ include __DIR__ . '/../includes/layout_start.php';
                         <?php endforeach; ?>
                     </td>
                     <td class="text-muted"><?= e($up['phone'] ?: '—') ?></td>
-                    <td class="text-end fw-semibold <?= $up['receivable_due'] > 0 ? 'text-primary' : 'text-muted' ?>"><?= $up['receivable_due'] > 0 ? format_money($up['receivable_due']) : '—' ?></td>
-                    <td class="text-end fw-semibold <?= $up['payable_due'] > 0 ? 'text-danger' : 'text-muted' ?>"><?= $up['payable_due'] > 0 ? format_money($up['payable_due']) : '—' ?></td>
-                    <td class="text-end fw-bold <?= $up['net_balance'] > 0 ? 'text-primary' : ($up['net_balance'] < 0 ? 'text-danger' : 'text-muted') ?>">
+                    <td class="text-end fw-bold <?= $up['receivable_due'] > 0 ? 'khata-rec' : 'text-muted' ?>"><?= $up['receivable_due'] > 0 ? format_money($up['receivable_due']) : '—' ?></td>
+                    <td class="text-end fw-bold <?= $up['payable_due'] > 0 ? 'khata-pay' : 'text-muted' ?>"><?= $up['payable_due'] > 0 ? format_money($up['payable_due']) : '—' ?></td>
+                    <td class="text-end fw-bold <?= $up['net_balance'] > 0 ? 'khata-rec' : ($up['net_balance'] < 0 ? 'khata-pay' : 'text-muted') ?>">
                         <?= abs($up['net_balance']) > 0.009 ? format_money(abs($up['net_balance'])) . ($up['net_balance'] > 0 ? ' (Rec)' : ' (Pay)') : 'Clear' ?>
                     </td>
                     <td>
@@ -965,20 +1085,20 @@ include __DIR__ . '/../includes/layout_start.php';
     </form>
 </div>
 <div class="bbms-card">
-    <div class="bbms-card-header bg-danger-subtle text-danger fw-bold"><span><i class="bi bi-box-seam me-2"></i>Supplier Payable Khata (سپلائرز جن کو پیسے دینے ہیں)</span></div>
+    <div class="bbms-card-header khata-pay-bg fw-bold"><span><i class="bi bi-box-seam me-2"></i>Supplier Payable Khata (سپلائرز جن کو پیسے دینے ہیں)</span></div>
     <div class="table-responsive">
         <table class="table table-sm table-hover align-middle mb-0 small">
-            <thead class="table-light"><tr><th>Supplier Name</th><th>Last Date</th><th class="text-center">Bills (Due)</th><th class="text-end">Total Purchased</th><th class="text-end text-success">Paid</th><th class="text-end text-danger">Payable Due</th><th>Khata</th></tr></thead>
+            <thead class="table-light"><tr><th>Supplier Name</th><th>Last Date</th><th class="text-center">Bills (Due)</th><th class="text-end">Total Purchased</th><th class="text-end text-success">Paid</th><th class="text-end khata-pay">Payable Due</th><th>Khata</th></tr></thead>
             <tbody>
                 <?php foreach ($filteredSuppliers as $sk): ?>
                 <tr>
                     <td class="fw-bold"><?= e($sk['name']) ?></td>
                     <td><?= e(format_date($sk['last_date'])) ?></td>
-                    <td class="text-center"><?= (int)$sk['bill_count'] ?> <?= $sk['due_count'] > 0 ? '<span class="badge bg-danger">' . (int)$sk['due_count'] . ' due</span>' : '' ?></td>
+                    <td class="text-center"><?= (int)$sk['bill_count'] ?> <?= $sk['due_count'] > 0 ? '<span class="badge khata-pay-badge">' . (int)$sk['due_count'] . ' due</span>' : '' ?></td>
                     <td class="text-end"><?= format_money($sk['total_amount']) ?></td>
                     <td class="text-end text-success"><?= format_money($sk['paid_amount']) ?></td>
-                    <td class="text-end fw-bold <?= $sk['due_amount'] > 0 ? 'text-danger' : 'text-muted' ?>"><?= format_money($sk['due_amount']) ?></td>
-                    <td><a href="<?= e(url('pages/party_ledger.php?mode=supplier&key=' . urlencode($sk['key']))) ?>" class="btn btn-sm btn-outline-danger py-0 px-2">Open Khata</a></td>
+                    <td class="text-end fw-bold <?= $sk['due_amount'] > 0 ? 'khata-pay' : 'text-muted' ?>"><?= format_money($sk['due_amount']) ?></td>
+                    <td><a href="<?= e(url('pages/party_ledger.php?mode=supplier&key=' . urlencode($sk['key']))) ?>" class="btn btn-sm btn-outline-khata-pay py-0 px-2">Open Khata</a></td>
                 </tr>
                 <?php endforeach; ?>
                 <?php if (empty($filteredSuppliers)): ?><tr><td colspan="7" class="text-center text-muted py-4">No supplier accounts match the filter.</td></tr><?php endif; ?>
@@ -1075,9 +1195,9 @@ include __DIR__ . '/../includes/layout_start.php';
 <?php endif; ?>
 
 <div class="bbms-card">
-    <div class="bbms-card-header bg-primary-subtle text-primary fw-bold">
+    <div class="bbms-card-header khata-rec-bg fw-bold">
         <span><i class="bi <?= $mode === 'hospital' ? 'bi-hospital' : 'bi-person-vcard' ?> me-2"></i><?= $mode === 'hospital' ? 'Hospital / Regular Party Khatas' : 'All Patients Khata (مریض کھاتہ — لینے ہیں)' ?></span>
-        <span class="badge bg-primary" id="plPartyCount" data-unit="<?= $mode === 'hospital' ? 'Accounts' : 'Patients' ?>"><?= count($filtered) ?> <?= $mode === 'hospital' ? 'Accounts' : 'Patients' ?></span>
+        <span class="badge khata-rec-badge" id="plPartyCount" data-unit="<?= $mode === 'hospital' ? 'Accounts' : 'Patients' ?>"><?= count($filtered) ?> <?= $mode === 'hospital' ? 'Accounts' : 'Patients' ?></span>
     </div>
     <div class="table-responsive">
         <table class="table table-sm table-hover align-middle mb-0 small" id="plUnifiedTable" data-sortable="1">
@@ -1090,7 +1210,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <th class="text-center">Bills (Due)</th>
                     <th class="text-end">Total</th>
                     <th class="text-end text-success">Paid</th>
-                    <th class="text-end text-primary">Due Balance</th>
+                    <th class="text-end khata-rec">Due Balance</th>
                     <th data-no-sort="1">Action</th>
                 </tr>
             </thead>
@@ -1110,10 +1230,10 @@ include __DIR__ . '/../includes/layout_start.php';
                         <?php if ($k['phone'] !== ''): ?><div class="text-muted" style="font-size:0.74rem;"><?= e($k['phone']) ?></div><?php endif; ?>
                     </td>
                     <td><?= $k['last_date'] !== '' ? e(format_date($k['last_date'])) : '<span class="text-muted">—</span>' ?></td>
-                    <td class="text-center"><?= (int)$k['bill_count'] ?> <?= $k['due_bill_count'] > 0 ? '<span class="badge bg-primary">' . (int)$k['due_bill_count'] . ' due</span>' : '' ?></td>
+                    <td class="text-center"><?= (int)$k['bill_count'] ?> <?= $k['due_bill_count'] > 0 ? '<span class="badge khata-rec-badge">' . (int)$k['due_bill_count'] . ' due</span>' : '' ?></td>
                     <td class="text-end"><?= format_money($k['total_amount']) ?></td>
                     <td class="text-end text-success"><?= format_money($k['paid_amount']) ?></td>
-                    <td class="text-end fw-bold <?= $k['balance_amount'] > 0 ? 'text-primary' : 'text-muted' ?>"><?= format_money($k['balance_amount']) ?></td>
+                    <td class="text-end fw-bold <?= $k['balance_amount'] > 0 ? 'khata-rec' : 'text-muted' ?>"><?= format_money($k['balance_amount']) ?></td>
                     <td>
                         <div class="d-flex gap-1">
                             <a href="<?= e(url('pages/party_ledger.php?mode=' . urlencode($mode) . '&key=' . urlencode($k['key']))) ?>" class="btn btn-sm btn-primary py-0 px-2 text-nowrap">
@@ -1171,6 +1291,24 @@ document.addEventListener("DOMContentLoaded", function(){
         }
         manType.addEventListener("change", syncMan);
         syncMan();
+    }
+    const paneRec = document.getElementById("plPaneRec");
+    const panePay = document.getElementById("plPanePay");
+    const tabCards = document.querySelectorAll(".pl-pane-card[data-pane-target]");
+    if (tabCards.length && paneRec && panePay) {
+        function setPane(target) {
+            tabCards.forEach(function(c){
+                c.classList.toggle("is-active", c.getAttribute("data-pane-target") === target);
+            });
+            paneRec.classList.toggle("d-none", target === "pay");
+            panePay.classList.toggle("d-none", target === "rec");
+        }
+        tabCards.forEach(function(c){
+            c.addEventListener("click", function(){ setPane(c.getAttribute("data-pane-target")); });
+            c.addEventListener("keydown", function(e){
+                if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setPane(c.getAttribute("data-pane-target")); }
+            });
+        });
     }
 });
 </script>';

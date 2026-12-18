@@ -4,10 +4,12 @@ require_once __DIR__ . '/../includes/simple_ops.php';
 require_perm('issues.view');
 
 bbms_simple_defaults_ensure();
-$issueId = (int)($_GET['id'] ?? 0);
+bbms_ensure_issue_report_patient_columns();
+bbms_ensure_receiver_relation_column();
+$issueId = (int)($_GET['id'] ?? $_POST['issue_id'] ?? 0);
 $issue = db_fetch_one(
     "SELECT bi.*, p.patient_code, p.full_name AS patient_name, p.gender, p.age_years, p.blood_group AS patient_bg, p.contact_phone, p.diagnosis,
-            h.hospital_name, u.full_name AS issued_by_name, br.request_code, br.doctor_name, br.special_requirements
+            h.hospital_name, u.full_name AS issued_by_name, br.request_code, br.doctor_name, br.special_requirements, br.clinical_indication
      FROM blood_issues bi
      INNER JOIN patients p ON p.id = bi.patient_id
      INNER JOIN hospitals h ON h.id = bi.hospital_id
@@ -37,6 +39,92 @@ $items = db_fetch_all(
 );
 
 $overridesMap = bbms_get_issue_donor_overrides($issueId);
+$reqView = trim((string)($_GET['view'] ?? $_POST['ret_view'] ?? ''));
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'save_report_party_details') {
+    verify_csrf();
+    require_any_perm(['issues.issue', 'issues.view']);
+    $ptName = trim((string)($_POST['report_patient_name'] ?? ''));
+    $ptAge = trim((string)($_POST['report_patient_age'] ?? ''));
+    $ptSex = trim((string)($_POST['report_patient_sex'] ?? ''));
+    $ptBg = trim((string)($_POST['report_patient_bg'] ?? ($issue['patient_bg'] ?? '')));
+    $ptCm = trim((string)($_POST['report_crossmatch'] ?? 'Cross Match Compatible'));
+    $recvBy = trim((string)($_POST['received_by'] ?? ''));
+    $recvRel = trim((string)($_POST['receiver_relation'] ?? ''));
+    $recvPhone = trim((string)($_POST['receiver_phone'] ?? ''));
+
+    try {
+        if ($ptName === '') {
+            throw new RuntimeException('Patient Name is required before opening Cross Match Report.');
+        }
+        if ($ptAge === '' || $ptSex === '') {
+            throw new RuntimeException('Patient Age and Sex are required.');
+        }
+        $ageDisp = is_numeric($ptAge) ? ((int)$ptAge . ' Y') : $ptAge;
+        $ageSexStr = $ageDisp . ' / ' . $ptSex;
+
+        $uDonorNames = $_POST['unit_donor_name'] ?? [];
+        $uDonorAges = $_POST['unit_donor_age'] ?? [];
+        $uDonorSexes = $_POST['unit_donor_sex'] ?? [];
+        $uBagNos = $_POST['unit_bag_no'] ?? [];
+        $uBgs = $_POST['unit_blood_group'] ?? [];
+
+        db_begin();
+        try {
+            db_exec(
+                "UPDATE blood_issues
+                 SET report_patient_name = ?, report_patient_age_sex = ?, report_patient_bg = ?, report_crossmatch = ?,
+                     received_by = COALESCE(NULLIF(?, ''), received_by),
+                     receiver_relation = COALESCE(NULLIF(?, ''), receiver_relation),
+                     receiver_id_no = COALESCE(NULLIF(?, ''), receiver_id_no)
+                 WHERE id = ?",
+                [$ptName, $ageSexStr, ($ptBg !== '' ? $ptBg : $issue['patient_bg']), $ptCm, $recvBy, $recvRel, $recvPhone, $issueId],
+                'sssssssi'
+            );
+
+            foreach ($items as $uIt) {
+                $uId = (int)$uIt['blood_unit_id'];
+                $dName = trim((string)($uDonorNames[$uId] ?? ''));
+                $dAge = trim((string)($uDonorAges[$uId] ?? ''));
+                $dSex = trim((string)($uDonorSexes[$uId] ?? ''));
+                $bagNo = trim((string)($uBagNos[$uId] ?? ''));
+                $uBgVal = trim((string)($uBgs[$uId] ?? $uIt['blood_group']));
+                if ($dName === '') {
+                    throw new RuntimeException('Donor Name is required for all blood unit(s).');
+                }
+                if ($bagNo === '') {
+                    throw new RuntimeException('Blood Bag # is required for all blood unit(s).');
+                }
+                $dSexShort = match (strtolower($dSex)) {
+                    'male', 'm' => 'M',
+                    'female', 'f' => 'F',
+                    default => $dSex,
+                };
+                $dAgeSex = ($dAge !== '' ? (is_numeric($dAge) ? ((int)$dAge . ' Y') : $dAge) : '')
+                    . ($dSexShort !== '' ? (($dAge !== '' ? '/' : '') . $dSexShort) : '');
+                $prevOv = $overridesMap[$uId] ?? [];
+                bbms_save_issue_donor_override($issueId, $uId, [
+                    'donor_name' => $dName,
+                    'donor_age_sex' => $dAgeSex,
+                    'donor_blood_group' => $uBgVal,
+                    'bag_number' => $bagNo,
+                    'component_label' => (string)($prevOv['component_label'] ?? ''),
+                    'volume_ml' => (int)($prevOv['volume_ml'] ?? 0),
+                ]);
+            }
+            db_commit();
+        } catch (Throwable $ex) {
+            db_rollback();
+            throw $ex;
+        }
+        audit_log('REPORT_PARTY_DETAILS_SAVED', 'issues', $issueId, (string)$issue['issue_code'], null, ['patient' => $ptName]);
+        set_flash('success', 'Patient & Donor details saved for Cross Match Report.');
+        redirect('pages/issue_report.php?id=' . $issueId . ($reqView !== '' ? '&view=' . urlencode($reqView) : ''));
+    } catch (Throwable $e) {
+        set_flash('danger', $e->getMessage());
+    }
+}
+
 foreach ($items as &$it) {
     $ov = $overridesMap[(int)$it['blood_unit_id']] ?? null;
     if ($ov) {
@@ -68,7 +156,6 @@ foreach ($items as &$it) {
 }
 unset($it);
 
-$reqView = trim((string)($_GET['view'] ?? ''));
 $isConsentPageView = ($reqView === 'consent');
 $hasMultipleItems = count($items) > 1;
 $isPerBagView = !$isConsentPageView && $hasMultipleItems && (
@@ -76,6 +163,25 @@ $isPerBagView = !$isConsentPageView && $hasMultipleItems && (
     || ($reqView === '' && ($issue['transport_details'] ?? '') === 'Direct Replacement Bleed')
 );
 $reportSheets = $isPerBagView ? array_map(fn($it) => [$it], $items) : [$items];
+
+$isBulkPartyIssue = (($issue['diagnosis'] ?? '') === 'Hospital Account' || ($issue['clinical_indication'] ?? '') === 'Direct Bulk Sale');
+$hasMissingUnitDetails = false;
+foreach ($items as $itCheck) {
+    $effDonor = !empty($itCheck['_ov_donor_name'])
+        ? trim((string)$itCheck['_ov_donor_name'])
+        : ((($itCheck['donor_type'] ?? '') === 'External Purchase') ? '' : trim((string)($itCheck['donor_name'] ?? '')));
+    $effBag = bbms_display_bag_no($itCheck['unit_barcode'] ?? '');
+    if ($effDonor === '' || $effBag === '') {
+        $hasMissingUnitDetails = true;
+        break;
+    }
+}
+$hasMissingPatientDetails = $isBulkPartyIssue && trim((string)($issue['report_patient_name'] ?? '')) === '';
+$showPartySetupForm = $hasMissingPatientDetails || ($isBulkPartyIssue && $hasMissingUnitDetails) || (isset($_GET['setup']) && $_GET['setup'] === '1');
+
+$repPatientName = trim((string)($issue['report_patient_name'] ?? '')) ?: (string)$issue['patient_name'];
+$repPatientBg = trim((string)($issue['report_patient_bg'] ?? '')) ?: (string)$issue['patient_bg'];
+$repCrossMatch = trim((string)($issue['report_crossmatch'] ?? '')) ?: (string)($issue['special_requirements'] ?: 'Cross Match Compatible');
 
 $splitBg = function (?string $bg): array {
     $bg = trim((string)$bg);
@@ -91,7 +197,7 @@ $formatShortBg = function (?string $bg): string {
     if ($bg === '') return '—';
     return format_blood_group($bg);
 };
-[$patAbo, $patRh] = $splitBg($issue['patient_bg'] ?? '');
+[$patAbo, $patRh] = $splitBg($repPatientBg);
 
 $prepareSheetData = function (array $sheetItems, int $sheetIdx, int $totalSheets) use ($issue, $splitBg, $isPerBagView): array {
     $primary = $sheetItems[0] ?? null;
@@ -234,7 +340,7 @@ $prepareSheetData = function (array $sheetItems, int $sheetIdx, int $totalSheets
 };
 
 $invoice = db_fetch_one("SELECT * FROM invoices WHERE issue_id = ? AND is_deleted = 0 ORDER BY id DESC LIMIT 1", [$issueId], 'i');
-$isWithoutCrossmatch = (strcasecmp((string)($issue['special_requirements'] ?? ''), 'Without Cross Match') === 0);
+$isWithoutCrossmatch = (strcasecmp($repCrossMatch, 'Without Cross Match') === 0);
 $consentInstructions = (string)setting('transfusion_consent_instructions', '');
 $instructionLines = array_values(array_filter(array_map('trim', explode("\n", str_replace("\r", "", $consentInstructions)))));
 
@@ -737,9 +843,12 @@ $backLabel = (($issue['transport_details'] ?? '') === 'Direct Replacement Bleed'
     ? 'Back to Direct Donor Issue'
     : 'Back to Issue / Sale';
 $reportLogoUrl = bbms_logo_url();
-$patAgeSexPrint = (!empty($issue['age_years']) && (int)$issue['age_years'] > 0)
-    ? ((int)$issue['age_years'] . ' Y / ' . $issue['gender'])
-    : (string)$issue['gender'];
+$patAgeSexPrint = trim((string)($issue['report_patient_age_sex'] ?? ''));
+if ($patAgeSexPrint === '') {
+    $patAgeSexPrint = (!empty($issue['age_years']) && (int)$issue['age_years'] > 0)
+        ? ((int)$issue['age_years'] . ' Y / ' . $issue['gender'])
+        : (string)$issue['gender'];
+}
 $consentPhone = trim((string)($issue['receiver_id_no'] ?: $issue['contact_phone']));
 $totalSheets = count($reportSheets);
 $repFileSafe = preg_replace('/[^A-Za-z0-9_-]+/', '_', (string)($issue['voucher_number'] ?: $issue['issue_code']));
@@ -751,9 +860,9 @@ $waRepLines = [
     '*' . $centerTitle . '*',
     $reportTitle . ' (' . $issue['issue_code'] . ')',
     'Date: ' . format_datetime($issue['issue_datetime']),
-    'Patient: ' . $issue['patient_name'] . ' (' . $patAgeSexPrint . ') | Group: ' . $formatShortBg($issue['patient_bg']),
+    'Patient: ' . $repPatientName . ' (' . $patAgeSexPrint . ') | Group: ' . $formatShortBg($repPatientBg),
     'Hospital: ' . $issue['hospital_name'],
-    'Cross Match: ' . ($issue['special_requirements'] ?: 'Cross Match Compatible'),
+    'Cross Match: ' . $repCrossMatch,
     '--- Units Issued (' . count($items) . ') ---',
 ];
 foreach ($items as $idx => $it) {
@@ -788,6 +897,7 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
         <?php endif; ?>
     </div>
     <div class="d-flex gap-2 flex-wrap">
+        <?php if (!$showPartySetupForm): ?>
         <button type="button" class="btn btn-sm btn-outline-primary fw-semibold" id="btnDownloadReport"
                 data-doc-download="1"
                 data-doc-selector=".a4-sheet"
@@ -820,11 +930,179 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
             <i class="bi bi-file-earmark-check me-1"></i>Patient Transfusion Consent Form
         </a>
         <?php endif; ?>
+        <a href="<?= e(url('pages/issue_report.php?id=' . $issueId . ($reqView !== '' ? '&view=' . urlencode($reqView) : '') . '&setup=1')) ?>" class="btn btn-sm btn-outline-warning text-dark fw-semibold"><i class="bi bi-pencil-square me-1"></i>Edit Patient / Donor Info</a>
+        <?php endif; ?>
         <a href="<?= e(url('pages/issue_bill.php?id=' . $issueId)) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-receipt me-1"></i>Print Bill</a>
         <a href="<?= e(url('pages/rates_settings.php')) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-sliders me-1"></i>Edit Header / Consent Text</a>
+        <?php if (!$showPartySetupForm): ?>
         <button type="button" onclick="window.print()" class="btn btn-blood"><i class="bi bi-printer me-1"></i><?= $isConsentPageView ? 'Print Transfusion Consent Form' : ('Print ' . ($totalSheets > 1 ? "All {$totalSheets} Reports" : 'Report &amp; Issue Consent')) ?></button>
+        <?php endif; ?>
     </div>
 </div>
+
+<?php if ($showPartySetupForm):
+    $prefillPtName = trim((string)($issue['report_patient_name'] ?? ''));
+    if ($prefillPtName === '' && !$isBulkPartyIssue) {
+        $prefillPtName = (string)$issue['patient_name'];
+    }
+    $prefillAgeSex = trim((string)($issue['report_patient_age_sex'] ?? ''));
+    $prefillAge = '';
+    $prefillSex = '';
+    if ($prefillAgeSex !== '') {
+        if (preg_match('/^([^\/]+?)\s*\/\s*(Male|Female|Other)/i', $prefillAgeSex, $am)) {
+            $prefillAge = trim(preg_replace('/\s*Y$/i', '', trim($am[1])));
+            $prefillSex = ucfirst(strtolower($am[2]));
+        }
+    } elseif (!$isBulkPartyIssue) {
+        $prefillAge = !empty($issue['age_years']) ? (string)(int)$issue['age_years'] : '';
+        $prefillSex = (string)($issue['gender'] ?? 'Male');
+    }
+    $bloodGroupsAll = get_blood_groups();
+?>
+<div class="mx-auto mb-4" style="max-width:790px;">
+    <div class="bbms-card border-primary">
+        <div class="bbms-card-header bg-primary text-white fw-bold py-2">
+            <span><i class="bi bi-clipboard2-pulse me-2"></i>Complete Patient &amp; Donor Details for Cross Match Report (رپورٹ کے لیے مریض و ڈونر کی تفصیلات)</span>
+            <span class="badge bg-light text-dark"><?= e($issue['voucher_number'] ?: $issue['issue_code']) ?></span>
+        </div>
+        <form method="post" class="p-3 small">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="save_report_party_details">
+            <input type="hidden" name="issue_id" value="<?= $issueId ?>">
+            <input type="hidden" name="ret_view" value="<?= e($reqView) ?>">
+
+            <div class="alert alert-info py-2 px-3 mb-3 small">
+                <i class="bi bi-info-circle-fill me-1"></i>
+                <strong>Party / Hospital:</strong> <?= e($issue['hospital_name']) ?> &mdash; Please enter the actual <strong>Patient</strong>, <strong>Donor</strong>, and <strong>Blood Bag #</strong> details below before printing the Cross Match Report &amp; Consent Form (Party Khata ledger will remain unchanged).
+            </div>
+
+            <div class="fw-bold text-primary border-bottom pb-1 mb-2">1. Patient &amp; Receiver Details (مریض کی تفصیلات)</div>
+            <div class="row g-2 mb-3">
+                <div class="col-md-5">
+                    <label class="form-label fw-semibold mb-1">Patient Full Name * (مریض کا نام)</label>
+                    <input type="text" name="report_patient_name" class="form-control form-control-sm" value="<?= e($_POST['report_patient_name'] ?? $prefillPtName) ?>" placeholder="Enter actual patient name *" required autofocus>
+                </div>
+                <div class="col-6 col-md-2">
+                    <label class="form-label fw-semibold mb-1">Age (Y) *</label>
+                    <input type="text" name="report_patient_age" class="form-control form-control-sm" value="<?= e($_POST['report_patient_age'] ?? $prefillAge) ?>" placeholder="e.g. 28" required>
+                </div>
+                <div class="col-6 col-md-2">
+                    <label class="form-label fw-semibold mb-1">Sex *</label>
+                    <select name="report_patient_sex" class="form-select form-select-sm" data-no-search="1" required>
+                        <option value="">-- Select --</option>
+                        <?php $selPtSex = (string)($_POST['report_patient_sex'] ?? $prefillSex); ?>
+                        <?php foreach (['Male', 'Female', 'Other'] as $sx): ?>
+                        <option value="<?= $sx ?>" <?= strcasecmp($selPtSex, $sx) === 0 ? 'selected' : '' ?>><?= $sx ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label fw-semibold mb-1">Patient Blood Group *</label>
+                    <select name="report_patient_bg" class="form-select form-select-sm" data-no-search="1" required>
+                        <?php $selPtBg = (string)($_POST['report_patient_bg'] ?? $repPatientBg); ?>
+                        <?php foreach ($bloodGroupsAll as $bg): ?>
+                        <option value="<?= e($bg) ?>" <?= $selPtBg === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label fw-semibold mb-1">Cross Match Status</label>
+                    <select name="report_crossmatch" class="form-select form-select-sm" data-no-search="1">
+                        <?php $selCm = (string)($_POST['report_crossmatch'] ?? $repCrossMatch); ?>
+                        <option value="Cross Match Compatible" <?= strcasecmp($selCm, 'Without Cross Match') !== 0 ? 'selected' : '' ?>>Cross Match Compatible</option>
+                        <option value="Without Cross Match" <?= strcasecmp($selCm, 'Without Cross Match') === 0 ? 'selected' : '' ?>>Without Cross Match</option>
+                    </select>
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label fw-semibold mb-1">Received By / Attendant</label>
+                    <input type="text" name="received_by" class="form-control form-control-sm" value="<?= e($_POST['received_by'] ?? ($issue['received_by'] ?? '')) ?>" placeholder="Attendant / Staff">
+                </div>
+                <div class="col-6 col-md-3">
+                    <label class="form-label fw-semibold mb-1">Relation</label>
+                    <input type="text" name="receiver_relation" class="form-control form-control-sm" value="<?= e($_POST['receiver_relation'] ?? ($issue['receiver_relation'] ?? '')) ?>" placeholder="e.g. Son / Nurse">
+                </div>
+                <div class="col-6 col-md-3">
+                    <label class="form-label fw-semibold mb-1">Phone / Contact</label>
+                    <input type="text" name="receiver_phone" class="form-control form-control-sm" value="<?= e($_POST['receiver_phone'] ?? $consentPhone) ?>" placeholder="0300-...">
+                </div>
+            </div>
+
+            <div class="fw-bold text-danger border-bottom pb-1 mb-2">2. Donor &amp; Blood Bag Details (ڈونر اور بلڈ بیگ نمبر درج کریں)</div>
+            <?php foreach ($items as $idxU => $uIt):
+                $uId = (int)$uIt['blood_unit_id'];
+                $dValName = !empty($uIt['_ov_donor_name'])
+                    ? (string)$uIt['_ov_donor_name']
+                    : ((($uIt['donor_type'] ?? '') === 'External Purchase') ? '' : (string)($uIt['donor_name'] ?? ''));
+                $dValAgeSex = (string)($uIt['_ov_donor_age_sex'] ?? '');
+                $dValAge = '';
+                $dValSex = '';
+                if ($dValAgeSex !== '') {
+                    if (preg_match('/^([^\/]+?)\s*\/\s*([MF]|Male|Female)/i', $dValAgeSex, $dm)) {
+                        $dValAge = trim(preg_replace('/\s*Y$/i', '', trim($dm[1])));
+                        $dValSex = strtoupper(substr($dm[2], 0, 1)) === 'F' ? 'Female' : 'Male';
+                    } else {
+                        $dValAge = trim(preg_replace('/\s*Y$/i', '', $dValAgeSex));
+                    }
+                } elseif (($uIt['donor_type'] ?? '') !== 'External Purchase') {
+                    $dCalcAge = calculate_age($uIt['donor_dob'] ?? null);
+                    $dValAge = $dCalcAge !== null ? (string)$dCalcAge : '';
+                    $dValSex = (string)($uIt['donor_gender'] ?? 'Male');
+                }
+                $bagVal = bbms_display_bag_no($uIt['unit_barcode'] ?? '');
+            ?>
+            <div class="border rounded p-2 mb-2 bg-light-subtle">
+                <div class="fw-semibold text-dark mb-2">
+                    Unit #<?= $idxU + 1 ?> &mdash;
+                    <span class="badge bg-danger"><?= e(format_blood_group($uIt['blood_group'])) ?></span>
+                    <span class="badge bg-dark"><?= e(!empty($uIt['_ov_comp']) ? $uIt['_ov_comp'] : $uIt['comp_code']) ?></span>
+                    <span class="text-muted ms-1">Screening: <?= e($uIt['_method']) ?></span>
+                </div>
+                <div class="row g-2">
+                    <div class="col-md-4">
+                        <label class="form-label fw-semibold mb-1">Donor Name * (ڈونر کا نام)</label>
+                        <input type="text" name="unit_donor_name[<?= $uId ?>]" class="form-control form-control-sm" value="<?= e($_POST['unit_donor_name'][$uId] ?? $dValName) ?>" placeholder="Enter donor name *" required>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label fw-semibold mb-1">Donor Age</label>
+                        <input type="text" name="unit_donor_age[<?= $uId ?>]" class="form-control form-control-sm" value="<?= e($_POST['unit_donor_age'][$uId] ?? $dValAge) ?>" placeholder="e.g. 26">
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label fw-semibold mb-1">Donor Sex</label>
+                        <select name="unit_donor_sex[<?= $uId ?>]" class="form-select form-select-sm" data-no-search="1">
+                            <?php $selDSex = (string)($_POST['unit_donor_sex'][$uId] ?? ($dValSex ?: 'Male')); ?>
+                            <option value="Male" <?= $selDSex === 'Male' ? 'selected' : '' ?>>Male</option>
+                            <option value="Female" <?= $selDSex === 'Female' ? 'selected' : '' ?>>Female</option>
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label fw-semibold mb-1">Blood Group *</label>
+                        <select name="unit_blood_group[<?= $uId ?>]" class="form-select form-select-sm" data-no-search="1">
+                            <?php $selUBg = (string)($_POST['unit_blood_group'][$uId] ?? $uIt['blood_group']); ?>
+                            <?php foreach ($bloodGroupsAll as $bg): ?>
+                            <option value="<?= e($bg) ?>" <?= $selUBg === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label fw-semibold mb-1">Blood Bag # *</label>
+                        <input type="text" name="unit_bag_no[<?= $uId ?>]" class="form-control form-control-sm fw-bold" value="<?= e($_POST['unit_bag_no'][$uId] ?? $bagVal) ?>" placeholder="Bag # *" required>
+                    </div>
+                </div>
+            </div>
+            <?php endforeach; ?>
+
+            <div class="d-flex justify-content-end gap-2 mt-3">
+                <?php if (!$hasMissingPatientDetails && !($isBulkPartyIssue && $hasMissingUnitDetails)): ?>
+                <a href="<?= e(url('pages/issue_report.php?id=' . $issueId . ($reqView !== '' ? '&view=' . urlencode($reqView) : ''))) ?>" class="btn btn-sm btn-outline-secondary">Cancel</a>
+                <?php endif; ?>
+                <button type="submit" class="btn btn-sm btn-blood fw-semibold px-4"><i class="bi bi-check2-circle me-1"></i>Save &amp; Open Cross Match Report</button>
+            </div>
+        </form>
+    </div>
+</div>
+<?php endif; ?>
+
+<?php if (!$showPartySetupForm): ?>
 
 <div class="bbms-doc-stage" data-doc-width="790">
 <div class="bbms-doc-scale">
@@ -860,14 +1138,14 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
 
         <div class="fc-section-title">1. Patient &amp; Clinical Details (مریض کی تفصیلات)</div>
         <div class="fc-info-grid">
-            <div><strong>Patient Name:</strong> <?= e($issue['patient_name']) ?></div>
+            <div><strong>Patient Name:</strong> <?= e($repPatientName) ?></div>
             <div><strong>Age / Sex:</strong> <?= e($patAgeSexPrint) ?></div>
-            <div><strong>Patient B. Group:</strong> <?= e($formatShortBg($issue['patient_bg'])) ?></div>
+            <div><strong>Patient B. Group:</strong> <?= e($formatShortBg($repPatientBg)) ?></div>
             <div><strong>Patient Code:</strong> <?= e($issue['patient_code'] ?: '—') ?></div>
             <div><strong>Hospital / Facility:</strong> <?= e($issue['hospital_name'] ?: $centerTitle) ?></div>
             <div><strong>Physician:</strong> <?= e($issue['doctor_name'] ?: 'Attending Physician') ?></div>
-            <div><strong>Diagnosis / Indication:</strong> <?= e($issue['diagnosis'] ?: 'Blood Transfusion') ?></div>
-            <div><strong>Cross Match:</strong> <?= e($issue['special_requirements'] ?: 'Compatible') ?></div>
+            <div><strong>Diagnosis / Indication:</strong> <?= e($issue['diagnosis'] === 'Hospital Account' ? 'Blood Transfusion' : ($issue['diagnosis'] ?: 'Blood Transfusion')) ?></div>
+            <div><strong>Cross Match:</strong> <?= e($repCrossMatch) ?></div>
             <div><strong>Contact #:</strong> <?= e($consentPhone !== '' ? $consentPhone : '—') ?></div>
         </div>
 
@@ -903,7 +1181,7 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
 
         <div class="fc-section-title">3. Informed Transfusion Consent &amp; Safety Terms (اجازت نامہ برائے انتقالِ خون)</div>
         <div class="fc-terms-en">
-            <div>I hereby confirm and consent for the transfusion of the screened blood / blood component unit(s) listed above to patient <strong><?= e($issue['patient_name']) ?></strong> at <strong><?= e($centerTitle) ?></strong>:</div>
+            <div>I hereby confirm and consent for the transfusion of the screened blood / blood component unit(s) listed above to patient <strong><?= e($repPatientName) ?></strong> at <strong><?= e($centerTitle) ?></strong>:</div>
             <ol>
                 <?php if (!empty($instructionLines)): ?>
                     <?php foreach ($instructionLines as $line): ?>
@@ -924,7 +1202,7 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
             <div class="consent-urdu-items" style="gap:3px;">
                 <div class="consent-urdu-item">
                     <span class="consent-urdu-num" dir="ltr">1.</span>
-                    <span class="consent-urdu-text">ہمارے مریض <strong><?= e($issue['patient_name']) ?></strong> کو خون / بلڈ کمپوننٹ لگوانے کی اشد ضرورت ہے اور ڈاکٹر نے ہمیں اس سلسلے سے آگاہ کر دیا ہے۔</span>
+                    <span class="consent-urdu-text">ہمارے مریض <strong><?= e($repPatientName) ?></strong> کو خون / بلڈ کمپوننٹ لگوانے کی اشد ضرورت ہے اور ڈاکٹر نے ہمیں اس سلسلے سے آگاہ کر دیا ہے۔</span>
                 </div>
                 <div class="consent-urdu-item">
                     <span class="consent-urdu-num" dir="ltr">2.</span>
@@ -1055,9 +1333,9 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
         <div class="detail-grid">
             <div class="detail-col-left">
                 <div class="detail-heading">PATIENT DETAIL</div>
-                <div class="detail-row"><span class="detail-lbl">PATIENT NAME:</span><span class="detail-val"><?= e($issue['patient_name']) ?></span></div>
+                <div class="detail-row"><span class="detail-lbl">PATIENT NAME:</span><span class="detail-val"><?= e($repPatientName) ?></span></div>
                 <div class="detail-row"><span class="detail-lbl">AGE / SEX:</span><span class="detail-val"><?= e($patAgeSexPrint) ?></span></div>
-                <div class="detail-row"><span class="detail-lbl">BLOOD GROUP:</span><span class="detail-val"><?= e($formatShortBg($issue['patient_bg'])) ?></span></div>
+                <div class="detail-row"><span class="detail-lbl">BLOOD GROUP:</span><span class="detail-val"><?= e($formatShortBg($repPatientBg)) ?></span></div>
                 <div class="detail-row"><span class="detail-lbl">HOSPITAL:</span><span class="detail-val"><?= e($issue['hospital_name']) ?></span></div>
                 <div class="detail-row"><span class="detail-lbl">DATE:</span><span class="detail-val"><?= e(date('d/m/Y', strtotime($issue['issue_datetime']))) ?></span></div>
             </div>
@@ -1136,9 +1414,9 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
         </div>
 
         <div class="consent-patient-strip">
-            <div><strong>Patient Name:</strong> <?= e($issue['patient_name']) ?></div>
+            <div><strong>Patient Name:</strong> <?= e($repPatientName) ?></div>
             <div><strong>Age / Sex:</strong> <?= e($patAgeSexPrint) ?></div>
-            <div><strong>Blood Group:</strong> <?= e($formatShortBg($issue['patient_bg'])) ?></div>
+            <div><strong>Blood Group:</strong> <?= e($formatShortBg($repPatientBg)) ?></div>
             <div><strong>Blood Bag #:</strong> <?= e($sd['bagListDisplay']) ?></div>
             <div><strong>Hospital:</strong> <?= e($issue['hospital_name']) ?></div>
             <div><strong>Date:</strong> <?= e(date('d/m/Y', strtotime($issue['issue_datetime']))) ?></div>
@@ -1159,11 +1437,11 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
                 </div>
                 <div class="consent-urdu-item">
                     <span class="consent-urdu-num" dir="ltr">3.</span>
-                    <span class="consent-urdu-text">مجھے ہدایت دی گئی ہے کہ بلڈ لگنے کے دوران مریض کو مکمل نگرانی میں رکھا جائے گا، اور اگر کوئی بھی تکلیف، بخار، خارش یا سانس کی تکلیف ہو تو فوراً نرس / ڈاکٹر کو اطلاع دی جائے گی۔</span>
+                    <span class="consent-urdu-text">مجھے ہدایت دی گئی ہے کہ بلڈ لگنے کے دوران مریض کو مکمل نگرانی میں رکھا جائے، اور اگر کوئی بھی تکلیف، بخار، خارش یا سانس کی تکلیف ہو تو فوراً نرس / ڈاکٹر کو اطلاع دی جائے۔</span>
                 </div>
                 <div class="consent-urdu-item">
                     <span class="consent-urdu-num" dir="ltr">4.</span>
-                    <span class="consent-urdu-text">مجھے بتایا گیا ہے کہ بلڈ بینک نے بلڈ کو تمام لازمی ٹیسٹ (HBsAg, HCV, HIV, Syphilis, Malaria) کے بعد چیک کر کے فریش بلڈ حوالے کیا ہے۔ بلڈ کی کوالٹی اور ٹیسٹنگ کی ذمہ داری بلڈ بینک کی ہے۔</span>
+                    <span class="consent-urdu-text">مجھے بتایا گیا ہے کہ بلڈ بینک نے اس بلڈ کے تمام لازمی ٹیسٹ (HBsAg, HCV, HIV, Malaria, Syphilis) چیک کر لیے ہیں اور فریش بلڈ ہمارے حوالے کیا ہے۔</span>
                 </div>
                 <div class="consent-urdu-item">
                     <span class="consent-urdu-num" dir="ltr">5.</span>
@@ -1194,6 +1472,7 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
     </div>
 </div>
 <?php endforeach; ?>
+<?php endif; ?>
 <?php endif; ?>
 </div>
 </div>

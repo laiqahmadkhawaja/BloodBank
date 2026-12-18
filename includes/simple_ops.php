@@ -2186,6 +2186,27 @@ function bbms_ensure_receiver_relation_column(): void
     }
 }
 
+function bbms_ensure_issue_report_patient_columns(): void
+{
+    static $done = false;
+    if ($done) {
+        return;
+    }
+    $done = true;
+    $cols = array_column(db_fetch_all("SHOW COLUMNS FROM `blood_issues`"), 'Field');
+    $defs = [
+        'report_patient_name' => "VARCHAR(150) NULL DEFAULT NULL",
+        'report_patient_age_sex' => "VARCHAR(40) NULL DEFAULT NULL",
+        'report_patient_bg' => "VARCHAR(15) NULL DEFAULT NULL",
+        'report_crossmatch' => "VARCHAR(80) NULL DEFAULT NULL",
+    ];
+    foreach ($defs as $c => $sqlType) {
+        if (!in_array($c, $cols, true)) {
+            db()->query("ALTER TABLE `blood_issues` ADD COLUMN `{$c}` {$sqlType}");
+        }
+    }
+}
+
 function bbms_save_issue_donor_override(int $issueId, int $unitId, array $data): void
 {
     bbms_ensure_issue_donor_overrides_table();
@@ -3466,17 +3487,34 @@ function bbms_build_shift_chronological_log(array $summary): array
         return implode(', ', $parts);
     };
 
+    // Index Separation Only rows so their component units & auto-created issue merge into ONE clean Separation entry
+    $sepRowsList = $summary['separation_rows'] ?? [];
+    $sepByIssueId = [];
+    foreach ($sepRowsList as $spRow) {
+        if (!empty($spRow['issue_id'])) {
+            $sepByIssueId[(int)$spRow['issue_id']] = true;
+        }
+    }
+
     // Map receipts by invoice/issue if needed, and collect invoice_ids issued in this period
     $issuedIssueIds = [];
-    $paymentMethodByIssue = [];
+    $sepIssueMeta = [];
     foreach ($summary['stock_out_rows'] ?? [] as $so) {
-        $issuedIssueIds[(int)$so['issue_id']] = true;
+        $issId = (int)$so['issue_id'];
+        $issuedIssueIds[$issId] = true;
+        if (!empty($so['sep_code']) || isset($sepByIssueId[$issId])) {
+            $sepIssueMeta[$issId] = $so;
+        }
     }
     foreach ($summary['direct_bleed_rows'] ?? [] as $dbRow) {
         $issuedIssueIds[(int)$dbRow['issue_id']] = true;
     }
 
     foreach ($summary['stock_out_rows'] ?? [] as $so) {
+        $issId = (int)$so['issue_id'];
+        if (isset($sepByIssueId[$issId]) && !empty($so['sep_code'])) {
+            continue; // Rendered as one unified Separation Only row below
+        }
         $code = (string)$so['issue_code'];
         $consTxt = $matchConsForCode($code);
         $tot = (float)$so['total_amount'];
@@ -3529,11 +3567,14 @@ function bbms_build_shift_chronological_log(array $summary): array
     }
 
     foreach ($summary['stock_in_rows'] ?? [] as $si) {
+        $isSep = (($si['donation_type'] ?? '') === 'Separation Only' || stripos((string)$si['notes'], 'Separation Only') !== false);
+        if ($isSep) {
+            continue; // Separation units are summarized in the single Separation Only row below
+        }
         $bg = $si['confirmed_blood_group'] ?: $si['initial_blood_group'];
         $bag = bbms_display_bag_no($si['barcode']) ?: '—';
-        $isSep = (($si['donation_type'] ?? '') === 'Separation Only' || stripos((string)$si['notes'], 'Separation Only') !== false);
         $isPurch = ($si['donor_type'] === 'External Purchase');
-        $lbl = $isSep ? 'Sep In' : ($isPurch ? 'Purchase In' : 'Donation In');
+        $lbl = $isPurch ? 'Purchase In' : 'Donation In';
         $rows[] = [
             'sort_dt' => $si['created_at'] ?: $si['collection_datetime'],
             'type' => 'IN',
@@ -3544,7 +3585,7 @@ function bbms_build_shift_chronological_log(array $summary): array
             'party' => $si['source_name'],
             'party_sub' => $isPurch ? 'Supplier Purchase' : ($si['linked_patient_name'] ? 'For: ' . $si['linked_patient_name'] : 'Donor Collection'),
             'bag_detail' => format_blood_group($bg) . ' (' . ($si['comp_short'] ?? 'WB') . ') • Exp ' . format_date($si['expiry_date']),
-            'donor' => $isPurch ? $si['source_name'] : $si['source_name'],
+            'donor' => $si['source_name'],
             'consumables' => '—',
             'amount_total' => 0.0,
             'amount_paid' => 0.0,
@@ -3554,26 +3595,57 @@ function bbms_build_shift_chronological_log(array $summary): array
         ];
     }
 
-    foreach ($summary['separation_rows'] ?? [] as $sp) {
-        if (!empty($sp['issue_id']) && isset($issuedIssueIds[(int)$sp['issue_id']])) {
-            continue; // Already included cleanly in OUT row
+    foreach ($sepRowsList as $sp) {
+        $spIssId = (int)($sp['issue_id'] ?? 0);
+        $meta = $spIssId > 0 ? ($sepIssueMeta[$spIssId] ?? null) : null;
+        $issComps = trim((string)($sp['issued_components'] ?? ''));
+        $resComps = trim((string)($sp['reserved_components'] ?? ''));
+        $detailParts = [];
+        if ($issComps !== '') {
+            $detailParts[] = 'Issued: ' . $issComps;
         }
+        if ($resComps !== '') {
+            $detailParts[] = 'Reserved (+Stock): ' . $resComps;
+        }
+        if (empty($detailParts)) {
+            $detailParts[] = 'Component Separation';
+        }
+        $bgText = !empty($sp['blood_group']) ? format_blood_group($sp['blood_group']) : 'General / FFP';
+        $consTxt = ($meta && !empty($meta['issue_code'])) ? $matchConsForCode((string)$meta['issue_code']) : '';
+
+        $fee = (float)$sp['fee_amount'];
+        $isDueSep = (stripos((string)$sp['payment_method'], 'Due') !== false);
+        if ($meta && ((float)$meta['total_amount'] > 0 || (float)$meta['paid_amount'] > 0)) {
+            $amtTotal = (float)$meta['total_amount'];
+            $amtPaid = (float)$meta['paid_amount'];
+            $amtDue = (float)$meta['balance_amount'];
+            $payStatLbl = (string)($meta['inv_status'] ?: $sp['payment_method']);
+        } else {
+            $amtTotal = $fee;
+            $amtPaid = $isDueSep ? 0.0 : $fee;
+            $amtDue = $isDueSep ? $fee : 0.0;
+            $payStatLbl = (string)$sp['payment_method'];
+        }
+
+        $refMain = ($meta && !empty($meta['voucher_number'])) ? (string)$meta['voucher_number'] : (string)$sp['sep_code'];
+        $refSub = (string)$sp['sep_code'] . (($meta && !empty($meta['issue_code']) && $meta['issue_code'] !== $refMain) ? ' • ' . $meta['issue_code'] : '');
+
         $rows[] = [
             'sort_dt' => $sp['created_at'],
             'type' => 'SEP',
             'badge_cls' => 'bg-info-subtle text-dark border border-info-subtle',
-            'type_label' => 'Separation',
-            'ref' => $sp['sep_code'],
-            'sub_ref' => '',
+            'type_label' => 'Separation Only',
+            'ref' => $refMain,
+            'sub_ref' => $refSub,
             'party' => $sp['hospital_name'],
-            'party_sub' => 'Qty: ' . (int)$sp['quantity'],
-            'bag_detail' => ($sp['blood_group'] ? format_blood_group($sp['blood_group']) : 'General') . ' | Res: ' . ($sp['reserved_components'] ?: '—'),
-            'donor' => '—',
-            'consumables' => '—',
-            'amount_total' => (float)$sp['fee_amount'],
-            'amount_paid' => (stripos((string)$sp['payment_method'], 'Due') === false) ? (float)$sp['fee_amount'] : 0.0,
-            'amount_due' => (stripos((string)$sp['payment_method'], 'Due') !== false) ? (float)$sp['fee_amount'] : 0.0,
-            'pay_mode' => $sp['payment_method'],
+            'party_sub' => 'Separation Service • Qty: ' . (int)$sp['quantity'] . (!empty($sp['remarks']) ? ' • ' . $sp['remarks'] : ''),
+            'bag_detail' => $bgText . ' | ' . implode(' • ', $detailParts),
+            'donor' => 'Separation Service',
+            'consumables' => $consTxt !== '' ? $consTxt : '—',
+            'amount_total' => $amtTotal,
+            'amount_paid' => $amtPaid,
+            'amount_due' => $amtDue,
+            'pay_mode' => $payStatLbl,
             'staff' => $sp['staff_name'] ?? 'Staff',
         ];
     }
@@ -5118,6 +5190,126 @@ function bbms_get_consumables_window_summary(array $consumableItems, array $cons
 
     return $byId;
 }
+
+/**
+ * Operational Live Activity & History Feed sourced from audit_logs for Quick Issue sidebar and Activity History page.
+ */
+function bbms_get_live_activity_feed(array $filters = [], int $limit = 60): array
+{
+    $limit = max(1, min(500, $limit));
+    $ignoredActions = ['LOGIN_SUCCESS', 'LOGIN_FAILED', 'LOGIN_BLOCKED', 'LOGOUT', 'EXPORT_CSV', 'ACCESS_DENIED'];
+    $phIgnore = implode(',', array_fill(0, count($ignoredActions), '?'));
+
+    $where = ["al.action NOT IN ({$phIgnore})"];
+    $params = $ignoredActions;
+
+    $dateFrom = trim((string)($filters['from'] ?? ''));
+    $dateTo = trim((string)($filters['to'] ?? ''));
+    $userFilter = trim((string)($filters['user'] ?? ''));
+    $qFilter = trim((string)($filters['q'] ?? ''));
+    $catFilter = trim((string)($filters['category'] ?? ''));
+
+    if ($dateFrom !== '') {
+        $where[] = "DATE(al.created_at) >= ?";
+        $params[] = $dateFrom;
+    }
+    if ($dateTo !== '') {
+        $where[] = "DATE(al.created_at) <= ?";
+        $params[] = $dateTo;
+    }
+    if ($userFilter !== '') {
+        $where[] = "(al.username = ? OR COALESCE(u.full_name, '') = ?)";
+        $params[] = $userFilter;
+        $params[] = $userFilter;
+    }
+    if ($qFilter !== '') {
+        $like = '%' . $qFilter . '%';
+        $where[] = "(al.action LIKE ? OR COALESCE(al.record_ref, '') LIKE ? OR COALESCE(al.reason, '') LIKE ? OR COALESCE(al.new_values, '') LIKE ? OR COALESCE(al.username, '') LIKE ? OR COALESCE(u.full_name, '') LIKE ?)";
+        array_push($params, $like, $like, $like, $like, $like, $like);
+    }
+
+    $fetchLimit = $catFilter !== '' ? min(800, $limit * 4) : $limit;
+    $sql = "SELECT al.*, COALESCE(NULLIF(u.full_name, ''), NULLIF(al.username, ''), 'System') AS actor_name
+            FROM audit_logs al
+            LEFT JOIN users u ON u.id = al.user_id
+            WHERE " . implode(' AND ', $where) . "
+            ORDER BY al.id DESC
+            LIMIT {$fetchLimit}";
+    $rawRows = db_fetch_all($sql, $params);
+
+    $classify = static function (string $action, string $module): array {
+        $a = strtoupper($action);
+        if (str_contains($a, 'RETURN') || $a === 'ISSUE_RETURNED') {
+            return ['cat' => 'returns', 'label' => 'Return', 'badge' => 'bg-warning text-dark'];
+        }
+        if (str_contains($a, 'DELETE') || str_contains($a, 'VOID') || str_contains($a, 'DISCARD') || str_contains($a, 'CANCEL') || str_contains($a, 'EDITED')) {
+            return ['cat' => 'edits_deletes', 'label' => (str_contains($a, 'EDITED') ? 'Edited' : 'Deleted / Void'), 'badge' => 'bg-dark text-white'];
+        }
+        if (in_array($a, ['QUICK_ISSUE_COMPLETED', 'DIRECT_DONOR_ISSUE_COMPLETED', 'UNIT_RESERVED'], true)) {
+            return ['cat' => 'stock_out', 'label' => ($a === 'DIRECT_DONOR_ISSUE_COMPLETED' ? 'Direct Bleed' : 'Stock Out'), 'badge' => 'bg-danger-subtle text-danger border border-danger-subtle'];
+        }
+        if ($a === 'SEPARATION_ONLY_RECORDED') {
+            return ['cat' => 'stock_out', 'label' => 'Separation', 'badge' => 'bg-info-subtle text-dark border border-info-subtle'];
+        }
+        if (in_array($a, ['BULK_STOCK_PURCHASE', 'QUICK_DONATE_COMPLETED', 'PENDING_STOCK_APPROVED', 'DONOR_GROUPING_REGISTERED', 'CONSUMABLE_CREATED', 'CONSUMABLE_STOCK_ADD'], true)) {
+            return ['cat' => 'stock_in', 'label' => ($a === 'BULK_STOCK_PURCHASE' ? 'Stock In (Buy)' : 'Stock In'), 'badge' => 'bg-primary-subtle text-primary border border-primary-subtle'];
+        }
+        if (str_contains($a, 'PAYMENT') || str_contains($a, 'KHATA') || str_contains($a, 'COLLECT') || str_contains($a, 'SETTLED') || str_contains($a, 'SHARE_PAID') || str_contains($a, 'EXPENSE')) {
+            return ['cat' => 'payments', 'label' => (str_contains($a, 'EXPENSE') || str_contains($a, 'SETTLED') || str_contains($a, 'SHARE') ? 'Pay / Expense' : 'Receipt / Due'), 'badge' => 'bg-success-subtle text-success border border-success-subtle'];
+        }
+        if (str_starts_with($a, 'LAB_') || str_starts_with($a, 'SHIFT_')) {
+            return ['cat' => 'lab_shift', 'label' => (str_starts_with($a, 'SHIFT_') ? 'Shift' : 'Lab'), 'badge' => 'bg-secondary-subtle text-dark border'];
+        }
+        return ['cat' => 'other', 'label' => ucwords(strtolower(str_replace('_', ' ', $a))), 'badge' => 'bg-light text-dark border'];
+    };
+
+    $items = [];
+    foreach ($rawRows as $r) {
+        $meta = $classify((string)$r['action'], (string)$r['module']);
+        if ($catFilter !== '' && $meta['cat'] !== $catFilter) {
+            continue;
+        }
+        $summaryParts = [];
+        $newArr = json_decode((string)($r['new_values'] ?? ''), true);
+        if (is_array($newArr)) {
+            foreach ($newArr as $k => $v) {
+                if (is_scalar($v) && (string)$v !== '') {
+                    $label = ucwords(str_replace('_', ' ', (string)$k));
+                    $summaryParts[] = $label . ': ' . (string)$v;
+                } elseif (is_array($v) && !empty($v)) {
+                    $summaryParts[] = ucwords(str_replace('_', ' ', (string)$k)) . ': ' . implode(', ', array_map('strval', $v));
+                }
+            }
+        }
+        if (!empty($r['reason'])) {
+            $summaryParts[] = (string)$r['reason'];
+        }
+        $actionTitle = ucwords(strtolower(str_replace('_', ' ', (string)$r['action'])));
+        $ref = trim((string)($r['record_ref'] ?? ''));
+        $recId = (int)($r['record_id'] ?? 0);
+        $isIssueLink = ($r['module'] === 'blood_issues' && $recId > 0 && in_array($r['action'], ['QUICK_ISSUE_COMPLETED', 'DIRECT_DONOR_ISSUE_COMPLETED', 'REPORT_PARTY_DETAILS_SAVED'], true));
+        $items[] = [
+            'id' => (int)$r['id'],
+            'created_at' => (string)$r['created_at'],
+            'actor' => (string)$r['actor_name'],
+            'action' => (string)$r['action'],
+            'action_title' => $actionTitle,
+            'module' => (string)$r['module'],
+            'category' => $meta['cat'],
+            'badge_label' => $meta['label'],
+            'badge_cls' => $meta['badge'],
+            'ref' => $ref !== '' ? $ref : ($recId > 0 ? '#' . $recId : '—'),
+            'record_id' => $recId,
+            'is_issue_link' => $isIssueLink,
+            'summary' => implode(' • ', array_slice($summaryParts, 0, 5)),
+        ];
+        if (count($items) >= $limit) {
+            break;
+        }
+    }
+    return $items;
+}
+
 
 
 

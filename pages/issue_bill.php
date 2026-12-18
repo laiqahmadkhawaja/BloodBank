@@ -183,8 +183,8 @@ $waBillHref = ($waPhoneDigits !== '' && strlen($waPhoneDigits) >= 10)
     </div>
 
     <div class="row g-2 small bg-light border rounded p-2 mb-3">
-        <div class="col-md-6"><strong>Hospital / Counter:</strong> <?= e($issue['hospital_name']) ?></div>
         <div class="col-md-6"><strong>Buyer / Patient:</strong> <?= e($issue['patient_name']) ?></div>
+        <div class="col-md-6"><strong>Hospital / Counter:</strong> <?= e($issue['hospital_name']) ?></div>
         <div class="col-md-4"><strong>Phone:</strong> <?= e($issue['contact_phone'] ?: '—') ?></div>
         <div class="col-md-4"><strong>Received By:</strong> <?= e($issue['received_by']) ?><?= !empty($issue['receiver_id_no']) ? ' (' . e($issue['receiver_id_no']) . ')' : '' ?></div>
         <div class="col-md-4"><strong>Cross Match:</strong> <?= e($issue['special_requirements'] ?: 'Cross Match Compatible') ?></div>
@@ -194,11 +194,10 @@ $waBillHref = ($waPhoneDigits !== '' && strlen($waPhoneDigits) >= 10)
         <thead class="table-light">
             <tr>
                 <th>#</th>
-                <th>Bag #</th>
                 <th>Blood Group</th>
                 <th>Component</th>
+                <th>Bag #</th>
                 <th>Screening</th>
-                <th>Expiry Date</th>
                 <th class="text-end">Amount (<?= e($cur) ?>)</th>
             </tr>
         </thead>
@@ -208,11 +207,10 @@ $waBillHref = ($waPhoneDigits !== '' && strlen($waPhoneDigits) >= 10)
             ?>
             <tr>
                 <td><?= $idx + 1 ?></td>
-                <td class="fw-bold"><?= e(bbms_display_bag_no($it['unit_barcode']) ?: '—') ?></td>
                 <td class="fw-bold text-danger"><?= e(format_blood_group($it['blood_group'])) ?></td>
                 <td><?= e($it['comp_name']) ?> (<?= e($it['comp_code']) ?>)</td>
+                <td class="fw-bold"><?= e(bbms_display_bag_no($it['unit_barcode']) ?: '—') ?></td>
                 <td><?= e($it['_method']) ?></td>
-                <td><?= e(format_date($it['expiry_date'])) ?></td>
                 <td class="text-end fw-semibold"><?= number_format($lineAmt, 2) ?></td>
             </tr>
             <?php endforeach; ?>

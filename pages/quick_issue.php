@@ -157,6 +157,7 @@ $availableUnits = $formData['availableUnits'];
 $patients = $formData['patients'];
 $hospitals = $formData['hospitals'];
 $recentIssues = $formData['recentIssues'];
+$liveActivityFeed = bbms_get_live_activity_feed([], 40);
 $consumables = array_values(array_filter(
     bbms_get_consumables(),
     fn($c) => stripos(str_replace(['-', ' '], '', (string)$c['item_name']), 'antisera') === false
@@ -256,8 +257,8 @@ include __DIR__ . '/../includes/layout_start.php';
     <?php endif; ?>
 
     <div class="row g-3">
-        <!-- LEFT COLUMN: 1. Patient Details + 2. Stock Bags & Donor Details + 3. Consumables -->
-        <div class="col-lg-7">
+        <!-- LEFT COLUMN: Sequential Steps 1 -> 2 -> 3 -> 4 -> 5 -->
+        <div class="col-lg-8">
             <!-- 1. PATIENT DETAILS (Matches Replacement Bleed Clean UI) -->
             <div class="bbms-card p-3 mb-3">
                 <label class="form-label fw-bold small">1. Patient Details (مریض کی تفصیل)</label>
@@ -502,10 +503,8 @@ include __DIR__ . '/../includes/layout_start.php';
                     <?php endforeach; ?>
                 </div>
             </div>
-        </div>
 
-        <!-- RIGHT COLUMN: 4. Cross Match & Receiver + 5. Billing & Payment + Recent Issues -->
-        <div class="col-lg-5">
+            <!-- 4. Cross Match & Receiver Details -->
             <div class="bbms-card p-3 mb-3">
                 <div class="fw-bold small mb-2">4. Cross Match &amp; Receiver Details</div>
                 <div class="btn-group w-100 mb-3" role="group">
@@ -518,7 +517,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         <i class="bi bi-exclamation-circle me-1"></i>Without Cross Match
                     </label>
                 </div>
-                <div class="row g-2 mb-3">
+                <div class="row g-2">
                     <div class="col-12 col-sm-4">
                         <label class="form-label small fw-semibold mb-1">Received By</label>
                         <input type="text" name="received_by" class="form-control form-control-sm" placeholder="Blank = Patient">
@@ -532,21 +531,23 @@ include __DIR__ . '/../includes/layout_start.php';
                         <input type="text" name="receiver_phone" id="qiRecvPhone" class="form-control form-control-sm" value="<?= e($preRecvPhone) ?>" placeholder="0300-...">
                     </div>
                 </div>
+            </div>
 
-                <hr class="my-2">
+            <!-- 5. Billing & Payment -->
+            <div class="bbms-card p-3">
                 <div class="fw-bold small mb-2">5. Billing &amp; Payment (چارجز اور وصولی)</div>
                 <div class="d-flex justify-content-between small mb-1"><span>Selected Bags:</span><strong id="sumCount">0</strong></div>
                 <div class="d-flex justify-content-between small mb-2"><span>Estimated Rate:</span><strong id="sumSubtotal">0.00</strong></div>
                 <div class="d-flex justify-content-between align-items-center border-top pt-2 mb-2">
                     <span class="fw-bold">Net / Bill Total (<?= e(setting('currency_symbol', 'PKR')) ?>):</span>
-                    <input type="number" step="0.01" min="0" name="custom_total_amount" id="sumNet" class="form-control form-control-sm fw-bold text-end" style="width:130px;font-size:1.05rem;" value="0.00">
+                    <input type="number" step="0.01" min="0" name="custom_total_amount" id="sumNet" class="form-control form-control-sm fw-bold text-end" style="width:140px;font-size:1.05rem;" value="0.00">
                 </div>
                 <div class="row g-2 mb-2">
-                    <div class="col-6">
+                    <div class="col-6 col-sm-3">
                         <label class="form-label small mb-0">Discount</label>
                         <input type="number" step="0.01" min="0" name="discount_amount" id="inDiscount" class="form-control form-control-sm" value="" placeholder="0">
                     </div>
-                    <div class="col-6">
+                    <div class="col-6 col-sm-3">
                         <label class="form-label small mb-0">Payment Method</label>
                         <select name="payment_method" id="inPayMethod" class="form-select form-select-sm" data-no-search="1">
                             <?php foreach ($paymentMethods as $pm):
@@ -555,13 +556,11 @@ include __DIR__ . '/../includes/layout_start.php';
                             ?><option value="<?= e($pmLabel) ?>"><?= e($pmText) ?></option><?php endforeach; ?>
                         </select>
                     </div>
-                </div>
-                <div class="row g-2 mb-2">
-                    <div class="col-6">
+                    <div class="col-6 col-sm-3">
                         <label class="form-label small fw-semibold mb-1">Paid Amount</label>
                         <input type="number" step="0.01" min="0" name="paid_amount" id="inPaid" class="form-control form-control-sm fw-bold" value="0">
                     </div>
-                    <div class="col-6">
+                    <div class="col-6 col-sm-3">
                         <label class="form-label small fw-semibold mb-1 text-danger">Due / Balance</label>
                         <input type="text" id="sumDue" class="form-control form-control-sm fw-bold text-danger bg-light" value="0.00" readonly>
                     </div>
@@ -595,6 +594,65 @@ include __DIR__ . '/../includes/layout_start.php';
                             </button>
                         </div>
                     </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- RIGHT COLUMN: Live Operational Activity Bar + Recent Issues -->
+        <div class="col-lg-4">
+            <div class="bbms-card p-3 mb-3" id="qiLiveActivityCard">
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <span class="fw-bold small"><i class="bi bi-activity text-danger me-1"></i>Live Activity &amp; History</span>
+                    <a href="<?= e(url('pages/activity_history.php')) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" style="font-size:0.74rem;">
+                        Full Search <i class="bi bi-arrow-right ms-1"></i>
+                    </a>
+                </div>
+                <div class="input-group input-group-sm mb-2">
+                    <span class="input-group-text bg-white"><i class="bi bi-search text-muted"></i></span>
+                    <input type="text" id="qiActSearch" class="form-control" placeholder="Search stock, cash, due, edits, staff...">
+                </div>
+                <div class="d-flex flex-wrap gap-1 mb-2" id="qiActFilterPills">
+                    <button type="button" class="btn btn-xs btn-dark py-0 px-2 qi-act-cat active" data-cat="" style="font-size:0.7rem;">All</button>
+                    <button type="button" class="btn btn-xs btn-outline-success py-0 px-2 qi-act-cat" data-cat="stock_in" style="font-size:0.7rem;">Stock In</button>
+                    <button type="button" class="btn btn-xs btn-outline-primary py-0 px-2 qi-act-cat" data-cat="stock_out" style="font-size:0.7rem;">Out/Issue</button>
+                    <button type="button" class="btn btn-xs btn-outline-secondary py-0 px-2 qi-act-cat" data-cat="payments" style="font-size:0.7rem;">Cash/Due</button>
+                    <button type="button" class="btn btn-xs btn-outline-danger py-0 px-2 qi-act-cat" data-cat="edits_deletes" style="font-size:0.7rem;">Edit/Del</button>
+                    <button type="button" class="btn btn-xs btn-outline-warning text-dark py-0 px-2 qi-act-cat" data-cat="returns" style="font-size:0.7rem;">Returns</button>
+                </div>
+                <div id="qiActScrollList" style="max-height: 390px; overflow-y: auto; border-top: 1px solid #e5e7eb;">
+                    <?php foreach ($liveActivityFeed as $act):
+                        $actSearchText = strtolower($act['action_title'] . ' ' . $act['ref'] . ' ' . $act['summary'] . ' ' . $act['actor'] . ' ' . $act['badge_label']);
+                    ?>
+                    <div class="qi-act-row border-bottom py-2 px-1" data-cat="<?= e($act['category']) ?>" data-search="<?= e($actSearchText) ?>">
+                        <div class="d-flex justify-content-between align-items-start gap-1">
+                            <div>
+                                <span class="badge <?= e($act['badge_cls']) ?>" style="font-size:0.65rem;"><?= e($act['badge_label']) ?></span>
+                                <span class="fw-semibold small ms-1"><?= e($act['action_title']) ?></span>
+                            </div>
+                            <span class="text-muted text-nowrap" style="font-size:0.68rem;"><?= e(date('d/m h:i A', strtotime($act['created_at']))) ?></span>
+                        </div>
+                        <div class="text-dark mt-1" style="font-size:0.76rem; line-height:1.3;">
+                            <?= e($act['summary']) ?>
+                        </div>
+                        <div class="d-flex justify-content-between align-items-center mt-1" style="font-size:0.68rem;">
+                            <span class="text-muted">
+                                <?php if (!empty($act['ref'])): ?><code><?= e($act['ref']) ?></code> &bull; <?php endif; ?>
+                                <?= e($act['actor']) ?>
+                            </span>
+                            <?php if (!empty($act['is_issue_link']) && (int)$act['record_id'] > 0): ?>
+                            <span class="d-inline-flex gap-1">
+                                <a href="<?= e(url('pages/issue_bill.php?id=' . (int)$act['record_id'])) ?>" class="text-decoration-none fw-semibold text-dark">Bill</a>
+                                &bull;
+                                <a href="<?= e(url('pages/issue_report.php?id=' . (int)$act['record_id'])) ?>" class="text-decoration-none fw-semibold text-danger">Report</a>
+                            </span>
+                            <?php endif; ?>
+                        </div>
+                    </div>
+                    <?php endforeach; ?>
+                    <?php if (empty($liveActivityFeed)): ?>
+                    <div class="text-center text-muted py-4 small">No operational activity recorded yet.</div>
+                    <?php endif; ?>
+                    <div id="qiActNoMatch" class="text-center text-muted py-3 small d-none">No matching activity in recent items. Use <strong>Full Search</strong> for older records.</div>
                 </div>
             </div>
 
@@ -1229,6 +1287,38 @@ document.addEventListener("DOMContentLoaded", function(){
         recalcTotals();
     }
     syncSelectedBagsDetails();
+
+    // Live Activity & History Bar filtering
+    var actSearch = document.getElementById("qiActSearch");
+    var actCatBtns = document.querySelectorAll(".qi-act-cat");
+    var actNoMatch = document.getElementById("qiActNoMatch");
+    var activeActCat = "";
+    function filterQuickIssueActivity() {
+        var q = actSearch ? actSearch.value.trim().toLowerCase() : "";
+        var visible = 0;
+        document.querySelectorAll("#qiActScrollList .qi-act-row").forEach(function (row) {
+            var catOk = !activeActCat || row.getAttribute("data-cat") === activeActCat;
+            var txtOk = !q || (row.getAttribute("data-search") || "").indexOf(q) !== -1;
+            var show = catOk && txtOk;
+            row.classList.toggle("d-none", !show);
+            if (show) visible++;
+        });
+        if (actNoMatch) {
+            var hasRows = document.querySelectorAll("#qiActScrollList .qi-act-row").length > 0;
+            actNoMatch.classList.toggle("d-none", !(hasRows && visible === 0));
+        }
+    }
+    if (actSearch) {
+        actSearch.addEventListener("input", filterQuickIssueActivity);
+    }
+    actCatBtns.forEach(function (btn) {
+        btn.addEventListener("click", function () {
+            activeActCat = this.getAttribute("data-cat") || "";
+            actCatBtns.forEach(function (b) { b.classList.remove("active", "fw-bold"); });
+            this.classList.add("active", "fw-bold");
+            filterQuickIssueActivity();
+        });
+    });
 });
 </script>';
 include __DIR__ . '/../includes/layout_end.php';
