@@ -434,16 +434,17 @@ include __DIR__ . '/../includes/layout_start.php';
                             <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>" <?= ($preCheckedUnitsCount === 0 && $prePatBg === $bg) ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
                             <option value="FFP">FFP</option>
                         </select>
-                        <input type="text" id="filterBagTxt" class="form-control form-control-sm" style="width:160px;" placeholder="Search Bag # / Comp...">
+                        <input type="text" id="filterBagTxt" class="form-control form-control-sm" style="width:185px;" placeholder="Search Bag #, Comp, Supplier...">
                     </div>
                     <div class="table-responsive" style="max-height: 320px; overflow-y: auto;">
-                        <table class="table table-sm table-hover align-middle mb-0 small" id="availBagsTable" data-sortable="1" data-init-sort-col="5" data-init-sort-dir="asc">
+                        <table class="table table-sm table-hover align-middle mb-0 small" id="availBagsTable" data-sortable="1" data-init-sort-col="6" data-init-sort-dir="asc">
                             <thead class="table-light sticky-top">
                                 <tr>
                                     <th style="width:32px;" data-no-sort="1">Pick</th>
                                     <th>Bag #</th>
                                     <th>Group</th>
                                     <th>Component</th>
+                                    <th>Supplier / Source</th>
                                     <th>Screening</th>
                                     <th>Collected</th>
                                     <th>Expiry</th>
@@ -451,8 +452,12 @@ include __DIR__ . '/../includes/layout_start.php';
                                 </tr>
                             </thead>
                             <tbody>
-                                <?php foreach ($availableUnits as $au): $dispBag = bbms_display_bag_no($au['barcode']); $isPreUnit = (!empty($preselectUnitIds) && in_array((int)$au['id'], $preselectUnitIds, true)); ?>
-                                <tr class="bag-row<?= $isPreUnit ? ' table-primary' : '' ?>" data-bg="<?= e($au['_bg']) ?>" data-search="<?= e(strtolower(($dispBag !== '' ? $dispBag : 'no bag') . ' ' . $au['_bg'] . ' ' . format_blood_group($au['_bg']) . ' ' . $au['comp_code'] . ' ' . $au['_method'])) ?>">
+                                <?php foreach ($availableUnits as $au):
+                                    $dispBag = bbms_display_bag_no($au['barcode']);
+                                    $isPreUnit = (!empty($preselectUnitIds) && in_array((int)$au['id'], $preselectUnitIds, true));
+                                    $auSrc = $au['_source'] ?? bbms_describe_unit_source($au);
+                                ?>
+                                <tr class="bag-row<?= $isPreUnit ? ' table-primary' : '' ?>" data-bg="<?= e($au['_bg']) ?>" data-search="<?= e(strtolower(($dispBag !== '' ? $dispBag : 'no bag') . ' ' . $au['_bg'] . ' ' . format_blood_group($au['_bg']) . ' ' . $au['comp_code'] . ' ' . $au['_method'] . ' ' . ($auSrc['search'] ?? ''))) ?>">
                                     <td>
                                         <input type="checkbox" class="form-check-input bag-chk" name="unit_ids[]" value="<?= (int)$au['id'] ?>" <?= $isPreUnit ? 'checked' : '' ?>
                                                data-price="<?= e($au['_price']) ?>"
@@ -467,6 +472,10 @@ include __DIR__ . '/../includes/layout_start.php';
                                     <td><?= $dispBag !== '' ? '<code>' . e($dispBag) . '</code>' : '<span class="text-muted">—</span>' ?></td>
                                     <td><?= blood_group_badge($au['_bg']) ?></td>
                                     <td data-sort-val="<?= e($au['comp_code'] . ' ' . sprintf('%05d', (int)$au['volume_ml'])) ?>"><?= e($au['comp_code']) ?> <span class="text-muted">(<?= (int)$au['volume_ml'] ?>mL)</span></td>
+                                    <td data-sort-val="<?= e(strtolower($auSrc['name'] . ' ' . $auSrc['path'])) ?>">
+                                        <div class="fw-semibold text-dark" style="line-height:1.15;"><?= e($auSrc['name']) ?></div>
+                                        <span class="badge <?= e($auSrc['badge_cls']) ?>" style="font-size:0.62rem;"><?= e($auSrc['path']) ?></span>
+                                    </td>
                                     <td><span class="badge bg-light text-dark border"><?= e($au['_method']) ?></span></td>
                                     <td data-sort-val="<?= (int)strtotime((string)($au['collection_datetime'] ?? '')) ?>"><?= !empty($au['collection_datetime']) ? e(format_date($au['collection_datetime'])) : '<span class="text-muted">—</span>' ?></td>
                                     <td data-sort-val="<?= (int)strtotime((string)$au['expiry_date']) ?>"><?= e(format_date($au['expiry_date'])) ?></td>
@@ -474,7 +483,7 @@ include __DIR__ . '/../includes/layout_start.php';
                                 </tr>
                                 <?php endforeach; ?>
                                 <?php if (empty($availableUnits)): ?>
-                                <tr><td colspan="8" class="text-center text-muted py-4">No available blood bags in stock. Donate or buy stock first.</td></tr>
+                                <tr><td colspan="9" class="text-center text-muted py-4">No available blood bags in stock. Donate or buy stock first.</td></tr>
                                 <?php endif; ?>
                             </tbody>
                         </table>

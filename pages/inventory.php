@@ -379,9 +379,9 @@ if ($locFilter > 0) {
     $params[] = $locFilter;
 }
 if ($barcodeFilter !== '') {
-    $where[] = "(bu.barcode LIKE ? OR dnr.donor_code LIKE ? OR don.donation_code LIKE ?)";
+    $where[] = "(bu.barcode LIKE ? OR dnr.donor_code LIKE ? OR don.donation_code LIKE ? OR dnr.full_name LIKE ? OR COALESCE(don.collection_location, '') LIKE ?)";
     $like = '%' . $barcodeFilter . '%';
-    array_push($params, $like, $like, $like);
+    array_push($params, $like, $like, $like, $like, $like);
 }
 if ($expWindow === 'today') {
     $where[] = "bu.expiry_date = CURDATE() AND bu.inventory_status IN ('Available','Reserved')";
@@ -393,17 +393,33 @@ $whereSql = implode(' AND ', $where);
 
 if (isset($_GET['export']) && $_GET['export'] === 'csv') {
     require_perm('inventory.export');
-    $expRows = db_fetch_all(
-        "SELECT bu.barcode, COALESCE(bu.confirmed_blood_group, bu.initial_blood_group) AS blood_group, bc.name AS component, bu.volume_ml, bu.collection_datetime, bu.expiry_date, sl.location_name, bu.inventory_status, bu.testing_status
+    $expRaw = db_fetch_all(
+        "SELECT bu.barcode, COALESCE(bu.confirmed_blood_group, bu.initial_blood_group) AS blood_group, bc.name AS component, bu.volume_ml,
+                bu.collection_datetime, bu.expiry_date, dnr.full_name AS donor_name, dnr.donor_code, dnr.donor_type,
+                don.donation_type, don.collection_location, bu.notes, bu.qr_data, bu.inventory_status, bu.testing_status
          FROM blood_units bu
          INNER JOIN blood_components bc ON bc.id = bu.component_id
          INNER JOIN donors dnr ON dnr.id = bu.donor_id
          INNER JOIN donations don ON don.id = bu.donation_id
-         LEFT JOIN storage_locations sl ON sl.id = bu.storage_location_id
          WHERE {$whereSql} ORDER BY {$orderSql}",
         $params
     );
-    stream_csv('blood_inventory_' . date('Ymd') . '.csv', ['Barcode', 'Blood Group', 'Component', 'Volume (mL)', 'Collected', 'Expiry Date', 'Storage', 'Status', 'Lab Status'], $expRows, 'inventory');
+    $expRows = [];
+    foreach ($expRaw as $er) {
+        $src = bbms_describe_unit_source($er);
+        $expRows[] = [
+            'barcode' => $er['barcode'],
+            'blood_group' => $er['blood_group'],
+            'component' => $er['component'],
+            'volume_ml' => $er['volume_ml'],
+            'supplier_source' => $src['name'] . ' (' . $src['path'] . ')',
+            'collection_datetime' => $er['collection_datetime'],
+            'expiry_date' => $er['expiry_date'],
+            'inventory_status' => $er['inventory_status'],
+            'testing_status' => $er['testing_status'],
+        ];
+    }
+    stream_csv('blood_inventory_' . date('Ymd') . '.csv', ['Barcode', 'Blood Group', 'Component', 'Volume (mL)', 'Supplier / Source', 'Collected', 'Expiry Date', 'Status', 'Lab Status'], $expRows, 'inventory');
 }
 
 $total = (int)db_fetch_val(
@@ -412,7 +428,9 @@ $total = (int)db_fetch_val(
 );
 $pg = paginate_params($total, 25);
 $units = db_fetch_all(
-    "SELECT bu.*, bc.short_code, bc.name AS component_name, sl.location_code, sl.location_name, dnr.donor_code, don.donation_code
+    "SELECT bu.*, bc.short_code, bc.name AS component_name, sl.location_code, sl.location_name,
+            dnr.donor_code, dnr.full_name AS donor_name, dnr.donor_type,
+            don.donation_code, don.donation_type, don.collection_location
      FROM blood_units bu
      INNER JOIN blood_components bc ON bc.id = bu.component_id
      INNER JOIN donors dnr ON dnr.id = bu.donor_id
@@ -430,7 +448,7 @@ $invPendingUnits = ($statusFilter !== 'Testing Pending')
     : [];
 
 $page_title = 'Blood Inventory Management';
-$page_subtitle = 'Bag-level blood and component stock with FEFO sorting, storage locations, and traceability ledger';
+$page_subtitle = 'Bag-level blood and component stock with supplier/source path, FEFO sorting, and traceability ledger';
 $breadcrumbs = [['label' => 'Inventory'], ['label' => 'Blood Units']];
 $page_actions = has_perm('inventory.export') ? '<a href="' . e(url('pages/inventory.php?' . http_build_query(array_merge($_GET, ['export' => 'csv'])))) . '" class="btn btn-sm btn-outline-success"><i class="bi bi-download me-1"></i>Export CSV</a>' : '';
 include __DIR__ . '/../includes/layout_start.php';
@@ -450,8 +468,8 @@ include __DIR__ . '/../includes/layout_start.php';
 <div class="bbms-card p-3 mb-3">
     <form method="get" class="row g-2 align-items-end">
         <div class="col-6 col-md-2">
-            <label class="form-label small fw-semibold">Bag # / Donor / Don #</label>
-            <input type="text" name="barcode" class="form-control form-control-sm" value="<?= e($barcodeFilter) ?>" placeholder="Bag # or Don...">
+            <label class="form-label small fw-semibold">Bag # / Supplier / Donor</label>
+            <input type="text" name="barcode" class="form-control form-control-sm" value="<?= e($barcodeFilter) ?>" placeholder="Bag #, Supplier or Donor...">
         </div>
         <div class="col-6 col-md-2">
             <label class="form-label small fw-semibold">Blood Group</label>
@@ -547,7 +565,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <th>Unit Barcode</th>
                     <th>Group</th>
                     <th>Component</th>
-                    <th>Storage</th>
+                    <th>Supplier / Source</th>
                     <th>Collected</th>
                     <th>Expiry (FEFO)</th>
                     <th>Status</th>
@@ -566,6 +584,7 @@ include __DIR__ . '/../includes/layout_start.php';
                 $bagDispLbl = $invBag !== '' ? $invBag : ($u['donation_code'] . ' (No Bag #)');
                 $grpDispLbl = format_blood_group($u['confirmed_blood_group'] ?: $u['initial_blood_group']);
                 $expDispLbl = format_date($u['expiry_date']);
+                $srcInfo = bbms_describe_unit_source($u);
             ?>
                 <tr class="<?= $canPickRow ? 'inv-pickable-row' : '' ?>">
                     <?php if ($showInvCheckCol): ?>
@@ -587,7 +606,10 @@ include __DIR__ . '/../includes/layout_start.php';
                     </td>
                     <td data-sort-val="<?= e($grpDispLbl) ?>"><?= blood_group_badge($u['confirmed_blood_group'] ?: $u['initial_blood_group']) ?></td>
                     <td data-sort-val="<?= e($u['short_code'] . ' ' . sprintf('%05d', (int)$u['volume_ml'])) ?>"><strong><?= e($u['short_code']) ?></strong> (<?= (int)$u['volume_ml'] ?> mL)</td>
-                    <td data-sort-val="<?= e(strtolower(($u['location_code'] ?: '') . ' ' . ($u['shelf_rack'] ?: ''))) ?>"><?= e($u['location_code'] ?: '—') ?><br><span class="text-muted"><?= e($u['shelf_rack'] ?: '') ?></span></td>
+                    <td data-sort-val="<?= e(strtolower($srcInfo['name'] . ' ' . $srcInfo['path'])) ?>">
+                        <div class="fw-semibold text-dark"><?= e($srcInfo['name']) ?></div>
+                        <span class="badge <?= e($srcInfo['badge_cls']) ?>" style="font-size:0.68rem;"><?= e($srcInfo['path']) ?></span>
+                    </td>
                     <td data-sort-val="<?= (int)strtotime((string)$u['collection_datetime']) ?>"><?= format_date($u['collection_datetime']) ?></td>
                     <td data-sort-val="<?= (int)strtotime((string)$u['expiry_date']) ?>">
                         <strong><?= $expDispLbl ?></strong>

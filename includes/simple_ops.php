@@ -2265,11 +2265,14 @@ function bbms_load_issue_form_data(): array
 {
     $availableUnits = db_fetch_all(
         "SELECT bu.id, bu.barcode, bu.confirmed_blood_group, bu.initial_blood_group, bu.collection_datetime, bu.expiry_date, bu.volume_ml,
+                bu.notes AS unit_notes, bu.qr_data,
                 bc.short_code AS comp_code, bc.name AS comp_name, bc.default_price,
-                d.full_name AS donor_name, d.gender AS donor_gender, d.dob AS donor_dob, d.donor_type
+                d.full_name AS donor_name, d.donor_code, d.gender AS donor_gender, d.dob AS donor_dob, d.donor_type,
+                COALESCE(don.donation_type, '') AS donation_type, COALESCE(don.collection_location, '') AS collection_location
          FROM blood_units bu
          INNER JOIN blood_components bc ON bc.id = bu.component_id
          INNER JOIN donors d ON d.id = bu.donor_id
+         LEFT JOIN donations don ON don.id = bu.donation_id
          WHERE bu.is_deleted = 0 AND bu.inventory_status = 'Available' AND bu.testing_status = 'Approved'
            AND bu.is_quarantined = 0 AND bu.expiry_date >= CURDATE()
          ORDER BY DATE(bu.collection_datetime) ASC, bu.collection_datetime ASC, bu.expiry_date ASC, bu.id ASC"
@@ -2279,6 +2282,15 @@ function bbms_load_issue_form_data(): array
         $au['_price'] = bbms_calculate_unit_sale_price($au);
         $au['_bg'] = $au['confirmed_blood_group'] ?: $au['initial_blood_group'];
         $au['_bag_no'] = bbms_display_bag_no($au['barcode']);
+        $au['_source'] = bbms_describe_unit_source([
+            'donor_name' => $au['donor_name'] ?? '',
+            'donor_code' => $au['donor_code'] ?? '',
+            'donor_type' => $au['donor_type'] ?? '',
+            'donation_type' => $au['donation_type'] ?? '',
+            'collection_location' => $au['collection_location'] ?? '',
+            'notes' => $au['unit_notes'] ?? '',
+            'qr_data' => $au['qr_data'] ?? '',
+        ]);
         if (($au['donor_type'] ?? '') === 'External Purchase') {
             $au['_donor_name'] = '';
             $au['_donor_age'] = '';
@@ -5308,6 +5320,79 @@ function bbms_get_live_activity_feed(array $filters = [], int $limit = 60): arra
         }
     }
     return $items;
+}
+
+/**
+ * Resolve human-readable stock origin / path (Supplier, Donor, or Separation Service) for a blood unit.
+ */
+function bbms_describe_unit_source(array $u): array
+{
+    $donorName = trim((string)($u['donor_name'] ?? ''));
+    $donorCode = trim((string)($u['donor_code'] ?? ''));
+    $donorType = trim((string)($u['donor_type'] ?? ''));
+    $donType   = trim((string)($u['donation_type'] ?? ''));
+    $colLoc    = trim((string)($u['collection_location'] ?? ''));
+    $notes     = trim((string)($u['notes'] ?? ''));
+    $qrData    = [];
+    if (!empty($u['qr_data'])) {
+        $decoded = json_decode((string)$u['qr_data'], true);
+        if (is_array($decoded)) {
+            $qrData = $decoded;
+        }
+    }
+
+    $isSep = ($donType === 'Separation Only'
+        || str_starts_with($notes, 'Separation Only')
+        || str_starts_with($donorName, 'Separation Service ('));
+    if ($isSep) {
+        $hosp = $colLoc;
+        if ($hosp === '' && preg_match('/^Separation Service \((.+)\)$/', $donorName, $m)) {
+            $hosp = trim($m[1]);
+        }
+        $name = $hosp !== '' ? $hosp : ($donorName !== '' ? $donorName : 'Separation Service');
+        return [
+            'name' => $name,
+            'path' => 'Separation',
+            'badge_cls' => 'bg-info-subtle text-dark border border-info-subtle',
+            'search' => strtolower($name . ' separation ' . $colLoc . ' ' . $donorName),
+        ];
+    }
+
+    $isPurchase = ($donType === 'External Purchase'
+        || $donorType === 'External Purchase'
+        || (($qrData['src'] ?? '') === 'purchase'));
+    if ($isPurchase) {
+        $supplier = trim((string)($qrData['supplier'] ?? ''));
+        if ($supplier === '' || strcasecmp($supplier, 'External Blood Bank Purchase') === 0) {
+            if ($colLoc !== '' && strcasecmp($colLoc, 'External Blood Supplier') !== 0) {
+                $supplier = $colLoc;
+            } elseif ($donorName !== '') {
+                $supplier = $donorName;
+            } else {
+                $supplier = 'External Purchase';
+            }
+        }
+        return [
+            'name' => $supplier,
+            'path' => 'Bulk Purchase',
+            'badge_cls' => 'bg-warning-subtle text-dark border border-warning-subtle',
+            'search' => strtolower($supplier . ' bulk purchase supplier ' . $colLoc . ' ' . $donorName),
+        ];
+    }
+
+    $name = $donorName !== '' ? $donorName : 'Walk-In Donor';
+    $path = match ($donType) {
+        'Replacement' => 'Replacement Donor',
+        'Directed' => 'Directed Donor',
+        'Autologous' => 'Autologous Donor',
+        default => 'Donor Bleed',
+    };
+    return [
+        'name' => $name,
+        'path' => $path . ($donorCode !== '' ? ' (' . $donorCode . ')' : ''),
+        'badge_cls' => 'bg-success-subtle text-success border border-success-subtle',
+        'search' => strtolower($name . ' ' . $path . ' ' . $donorCode . ' ' . $donType),
+    ];
 }
 
 
