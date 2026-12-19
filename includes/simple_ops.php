@@ -2798,12 +2798,25 @@ function bbms_daily_report_ensure(): void
           `payment_mode` VARCHAR(40) NOT NULL DEFAULT 'Cash',
           `notes` VARCHAR(255) DEFAULT NULL,
           `status` ENUM('Deposited','Voided') NOT NULL DEFAULT 'Deposited',
+          `verified_by` INT UNSIGNED DEFAULT NULL,
+          `verified_by_name` VARCHAR(120) DEFAULT NULL,
+          `verified_at` DATETIME DEFAULT NULL,
           `created_by` INT UNSIGNED DEFAULT NULL,
           `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
           PRIMARY KEY (`id`),
           KEY `idx_owner_cash_date` (`handover_date`, `status`, `id`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
     );
+    $ochCols = array_column(db_fetch_all("SHOW COLUMNS FROM `owner_cash_handovers`"), 'Field');
+    if (!in_array('verified_by', $ochCols, true)) {
+        db()->query("ALTER TABLE `owner_cash_handovers` ADD COLUMN `verified_by` INT UNSIGNED DEFAULT NULL AFTER `status`");
+    }
+    if (!in_array('verified_by_name', $ochCols, true)) {
+        db()->query("ALTER TABLE `owner_cash_handovers` ADD COLUMN `verified_by_name` VARCHAR(120) DEFAULT NULL AFTER `verified_by`");
+    }
+    if (!in_array('verified_at', $ochCols, true)) {
+        db()->query("ALTER TABLE `owner_cash_handovers` ADD COLUMN `verified_at` DATETIME DEFAULT NULL AFTER `verified_by_name`");
+    }
 }
 
 /**
@@ -3198,10 +3211,15 @@ function bbms_get_daily_working_summary(
         $mvWindowSql = ($untilDt !== null && $untilDt !== '') ? "im.transaction_at BETWEEN ? AND ?" : "im.transaction_at >= ?";
         $mvWindowParams = ($untilDt !== null && $untilDt !== '') ? [$sinceDt, $endDt] : [$sinceDt];
         [$inWhereBase, $inParamsBase] = $buildTimeWhere('bu.collection_datetime', 'bu.created_at');
-        $inWhere = "bu.inventory_status != 'Testing Pending' AND (({$inWhereBase}) OR EXISTS (SELECT 1 FROM inventory_movements im WHERE im.blood_unit_id = bu.id AND im.to_status = 'Available' AND im.reference_type = 'pending_approval' AND {$mvWindowSql}))";
+        $inWhere = "bu.inventory_status != 'Testing Pending'
+                    AND NOT EXISTS (SELECT 1 FROM inventory_movements imr WHERE imr.blood_unit_id = bu.id AND imr.from_status = 'Testing Pending' AND imr.to_status = 'Discarded')
+                    AND (({$inWhereBase}) OR EXISTS (SELECT 1 FROM inventory_movements im WHERE im.blood_unit_id = bu.id AND im.to_status = 'Available' AND im.reference_type = 'pending_approval' AND {$mvWindowSql}))";
         $inParams = array_merge($inParamsBase, $mvWindowParams);
     } else {
-        [$inWhere, $inParams] = $buildTimeWhere('bu.collection_datetime', 'bu.created_at');
+        [$inWhereBase, $inParams] = $buildTimeWhere('bu.collection_datetime', 'bu.created_at');
+        $inWhere = "bu.inventory_status != 'Testing Pending'
+                    AND NOT EXISTS (SELECT 1 FROM inventory_movements imr WHERE imr.blood_unit_id = bu.id AND imr.from_status = 'Testing Pending' AND imr.to_status = 'Discarded')
+                    AND ({$inWhereBase})";
     }
     $inSql = "SELECT bu.id, bu.barcode, bu.confirmed_blood_group, bu.initial_blood_group, bu.inventory_status,
                      bu.is_quarantined, bu.expiry_date, bu.collection_datetime, bu.created_at, bu.notes,
@@ -3238,6 +3256,27 @@ function bbms_get_daily_working_summary(
     }
     $inSql .= " ORDER BY bu.id DESC";
     $stockInRows = db_fetch_all($inSql, $inParams);
+
+    // 2b. Stock Discards (from Ready / Available / Reserved / Quarantined inventory — excludes Pending Stock rejections never in Ready stock)
+    [$dscWhere, $dscParams] = $buildTimeWhere('im.transaction_at', 'im.transaction_at');
+    $dscSql = "SELECT im.id AS movement_id, im.blood_unit_id, im.from_status, im.transaction_at, im.reason, im.reference_code,
+                      bu.barcode, COALESCE(NULLIF(bu.confirmed_blood_group,''), bu.initial_blood_group) AS blood_group,
+                      bc.code AS comp_code, bc.short_code AS comp_short,
+                      COALESCE(u.full_name, 'Staff') AS staff_name
+               FROM inventory_movements im
+               INNER JOIN blood_units bu ON bu.id = im.blood_unit_id
+               INNER JOIN blood_components bc ON bc.id = bu.component_id
+               LEFT JOIN users u ON u.id = im.user_id
+               WHERE bu.is_deleted = 0
+                 AND im.to_status = 'Discarded'
+                 AND COALESCE(im.from_status, '') != 'Testing Pending'
+                 AND {$dscWhere}";
+    if ($staffUserId !== null && $staffUserId > 0) {
+        $dscSql .= " AND im.user_id = ?";
+        $dscParams[] = $staffUserId;
+    }
+    $dscSql .= " ORDER BY im.id DESC";
+    $discardRows = db_fetch_all($dscSql, $dscParams);
 
     // 3. Payments Collected (Cash, Bank, Refunds - includes Sales, Separation Fees & Due/Khata collections)
     [$payWhere, $payParams] = $buildTimeWhere('py.payment_date', 'py.created_at');
@@ -3320,6 +3359,7 @@ function bbms_get_daily_working_summary(
         'bags_in_separation' => 0,
         'bags_in_pending' => 0,
         'bags_out' => 0,
+        'bags_discarded' => 0,
         'out_tx_count' => count($stockOutRows),
         'sales_billed' => 0.0,
         'cash_in' => 0.0,
@@ -3339,10 +3379,10 @@ function bbms_get_daily_working_summary(
 
     $groupMovement = [];
     foreach (get_blood_groups() as $g) {
-        $groupMovement[$g] = ['in' => 0, 'out' => 0];
+        $groupMovement[$g] = ['in' => 0, 'out' => 0, 'discard' => 0];
     }
-    $groupMovement['FFP'] = ['in' => 0, 'out' => 0];
-    $groupMovement['SEPARATION_ONLY'] = ['in' => 0, 'out' => 0];
+    $groupMovement['FFP'] = ['in' => 0, 'out' => 0, 'discard' => 0];
+    $groupMovement['SEPARATION_ONLY'] = ['in' => 0, 'out' => 0, 'discard' => 0];
 
     foreach ($stockInRows as $si) {
         $bg = $si['confirmed_blood_group'] ?: $si['initial_blood_group'];
@@ -3375,6 +3415,16 @@ function bbms_get_daily_working_summary(
             $groupMovement['FFP']['out'] += $qty;
         } elseif (isset($groupMovement[$ob['bg']])) {
             $groupMovement[$ob['bg']]['out'] += $qty;
+        }
+    }
+
+    foreach ($discardRows as $dr) {
+        $totals['bags_discarded']++;
+        $dBg = (string)$dr['blood_group'];
+        if ($dr['comp_code'] === 'FFP' || $dBg === 'FFP') {
+            $groupMovement['FFP']['discard']++;
+        } elseif (isset($groupMovement[$dBg])) {
+            $groupMovement[$dBg]['discard']++;
         }
     }
 
@@ -3456,6 +3506,7 @@ function bbms_get_daily_working_summary(
         'stock_out_rows' => $stockOutRows,
         'direct_bleed_rows' => $directBleedRows,
         'stock_in_rows' => $stockInRows,
+        'discard_rows' => $discardRows,
         'payment_rows' => $paymentRows,
         'receivable_due_rows' => $receivableDueRows,
         'expense_rows' => $expenseRows,
@@ -3709,6 +3760,29 @@ function bbms_build_shift_chronological_log(array $summary): array
             'amount_due' => 0.0,
             'pay_mode' => $si['inventory_status'],
             'staff' => $si['staff_name'] ?? 'Staff',
+        ];
+    }
+
+    foreach ($summary['discard_rows'] ?? [] as $dr) {
+        $dBag = bbms_display_bag_no((string)$dr['barcode']) ?: '—';
+        $dBg = (string)$dr['blood_group'];
+        $rows[] = [
+            'sort_dt' => $dr['transaction_at'],
+            'type' => 'DSC',
+            'badge_cls' => 'bg-dark text-white',
+            'type_label' => 'Discard (-)',
+            'ref' => $dr['reference_code'] ?: $dBag,
+            'sub_ref' => $dr['comp_short'] ?? 'WB',
+            'party' => 'Stock Discard',
+            'party_sub' => (string)($dr['reason'] ?: 'Discarded from Ready Stock'),
+            'bag_detail' => format_blood_group($dBg) . ' (' . ($dr['comp_short'] ?? 'WB') . ') • Bag: ' . $dBag,
+            'donor' => '—',
+            'consumables' => '—',
+            'amount_total' => 0.0,
+            'amount_paid' => 0.0,
+            'amount_due' => 0.0,
+            'pay_mode' => 'Discarded',
+            'staff' => $dr['staff_name'] ?? 'Staff',
         ];
     }
 
@@ -5231,13 +5305,15 @@ function bbms_resolve_window_stock_snaps(
                 foreach (get_blood_groups() as $bg) {
                     $aIn = (int)($afterGm[$bg]['in'] ?? 0);
                     $aOut = (int)($afterGm[$bg]['out'] ?? 0);
-                    $val = max(0, (int)($stockNow['groups'][$bg] ?? 0) - $aIn + $aOut);
+                    $aDisc = (int)($afterGm[$bg]['discard'] ?? 0);
+                    $val = max(0, (int)($stockNow['groups'][$bg] ?? 0) - $aIn + $aOut + $aDisc);
                     $closeSnap['groups'][$bg] = $val;
                     $sumReady += $val;
                 }
                 $aFfpIn = (int)($afterGm['FFP']['in'] ?? 0);
                 $aFfpOut = (int)($afterGm['FFP']['out'] ?? 0);
-                $closeSnap['ffp'] = max(0, (int)($stockNow['ffp'] ?? 0) - $aFfpIn + $aFfpOut);
+                $aFfpDisc = (int)($afterGm['FFP']['discard'] ?? 0);
+                $closeSnap['ffp'] = max(0, (int)($stockNow['ffp'] ?? 0) - $aFfpIn + $aFfpOut + $aFfpDisc);
                 $closeSnap['total_ready'] = $sumReady + $closeSnap['ffp'];
             }
         }
@@ -5250,13 +5326,15 @@ function bbms_resolve_window_stock_snaps(
             foreach (get_blood_groups() as $bg) {
                 $wIn = (int)($groupMovement[$bg]['in'] ?? 0);
                 $wOut = (int)($groupMovement[$bg]['out'] ?? 0);
-                $val = max(0, (int)($closeSnap['groups'][$bg] ?? 0) - $wIn + $wOut);
+                $wDisc = (int)($groupMovement[$bg]['discard'] ?? 0);
+                $val = max(0, (int)($closeSnap['groups'][$bg] ?? 0) - $wIn + $wOut + $wDisc);
                 $openSnap['groups'][$bg] = $val;
                 $sumOpenReady += $val;
             }
             $wFfpIn = (int)($groupMovement['FFP']['in'] ?? 0);
             $wFfpOut = (int)($groupMovement['FFP']['out'] ?? 0);
-            $openSnap['ffp'] = max(0, (int)($closeSnap['ffp'] ?? 0) - $wFfpIn + $wFfpOut);
+            $wFfpDisc = (int)($groupMovement['FFP']['discard'] ?? 0);
+            $openSnap['ffp'] = max(0, (int)($closeSnap['ffp'] ?? 0) - $wFfpIn + $wFfpOut + $wFfpDisc);
             $openSnap['total_ready'] = $sumOpenReady + $openSnap['ffp'];
         }
     }
@@ -5560,18 +5638,51 @@ function bbms_record_owner_cash_handover(
         $staff = (string)(current_user()['full_name'] ?? 'Counter Staff');
     }
 
+    $isOwnerAdmin = (function_exists('is_admin') && is_admin());
+    $verBy = $isOwnerAdmin ? ($uid ?: null) : null;
+    $verName = $isOwnerAdmin ? ($staff ?: 'Doctor Sahib') : null;
+    $verAtSql = $isOwnerAdmin ? 'NOW()' : 'NULL';
+
     $id = db_insert(
-        "INSERT INTO owner_cash_handovers (handover_code, handover_date, handover_datetime, shift_id, from_user_id, from_staff_name, to_recipient, amount, payment_mode, notes, status, created_by)
-         VALUES (?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, 'Deposited', ?)",
-        [$code, $today, $shiftId ?: null, $uid ?: null, $staff ?: 'Counter Staff', $recipient, $amt, $mode, mb_substr(trim($notes), 0, 250), $uid ?: null]
+        "INSERT INTO owner_cash_handovers (handover_code, handover_date, handover_datetime, shift_id, from_user_id, from_staff_name, to_recipient, amount, payment_mode, notes, status, verified_by, verified_by_name, verified_at, created_by)
+         VALUES (?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, 'Deposited', ?, ?, {$verAtSql}, ?)",
+        [$code, $today, $shiftId ?: null, $uid ?: null, $staff ?: 'Counter Staff', $recipient, $amt, $mode, mb_substr(trim($notes), 0, 250), $verBy, $verName, $uid ?: null]
     );
     audit_log('OWNER_CASH_HANDOVER', 'finance', $id, $code, null, [
         'from' => $staff,
         'to' => $recipient,
         'amount' => $amt,
         'mode' => $mode,
+        'verified_immediately' => $isOwnerAdmin,
     ]);
     return db_fetch_one("SELECT * FROM owner_cash_handovers WHERE id = ?", [$id], 'i') ?: ['id' => $id, 'handover_code' => $code, 'amount' => $amt];
+}
+
+function bbms_verify_owner_cash_handover(int $id, int $uid, string $verifierName = ''): array
+{
+    bbms_daily_report_ensure();
+    if (!function_exists('is_admin') || !is_admin()) {
+        throw new RuntimeException('Only Doctor Sahib / Administrator login can confirm cash receipt.');
+    }
+    $row = db_fetch_one("SELECT * FROM owner_cash_handovers WHERE id = ? AND status = 'Deposited'", [$id], 'i');
+    if (!$row) {
+        throw new RuntimeException('Handover record not found.');
+    }
+    $vName = trim($verifierName);
+    if ($vName === '' && function_exists('current_user') && current_user()) {
+        $vName = (string)(current_user()['full_name'] ?? 'Doctor Sahib (Admin)');
+    }
+    db_exec(
+        "UPDATE owner_cash_handovers SET verified_by = ?, verified_by_name = ?, verified_at = NOW() WHERE id = ?",
+        [$uid, $vName ?: 'Doctor Sahib', $id],
+        'isi'
+    );
+    audit_log('OWNER_CASH_VERIFIED', 'finance', $id, (string)$row['handover_code'], null, [
+        'amount' => (float)$row['amount'],
+        'from' => $row['from_staff_name'],
+        'verified_by' => $vName,
+    ]);
+    return db_fetch_one("SELECT * FROM owner_cash_handovers WHERE id = ?", [$id], 'i') ?: $row;
 }
 
 function bbms_void_owner_cash_handover(int $id, int $uid): void
@@ -5605,6 +5716,9 @@ function bbms_get_owner_cash_summary(string $dateYmd = ''): array
         [$d],
         's'
     );
+    $recentAllDeposits = db_fetch_all(
+        "SELECT * FROM owner_cash_handovers WHERE status = 'Deposited' ORDER BY id DESC LIMIT 20"
+    );
     $closedShiftCash = 0.0;
     foreach ($shifts as $sh) {
         if (($sh['status'] ?? '') === 'Closed') {
@@ -5621,17 +5735,20 @@ function bbms_get_owner_cash_summary(string $dateYmd = ''): array
         }
     }
     $allTimeOwnerCash = (float)db_fetch_val("SELECT COALESCE(SUM(amount), 0) FROM owner_cash_handovers WHERE status = 'Deposited' AND payment_mode = 'Cash'");
+    $allTimeOwnerVerified = (float)db_fetch_val("SELECT COALESCE(SUM(amount), 0) FROM owner_cash_handovers WHERE status = 'Deposited' AND verified_at IS NOT NULL");
     $allTimeOwnerTotal = (float)db_fetch_val("SELECT COALESCE(SUM(amount), 0) FROM owner_cash_handovers WHERE status = 'Deposited'");
 
     return [
         'date' => $d,
         'shifts' => $shifts,
         'deposits' => $deposits,
+        'recent_deposits' => $recentAllDeposits,
         'closed_shift_cash' => round($closedShiftCash, 2),
         'deposited_cash_day' => round($depositedCashDay, 2),
         'deposited_bank_day' => round($depositedBankDay, 2),
         'deposited_total_day' => round($depositedCashDay + $depositedBankDay, 2),
         'all_time_cash' => round($allTimeOwnerCash, 2),
+        'all_time_verified' => round($allTimeOwnerVerified, 2),
         'all_time_total' => round($allTimeOwnerTotal, 2),
     ];
 }

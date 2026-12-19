@@ -218,8 +218,8 @@ include __DIR__ . '/../includes/layout_start.php';
     <div class="col-12">
         <div class="bbms-card">
             <div class="bbms-card-header py-1 px-2 small fw-bold bg-light">
-                <span><i class="bi bi-droplet-half text-danger me-1"></i>1. Blood Stock Balance (Opening &rarr; In / Out &rarr; Closing Ready)</span>
-                <span class="badge bg-dark">Open: <?= (int)($openSnap['total_ready'] ?? 0) ?> &bull; Ready: <?= (int)($closeSnap['total_ready'] ?? 0) ?></span>
+                <span><i class="bi bi-droplet-half text-danger me-1"></i>1. Blood Stock Balance (Opening &rarr; In / Out / Discard &rarr; Closing Ready)</span>
+                <span class="badge bg-dark">Open: <?= (int)($openSnap['total_ready'] ?? 0) ?><?= (int)($totals['bags_discarded'] ?? 0) > 0 ? (' &bull; Discard: ' . (int)$totals['bags_discarded']) : '' ?> &bull; Ready: <?= (int)($closeSnap['total_ready'] ?? 0) ?></span>
             </div>
             <div class="table-responsive">
                 <table class="table table-sm table-bordered text-center align-middle mb-0 small" id="ssStockTable" data-no-sort="1">
@@ -251,6 +251,13 @@ include __DIR__ . '/../includes/layout_start.php';
                             <?php $ffpOut = (int)($summary['group_movement']['FFP']['out'] ?? 0); ?>
                             <td><?= $ffpOut > 0 ? '-' . $ffpOut : '0' ?></td>
                             <td class="fw-bold"><?= (int)$totals['bags_out'] > 0 ? '-' . (int)$totals['bags_out'] : '0' ?></td>
+                        </tr>
+                        <tr class="text-secondary">
+                            <td class="fw-semibold text-start">Discard (-)</td>
+                            <?php foreach (get_blood_groups() as $bg): $dv = (int)($summary['group_movement'][$bg]['discard'] ?? 0); ?><td><?= $dv > 0 ? '-' . $dv : '0' ?></td><?php endforeach; ?>
+                            <?php $ffpDisc = (int)($summary['group_movement']['FFP']['discard'] ?? 0); ?>
+                            <td><?= $ffpDisc > 0 ? '-' . $ffpDisc : '0' ?></td>
+                            <td class="fw-bold"><?= (int)($totals['bags_discarded'] ?? 0) > 0 ? '-' . (int)$totals['bags_discarded'] : '0' ?></td>
                         </tr>
                         <tr class="table-success fw-bold">
                             <td class="text-start">Ready / Close</td>
@@ -377,11 +384,11 @@ include __DIR__ . '/../includes/layout_start.php';
                     </tr>
                     <tr>
                         <td class="text-muted">Receivable Due (لینے ہیں)</td>
-                        <td class="text-end fw-bold text-primary"><?= format_money($totals['receivable_due']) ?></td>
+                        <td class="text-end fw-bold khata-rec"><?= format_money($totals['receivable_due']) ?></td>
                     </tr>
                     <tr>
                         <td class="text-muted">Payable Due (دینے ہیں)</td>
-                        <td class="text-end fw-bold text-danger"><?= format_money($totals['payable_due']) ?></td>
+                        <td class="text-end fw-bold khata-pay"><?= format_money($totals['payable_due']) ?></td>
                     </tr>
                     <tr>
                         <td class="text-muted">Online / Bank In (آن لائن وصولی)</td>

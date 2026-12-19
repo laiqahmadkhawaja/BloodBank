@@ -455,18 +455,25 @@ if ($actionMode === 'new' || ($actionMode === 'edit' && $editId > 0)) {
     exit;
 }
 
-// Donor Search & Listing
+// Donor Search & Listing (default shows real Blood Donors only; purchase/separation vendor entries hidden unless toggled)
 $q = trim((string)($_GET['q'] ?? ''));
 $bgFilter = trim((string)($_GET['blood_group'] ?? ''));
 $statusFilter = trim((string)($_GET['status'] ?? ''));
 $cityFilter = trim((string)($_GET['city'] ?? ''));
+$includeSuppliers = (($_GET['include_suppliers'] ?? '0') === '1');
+$showAdvDonor = ($bgFilter !== '' || $statusFilter !== '' || $cityFilter !== '' || $includeSuppliers);
 
 $where = ["d.is_deleted = 0"];
 $params = [];
+if (!$includeSuppliers) {
+    $where[] = "d.donor_type NOT IN ('External Purchase', 'Separation Only')";
+    $where[] = "COALESCE(d.mobile, '') NOT LIKE 'SUP-%'";
+    $where[] = "COALESCE(d.full_name, '') NOT LIKE 'Separation Service%'";
+}
 if ($q !== '') {
-    $where[] = "(d.donor_code LIKE ? OR d.full_name LIKE ? OR d.mobile LIKE ? OR d.cnic LIKE ? OR EXISTS (SELECT 1 FROM donations dn WHERE dn.donor_id = d.id AND dn.donation_code LIKE ?))";
+    $where[] = "(d.donor_code LIKE ? OR d.full_name LIKE ? OR d.mobile LIKE ? OR d.cnic LIKE ? OR d.city LIKE ? OR EXISTS (SELECT 1 FROM donations dn WHERE dn.donor_id = d.id AND dn.donation_code LIKE ?))";
     $like = '%' . $q . '%';
-    array_push($params, $like, $like, $like, $like, $like);
+    array_push($params, $like, $like, $like, $like, $like, $like);
 }
 if ($bgFilter !== '') {
     $where[] = "d.blood_group = ?";
@@ -489,60 +496,82 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
 }
 
 $total = (int)db_fetch_val("SELECT COUNT(*) FROM donors d WHERE {$whereSql}", $params);
-$pg = paginate_params($total, 20);
+$pg = paginate_params($total, 25);
 $donors = db_fetch_all("SELECT d.* FROM donors d WHERE {$whereSql} ORDER BY d.id DESC LIMIT {$pg['per_page']} OFFSET {$pg['offset']}", $params);
 
-$page_title = 'Donor Registry';
-$page_subtitle = 'Searchable donor master database with duplicate prevention and eligibility tracking';
-$breadcrumbs = [['label' => 'Donor Operations'], ['label' => 'Donors']];
-$page_actions = '';
-if (has_perm('donors.export')) {
-    $page_actions .= '<a href="' . e(url('pages/donors.php?' . http_build_query(array_merge($_GET, ['export' => 'csv'])))) . '" class="btn btn-sm btn-outline-success"><i class="bi bi-download me-1"></i>CSV</a>';
+$isSimple = is_simple_mode();
+$page_title = 'Donors List (خون عطیہ کنندگان)';
+$page_subtitle = $includeSuppliers ? 'Showing all records including purchase & separation vendor logs' : 'Clean list of registered & walk-in blood donors (purchase suppliers hidden)';
+$breadcrumbs = [['label' => 'Donor Operations'], ['label' => 'Donors List']];
+$page_actions = '<div class="d-flex gap-2 flex-wrap">';
+if (has_perm('donations.create')) {
+    $page_actions .= '<a href="' . e(url('pages/quick_donate.php')) . '" class="btn btn-sm btn-blood fw-semibold"><i class="bi bi-heart-pulse me-1"></i>New Donor Entry</a>';
 }
-if (has_perm('donors.create')) {
-    $page_actions .= '<a href="' . e(url('pages/donors.php?action=new')) . '" class="btn btn-sm btn-blood"><i class="bi bi-person-plus me-1"></i>Register Donor</a>';
-}
+$page_actions .= '<button type="button" class="btn btn-sm btn-outline-secondary" data-bs-toggle="collapse" data-bs-target="#donorAdvPanel"><i class="bi bi-sliders me-1"></i>More Filters / Tools</button>';
+$page_actions .= '</div>';
 include __DIR__ . '/../includes/layout_start.php';
 ?>
 
 <div class="bbms-card p-3 mb-3">
-    <form method="get" class="row g-2 align-items-end">
-        <div class="col-md-4">
-            <label class="form-label small fw-semibold">Search (ID, Name, Mobile, CNIC, Donation #)</label>
-            <input type="text" name="q" class="form-control form-control-sm" value="<?= e($q) ?>" placeholder="DNR-2026..., 0300..., name...">
+    <form method="get" class="d-flex gap-2 align-items-center flex-wrap">
+        <div class="flex-grow-1" style="min-width:240px;">
+            <input type="text" name="q" class="form-control form-control-sm" value="<?= e($q) ?>" placeholder="Search Donor by Name, Mobile, Donor ID, City, or CNIC...">
         </div>
-        <div class="col-md-2">
-            <label class="form-label small fw-semibold">Blood Group</label>
-            <select name="blood_group" class="form-select form-select-sm">
-                <option value="">All</option>
-                <?php foreach ($bloodGroups as $bg): ?>
-                <option value="<?= e($bg) ?>" <?= $bgFilter === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option>
-                <?php endforeach; ?>
-            </select>
-        </div>
-        <div class="col-md-2">
-            <label class="form-label small fw-semibold">Status</label>
-            <select name="status" class="form-select form-select-sm">
-                <option value="">All</option>
-                <?php foreach (['Active', 'Deferred', 'Permanently Deferred'] as $st): ?>
-                <option value="<?= $st ?>" <?= $statusFilter === $st ? 'selected' : '' ?>><?= $st ?></option>
-                <?php endforeach; ?>
-            </select>
-        </div>
-        <div class="col-md-2">
-            <label class="form-label small fw-semibold">City</label>
-            <input type="text" name="city" class="form-control form-control-sm" value="<?= e($cityFilter) ?>">
-        </div>
-        <div class="col-md-2 d-flex gap-1">
-            <button type="submit" class="btn btn-sm btn-blood flex-fill">Search</button>
-            <a href="<?= e(url('pages/donors.php')) ?>" class="btn btn-sm btn-outline-secondary">Reset</a>
-        </div>
+        <?php if ($includeSuppliers): ?><input type="hidden" name="include_suppliers" value="1"><?php endif; ?>
+        <button type="submit" class="btn btn-sm btn-blood px-3 fw-semibold"><i class="bi bi-search me-1"></i>Search</button>
+        <?php if ($q !== '' || $showAdvDonor): ?>
+        <a href="<?= e(url('pages/donors.php')) ?>" class="btn btn-sm btn-outline-secondary">Reset</a>
+        <?php endif; ?>
+        <span class="badge bg-light text-dark border ms-auto"><?= $total ?> Donor(s)</span>
     </form>
+
+    <div class="collapse <?= $showAdvDonor ? 'show' : '' ?> mt-3 pt-3 border-top" id="donorAdvPanel">
+        <form method="get" class="row g-2 align-items-end">
+            <input type="hidden" name="q" value="<?= e($q) ?>">
+            <div class="col-6 col-md-2">
+                <label class="form-label small fw-semibold mb-1">Blood Group</label>
+                <select name="blood_group" class="form-select form-select-sm" data-no-search="1">
+                    <option value="">All Groups</option>
+                    <?php foreach ($bloodGroups as $bg): ?>
+                    <option value="<?= e($bg) ?>" <?= $bgFilter === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="col-6 col-md-2">
+                <label class="form-label small fw-semibold mb-1">Status</label>
+                <select name="status" class="form-select form-select-sm" data-no-search="1">
+                    <option value="">All Status</option>
+                    <?php foreach (['Active', 'Deferred', 'Permanently Deferred'] as $st): ?>
+                    <option value="<?= $st ?>" <?= $statusFilter === $st ? 'selected' : '' ?>><?= $st ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="col-6 col-md-2">
+                <label class="form-label small fw-semibold mb-1">City</label>
+                <input type="text" name="city" class="form-control form-control-sm" value="<?= e($cityFilter) ?>" placeholder="City...">
+            </div>
+            <div class="col-6 col-md-3">
+                <div class="form-check form-switch mb-1">
+                    <input class="form-check-input" type="checkbox" name="include_suppliers" value="1" id="chkIncSup" <?= $includeSuppliers ? 'checked' : '' ?>>
+                    <label class="form-check-label small" for="chkIncSup">Include Purchase / Separation Logs</label>
+                </div>
+            </div>
+            <div class="col-12 col-md-3 d-flex gap-1 justify-content-md-end">
+                <button type="submit" class="btn btn-sm btn-dark">Apply</button>
+                <?php if (has_perm('donors.export')): ?>
+                <a href="<?= e(url('pages/donors.php?' . http_build_query(array_merge($_GET, ['export' => 'csv'])))) ?>" class="btn btn-sm btn-outline-success"><i class="bi bi-download me-1"></i>CSV</a>
+                <?php endif; ?>
+                <?php if (has_perm('donors.create')): ?>
+                <a href="<?= e(url('pages/donors.php?action=new')) ?>" class="btn btn-sm btn-outline-primary"><i class="bi bi-person-plus"></i> Full Form</a>
+                <?php endif; ?>
+            </div>
+        </form>
+    </div>
 </div>
 
 <div class="bbms-card">
     <div class="table-responsive">
-        <table class="table table-hover align-middle mb-0 small">
+        <table class="table table-hover align-middle mb-0" style="font-size:0.9rem;">
             <thead>
                 <tr>
                     <th>Donor ID</th>
@@ -557,18 +586,18 @@ include __DIR__ . '/../includes/layout_start.php';
             </thead>
             <tbody>
             <?php if (empty($donors)): ?>
-                <tr><td colspan="8" class="text-center text-muted py-4">No donor records found.</td></tr>
+                <tr><td colspan="8" class="text-center text-muted py-4">No blood donor records found.</td></tr>
             <?php else: foreach ($donors as $d): ?>
                 <tr>
                     <td><a href="<?= e(url('pages/donors.php?view=' . $d['id'])) ?>" class="fw-bold text-decoration-none"><?= e($d['donor_code']) ?></a></td>
                     <td>
                         <div class="fw-semibold"><?= e($d['full_name']) ?></div>
-                        <div class="text-muted"><?= e($d['mobile']) ?><?= $d['cnic'] ? ' &bull; ' . e($d['cnic']) : '' ?></div>
+                        <div class="text-muted small"><?= e($d['mobile']) ?><?= $d['cnic'] ? ' &bull; ' . e($d['cnic']) : '' ?></div>
                     </td>
                     <td><?= e($d['city']) ?></td>
                     <td><?= blood_group_badge($d['blood_group']) ?></td>
-                    <td><span class="fw-semibold"><?= (int)$d['total_donations'] ?></span> <span class="text-muted">(<?= e($d['donor_type']) ?>)</span></td>
-                    <td>
+                    <td><span class="fw-semibold"><?= (int)$d['total_donations'] ?></span> <span class="text-muted small">(<?= e($d['donor_type']) ?>)</span></td>
+                    <td class="small">
                         <div>Last: <?= format_date($d['last_donation_date']) ?></div>
                         <div class="text-muted">Next: <?= format_date($d['next_eligible_date']) ?></div>
                     </td>
@@ -579,7 +608,7 @@ include __DIR__ . '/../includes/layout_start.php';
                             <?php if (has_perm('donations.create') && $d['status'] === 'Active'): ?>
                             <a href="<?= e(url('pages/quick_donate.php?donor_id=' . $d['id'])) ?>" class="btn btn-sm btn-outline-danger">Donate</a>
                             <?php endif; ?>
-                            <?php if (has_perm('donor_screening.create')): ?>
+                            <?php if (!$isSimple && has_perm('donor_screening.create')): ?>
                             <a href="<?= e(url('pages/donor_screening.php?donor_id=' . $d['id'])) ?>" class="btn btn-sm btn-outline-primary">Screen</a>
                             <?php endif; ?>
                             <?php if (has_perm('donors.delete')): ?>

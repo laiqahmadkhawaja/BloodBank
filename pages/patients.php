@@ -164,142 +164,205 @@ if ($viewId > 0) {
 
 $editPat = isset($_GET['edit']) ? db_fetch_one("SELECT * FROM patients WHERE id = ? AND is_deleted = 0", [(int)$_GET['edit']], 'i') : null;
 $q = trim((string)($_GET['q'] ?? ''));
-$where = "p.is_deleted = 0" . ($q !== '' ? " AND (p.patient_code LIKE ? OR p.full_name LIKE ? OR p.mr_number LIKE ?)" : "");
-$params = $q !== '' ? ['%' . $q . '%', '%' . $q . '%', '%' . $q . '%'] : [];
+$showAllPatients = (($_GET['show'] ?? '') === 'all');
+$whereParts = ["p.is_deleted = 0"];
+$params = [];
+if (!$showAllPatients) {
+    // Show actual Blood Bank patients who received blood / crossmatch / separation service (hide pure hospital/empty placeholders)
+    $whereParts[] = "(EXISTS (SELECT 1 FROM blood_issues bi WHERE bi.patient_id = p.id AND bi.status != 'Voided') OR COALESCE(p.mr_number, '') != '')";
+}
+if ($q !== '') {
+    $whereParts[] = "(p.patient_code LIKE ? OR p.full_name LIKE ? OR p.mr_number LIKE ? OR COALESCE(p.contact_phone,'') LIKE ? OR COALESCE(h.hospital_name,'') LIKE ?
+                      OR EXISTS (SELECT 1 FROM blood_issues bi2 LEFT JOIN blood_issue_items bii2 ON bii2.issue_id = bi2.id WHERE bi2.patient_id = p.id AND bi2.status != 'Voided' AND (bii2.unit_barcode LIKE ? OR DATE_FORMAT(bi2.issue_datetime, '%d/%m/%Y') LIKE ? OR bi2.voucher_number LIKE ?)))";
+    $like = '%' . $q . '%';
+    array_push($params, $like, $like, $like, $like, $like, $like, $like, $like);
+}
+$where = implode(' AND ', $whereParts);
 $patients = db_fetch_all(
-    "SELECT p.*, h.hospital_name FROM patients p LEFT JOIN hospitals h ON h.id = p.hospital_id WHERE {$where} ORDER BY p.id DESC LIMIT 60",
+    "SELECT p.*, h.hospital_name,
+            (SELECT COUNT(DISTINCT bi.id) FROM blood_issues bi WHERE bi.patient_id = p.id AND bi.status != 'Voided') AS issue_count,
+            (SELECT MAX(bi.issue_datetime) FROM blood_issues bi WHERE bi.patient_id = p.id AND bi.status != 'Voided') AS last_issue_dt,
+            (SELECT GROUP_CONCAT(CONCAT(COALESCE(NULLIF(bii.unit_barcode,''),'NoBag'), ' (', bii.blood_group, ' ', bc.short_code, ')') ORDER BY bii.id DESC SEPARATOR ', ')
+             FROM blood_issues bi
+             INNER JOIN blood_issue_items bii ON bii.issue_id = bi.id
+             INNER JOIN blood_components bc ON bc.id = bii.component_id
+             WHERE bi.patient_id = p.id AND bi.status != 'Voided') AS issued_units_txt
+     FROM patients p
+     LEFT JOIN hospitals h ON h.id = p.hospital_id
+     WHERE {$where}
+     ORDER BY COALESCE(last_issue_dt, p.created_at) DESC, p.id DESC
+     LIMIT 100",
     $params
 );
 
-$page_title = 'Patient Management';
-$page_subtitle = 'Register patients requiring blood components and track cross-match & transfusion history';
-$breadcrumbs = [['label' => 'Hospital Operations'], ['label' => 'Patients']];
+$canForm = has_any_perm(['patients.create', 'patients.edit']);
+$openFormPanel = ($editPat !== null);
+$page_title = 'Patients List (بلڈ وصول کنندہ مریض)';
+$page_subtitle = 'Search patients with their Blood Group, Hospital, Issued Units & Dates';
+$breadcrumbs = [['label' => 'Hospital Operations'], ['label' => 'Patients List']];
+$page_actions = '<div class="d-flex gap-2 flex-wrap">';
+if (has_perm('issues.view')) {
+    $page_actions .= '<a href="' . e(url('pages/quick_issue.php')) . '" class="btn btn-sm btn-blood fw-semibold"><i class="bi bi-droplet-half me-1"></i>Patient Issue &amp; Report</a>';
+}
+if ($canForm) {
+    $page_actions .= '<button type="button" class="btn btn-sm btn-outline-secondary" data-bs-toggle="collapse" data-bs-target="#patRegisterPanel"><i class="bi bi-person-plus me-1"></i>Register / Edit Patient</button>';
+}
+$page_actions .= '</div>';
 include __DIR__ . '/../includes/layout_start.php';
 ?>
 
-<div class="row g-3">
-    <?php if (has_any_perm(['patients.create', 'patients.edit'])): ?>
-    <div class="col-lg-4">
-        <div class="bbms-card p-3">
-            <h2 class="h6 fw-bold mb-3"><?= $editPat ? 'Edit Patient: ' . e($editPat['patient_code']) : 'Register Patient' ?></h2>
-            <form method="post">
-                <?= csrf_field() ?>
-                <input type="hidden" name="action" value="save_patient">
-                <input type="hidden" name="patient_id" value="<?= (int)($editPat['id'] ?? 0) ?>">
-                <div class="mb-2">
-                    <label class="form-label small fw-semibold">Patient Full Name *</label>
-                    <input type="text" name="full_name" class="form-control form-control-sm" required value="<?= e($editPat['full_name'] ?? '') ?>">
-                </div>
-                <div class="row g-2 mb-2">
-                    <div class="col-6">
-                        <label class="form-label small fw-semibold">MR / Hospital Reg #</label>
-                        <input type="text" name="mr_number" class="form-control form-control-sm" value="<?= e($editPat['mr_number'] ?? '') ?>">
-                    </div>
-                    <div class="col-6">
-                        <label class="form-label small fw-semibold">Blood Group *</label>
-                        <select name="blood_group" class="form-select form-select-sm" required>
-                            <option value="">Select</option>
-                            <?php foreach ($bloodGroups as $bg): ?>
-                            <option value="<?= e($bg) ?>" <?= ($editPat['blood_group'] ?? '') === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option>
-                            <?php endforeach; ?>
-                        </select>
-                    </div>
-                </div>
-                <div class="row g-2 mb-2">
-                    <div class="col-4">
-                        <label class="form-label small fw-semibold">Gender</label>
-                        <select name="gender" class="form-select form-select-sm">
-                            <?php foreach (['Male', 'Female', 'Other'] as $g): ?>
-                            <option value="<?= $g ?>" <?= ($editPat['gender'] ?? 'Male') === $g ? 'selected' : '' ?>><?= $g ?></option>
-                            <?php endforeach; ?>
-                        </select>
-                    </div>
-                    <div class="col-5">
-                        <label class="form-label small fw-semibold">DOB</label>
-                        <input type="date" name="dob" class="form-control form-control-sm" value="<?= e($editPat['dob'] ?? '') ?>">
-                    </div>
-                    <div class="col-3">
-                        <label class="form-label small fw-semibold">Age</label>
-                        <input type="number" name="age_years" class="form-control form-control-sm" value="<?= e($editPat['age_years'] ?? '') ?>">
-                    </div>
-                </div>
-                <div class="mb-2">
-                    <label class="form-label small fw-semibold">Hospital</label>
-                    <select name="hospital_id" class="form-select form-select-sm">
-                        <option value="">-- Individual / Walk-in --</option>
-                        <?php foreach ($hospitals as $h): ?>
-                        <option value="<?= (int)$h['id'] ?>" <?= (int)($editPat['hospital_id'] ?? 0) === (int)$h['id'] ? 'selected' : '' ?>><?= e($h['hospital_name']) ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                </div>
-                <div class="row g-2 mb-2">
-                    <div class="col-6"><label class="form-label small fw-semibold">Ward</label><input type="text" name="ward" class="form-control form-control-sm" value="<?= e($editPat['ward'] ?? '') ?>"></div>
-                    <div class="col-6"><label class="form-label small fw-semibold">Bed #</label><input type="text" name="bed_number" class="form-control form-control-sm" value="<?= e($editPat['bed_number'] ?? '') ?>"></div>
-                </div>
-                <div class="row g-2 mb-2">
-                    <div class="col-6"><label class="form-label small fw-semibold">Consultant</label><input type="text" name="consultant_name" class="form-control form-control-sm" value="<?= e($editPat['consultant_name'] ?? '') ?>"></div>
-                    <div class="col-6"><label class="form-label small fw-semibold">Contact Phone</label><input type="text" name="contact_phone" class="form-control form-control-sm" value="<?= e($editPat['contact_phone'] ?? '') ?>"></div>
-                </div>
-                <?php if ($canRestricted): ?>
-                <div class="mb-2">
-                    <label class="form-label small fw-semibold text-danger">Clinical Diagnosis / Indication (Restricted)</label>
-                    <textarea name="diagnosis" class="form-control form-control-sm" rows="2"><?= e($editPat['diagnosis'] ?? '') ?></textarea>
-                </div>
-                <?php endif; ?>
-                <div class="mb-3">
-                    <label class="form-label small fw-semibold">Status</label>
-                    <select name="status" class="form-select form-select-sm">
-                        <?php foreach (['Active', 'Discharged', 'Deceased'] as $st): ?>
-                        <option value="<?= $st ?>" <?= ($editPat['status'] ?? 'Active') === $st ? 'selected' : '' ?>><?= $st ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                </div>
-                <div class="d-flex gap-2">
-                    <button type="submit" class="btn btn-sm btn-blood flex-fill"><?= $editPat ? 'Update Patient' : 'Register Patient' ?></button>
-                    <?php if ($editPat): ?><a href="<?= e(url('pages/patients.php')) ?>" class="btn btn-sm btn-outline-secondary">Cancel</a><?php endif; ?>
-                </div>
-            </form>
+<div class="bbms-card p-3 mb-3">
+    <form method="get" class="d-flex gap-2 align-items-center flex-wrap">
+        <div class="flex-grow-1" style="min-width:250px;">
+            <input type="text" name="q" class="form-control form-control-sm" value="<?= e($q) ?>" placeholder="Search Patient by Name, Phone, Hospital, Bag #, Voucher, or Date (DD/MM/YYYY)...">
         </div>
-    </div>
-    <?php endif; ?>
+        <?php if ($showAllPatients): ?><input type="hidden" name="show" value="all"><?php endif; ?>
+        <button type="submit" class="btn btn-sm btn-blood px-3 fw-semibold"><i class="bi bi-search me-1"></i>Search</button>
+        <a href="<?= e(url('pages/patients.php' . ($showAllPatients ? '' : '?show=all'))) ?>" class="btn btn-sm <?= $showAllPatients ? 'btn-dark' : 'btn-outline-secondary' ?>">
+            <?= $showAllPatients ? 'Issued Patients Only' : 'Show All Records' ?>
+        </a>
+        <?php if ($q !== ''): ?>
+        <a href="<?= e(url('pages/patients.php')) ?>" class="btn btn-sm btn-outline-secondary">Reset</a>
+        <?php endif; ?>
+        <span class="badge bg-light text-dark border ms-auto"><?= count($patients) ?> Patient(s)</span>
+    </form>
+</div>
 
-    <div class="col-lg-<?= has_any_perm(['patients.create', 'patients.edit']) ? '8' : '12' ?>">
-        <div class="bbms-card">
-            <div class="bbms-card-header">
-                <span>Patients List</span>
-                <form method="get" class="d-flex gap-1">
-                    <input type="text" name="q" class="form-control form-control-sm" value="<?= e($q) ?>" placeholder="Name, PAT#, MR#...">
-                    <button class="btn btn-sm btn-outline-secondary">Search</button>
-                </form>
+<?php if ($canForm): ?>
+<div class="collapse <?= $openFormPanel ? 'show' : '' ?> mb-3" id="patRegisterPanel">
+    <div class="bbms-card p-3">
+        <h2 class="h6 fw-bold mb-3"><?= $editPat ? 'Edit Patient: ' . e($editPat['patient_code']) : 'Register / Update Patient (ERP Record)' ?></h2>
+        <form method="post" class="row g-2">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="save_patient">
+            <input type="hidden" name="patient_id" value="<?= (int)($editPat['id'] ?? 0) ?>">
+            <div class="col-md-3">
+                <label class="form-label small fw-semibold mb-1">Patient Full Name *</label>
+                <input type="text" name="full_name" class="form-control form-control-sm" required value="<?= e($editPat['full_name'] ?? '') ?>">
             </div>
-            <div class="table-responsive">
-                <table class="table table-hover align-middle mb-0 small">
-                    <thead><tr><th>Patient ID</th><th>Name &amp; MR#</th><th>Group</th><th>Hospital / Ward</th><th>Status</th><th>Actions</th></tr></thead>
-                    <tbody>
-                    <?php if (empty($patients)): ?>
-                        <tr><td colspan="6" class="text-center text-muted py-4">No patients registered yet.</td></tr>
-                    <?php else: foreach ($patients as $p): ?>
-                        <tr>
-                            <td><a href="<?= e(url('pages/patients.php?view=' . $p['id'])) ?>" class="fw-bold text-decoration-none"><?= e($p['patient_code']) ?></a></td>
-                            <td>
-                                <div class="fw-semibold"><?= e($p['full_name']) ?></div>
-                                <div class="text-muted">MR: <?= e($p['mr_number'] ?: '—') ?> &bull; <?= e($p['gender']) ?>, <?= (int)$p['age_years'] ?>y</div>
-                            </td>
-                            <td><?= blood_group_badge($p['blood_group']) ?></td>
-                            <td><?= e($p['hospital_name'] ?: 'Walk-in') ?><br><span class="text-muted"><?= e($p['ward'] ?: '') ?></span></td>
-                            <td><?= status_badge($p['status']) ?></td>
-                            <td>
-                                <div class="d-flex gap-1">
-                                    <a href="<?= e(url('pages/patients.php?view=' . $p['id'])) ?>" class="btn btn-sm btn-outline-dark">View</a>
-                                    <?php if (has_perm('patients.edit')): ?><a href="<?= e(url('pages/patients.php?edit=' . $p['id'])) ?>" class="btn btn-sm btn-outline-primary">Edit</a><?php endif; ?>
-                                </div>
-                            </td>
-                        </tr>
-                    <?php endforeach; endif; ?>
-                    </tbody>
-                </table>
+            <div class="col-6 col-md-2">
+                <label class="form-label small fw-semibold mb-1">Blood Group *</label>
+                <select name="blood_group" class="form-select form-select-sm" required>
+                    <option value="">Select</option>
+                    <?php foreach ($bloodGroups as $bg): ?>
+                    <option value="<?= e($bg) ?>" <?= ($editPat['blood_group'] ?? '') === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option>
+                    <?php endforeach; ?>
+                </select>
             </div>
-        </div>
+            <div class="col-6 col-md-2">
+                <label class="form-label small fw-semibold mb-1">Gender</label>
+                <select name="gender" class="form-select form-select-sm">
+                    <?php foreach (['Male', 'Female', 'Other'] as $g): ?>
+                    <option value="<?= $g ?>" <?= ($editPat['gender'] ?? 'Male') === $g ? 'selected' : '' ?>><?= $g ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="col-6 col-md-1">
+                <label class="form-label small fw-semibold mb-1">Age</label>
+                <input type="number" name="age_years" class="form-control form-control-sm" value="<?= e($editPat['age_years'] ?? '') ?>">
+            </div>
+            <div class="col-6 col-md-2">
+                <label class="form-label small fw-semibold mb-1">Contact Phone</label>
+                <input type="text" name="contact_phone" class="form-control form-control-sm" value="<?= e($editPat['contact_phone'] ?? '') ?>">
+            </div>
+            <div class="col-md-2">
+                <label class="form-label small fw-semibold mb-1">Hospital</label>
+                <select name="hospital_id" class="form-select form-select-sm">
+                    <option value="">-- Walk-in --</option>
+                    <?php foreach ($hospitals as $h): ?>
+                    <option value="<?= (int)$h['id'] ?>" <?= (int)($editPat['hospital_id'] ?? 0) === (int)$h['id'] ? 'selected' : '' ?>><?= e($h['hospital_name']) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="col-6 col-md-2">
+                <label class="form-label small fw-semibold mb-1">MR #</label>
+                <input type="text" name="mr_number" class="form-control form-control-sm" value="<?= e($editPat['mr_number'] ?? '') ?>">
+            </div>
+            <div class="col-6 col-md-2">
+                <label class="form-label small fw-semibold mb-1">Ward / Bed</label>
+                <input type="text" name="ward" class="form-control form-control-sm" value="<?= e($editPat['ward'] ?? '') ?>">
+            </div>
+            <div class="col-6 col-md-2">
+                <label class="form-label small fw-semibold mb-1">Consultant</label>
+                <input type="text" name="consultant_name" class="form-control form-control-sm" value="<?= e($editPat['consultant_name'] ?? '') ?>">
+            </div>
+            <div class="col-6 col-md-2">
+                <label class="form-label small fw-semibold mb-1">Status</label>
+                <select name="status" class="form-select form-select-sm">
+                    <?php foreach (['Active', 'Discharged', 'Deceased'] as $st): ?>
+                    <option value="<?= $st ?>" <?= ($editPat['status'] ?? 'Active') === $st ? 'selected' : '' ?>><?= $st ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <?php if ($canRestricted): ?>
+            <div class="col-md-2">
+                <label class="form-label small fw-semibold mb-1">Diagnosis</label>
+                <input type="text" name="diagnosis" class="form-control form-control-sm" value="<?= e($editPat['diagnosis'] ?? '') ?>">
+            </div>
+            <?php endif; ?>
+            <div class="col-md-2 d-flex align-items-end gap-1">
+                <button type="submit" class="btn btn-sm btn-blood flex-fill"><?= $editPat ? 'Update' : 'Save Patient' ?></button>
+                <?php if ($editPat): ?><a href="<?= e(url('pages/patients.php')) ?>" class="btn btn-sm btn-outline-secondary">Cancel</a><?php endif; ?>
+            </div>
+        </form>
+    </div>
+</div>
+<?php endif; ?>
+
+<div class="bbms-card">
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0" style="font-size:0.9rem;">
+            <thead>
+                <tr>
+                    <th>Patient ID</th>
+                    <th>Patient Name &amp; Contact</th>
+                    <th>Group</th>
+                    <th>Hospital</th>
+                    <th>Issued Products / Date</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+            <?php if (empty($patients)): ?>
+                <tr><td colspan="6" class="text-center text-muted py-4">No blood recipient patients found.</td></tr>
+            <?php else: foreach ($patients as $p):
+                $unitsSummary = trim((string)($p['issued_units_txt'] ?? ''));
+            ?>
+                <tr>
+                    <td><a href="<?= e(url('pages/patients.php?view=' . $p['id'])) ?>" class="fw-bold text-decoration-none"><?= e($p['patient_code']) ?></a></td>
+                    <td>
+                        <div class="fw-semibold"><?= e($p['full_name']) ?></div>
+                        <div class="text-muted small">
+                            <?= e($p['gender']) ?><?= (int)$p['age_years'] > 0 ? ', ' . (int)$p['age_years'] . 'y' : '' ?>
+                            <?= !empty($p['contact_phone']) ? ' &bull; ' . e($p['contact_phone']) : '' ?>
+                            <?= !empty($p['mr_number']) ? ' &bull; MR: ' . e($p['mr_number']) : '' ?>
+                        </div>
+                    </td>
+                    <td><?= blood_group_badge($p['blood_group']) ?></td>
+                    <td><?= e($p['hospital_name'] ?: 'Walk-in') ?></td>
+                    <td>
+                        <?php if ($unitsSummary !== ''): ?>
+                            <div class="fw-semibold text-dark small"><?= e(mb_substr($unitsSummary, 0, 90)) ?><?= mb_strlen($unitsSummary) > 90 ? '...' : '' ?></div>
+                            <?php if (!empty($p['last_issue_dt'])): ?>
+                            <div class="text-muted" style="font-size:0.76rem;">Last Issue: <?= e(format_datetime($p['last_issue_dt'])) ?> (<?= (int)$p['issue_count'] ?> bill<?= (int)$p['issue_count'] === 1 ? '' : 's' ?>)</div>
+                            <?php endif; ?>
+                        <?php else: ?>
+                            <span class="text-muted small">Registered Only (No Blood Issued)</span>
+                        <?php endif; ?>
+                    </td>
+                    <td>
+                        <div class="d-flex gap-1 flex-wrap">
+                            <a href="<?= e(url('pages/patients.php?view=' . $p['id'])) ?>" class="btn btn-sm btn-outline-dark">History</a>
+                            <a href="<?= e(url('pages/party_ledger.php?mode=patient&key=' . urlencode(bbms_party_key_from_row((string)$p['full_name'], (string)($p['contact_phone'] ?? ''), (int)($p['hospital_id'] ?? 0))))) ?>" class="btn btn-sm btn-outline-danger">Khata</a>
+                            <?php if (has_perm('issues.view')): ?>
+                            <a href="<?= e(url('pages/quick_issue.php?mode=existing&party=' . urlencode('P:' . (int)$p['id']))) ?>" class="btn btn-sm btn-blood">Issue</a>
+                            <?php endif; ?>
+                        </div>
+                    </td>
+                </tr>
+            <?php endforeach; endif; ?>
+            </tbody>
+        </table>
     </div>
 </div>
 

@@ -556,3 +556,49 @@ th.bbms-th-sort.sort-desc .bbms-sort-icon {
         transform: none !important;
     }
 }
+
+/* Unified Khata & Due Color Language:
+   Receivable (لینے ہیں) = Dark Red (#991b1b)
+   Payable (دینے ہیں)   = Blue (#1d4ed8) */
+.khata-rec { color: #991b1b !important; }
+.khata-rec-bg { background-color: #fef2f2 !important; border-color: #fca5a5 !important; color: #991b1b !important; }
+.khata-rec-border { border-color: #991b1b !important; }
+.khata-rec-badge { background-color: #991b1b !important; color: #ffffff !important; }
+.btn-khata-rec { background-color: #991b1b; border-color: #991b1b; color: #ffffff; }
+.btn-khata-rec:hover { background-color: #7f1d1d; border-color: #7f1d1d; color: #ffffff; }
+.btn-outline-khata-rec { color: #991b1b; border-color: #991b1b; }
+.btn-outline-khata-rec:hover { background-color: #991b1b; color: #ffffff; }
+
+.khata-pay { color: #1d4ed8 !important; }
+.khata-pay-bg { background-color: #eff6ff !important; border-color: #93c5fd !important; color: #1d4ed8 !important; }
+.khata-pay-border { border-color: #1d4ed8 !important; }
+.khata-pay-badge { background-color: #1d4ed8 !important; color: #ffffff !important; }
+.btn-khata-pay { background-color: #1d4ed8; border-color: #1d4ed8; color: #ffffff; }
+.btn-khata-pay:hover { background-color: #1e40af; border-color: #1e40af; color: #ffffff; }
+.btn-outline-khata-pay { color: #1d4ed8; border-color: #1d4ed8; }
+.btn-outline-khata-pay:hover { background-color: #1d4ed8; color: #ffffff; }
+
+.badge-due-bills {
+    display: inline-block;
+    font-size: 0.84rem !important;
+    font-weight: 700 !important;
+    padding: 0.36rem 0.68rem !important;
+    line-height: 1.15;
+    border-radius: 0.35rem;
+}
+
+/* Fix washed-out yellow contrast on light backgrounds (Pending / Warning) */
+.text-warning {
+    color: #92400e !important;
+}
+.bbms-sidebar .text-warning {
+    color: #fbbf24 !important;
+}
+.badge.bg-warning,
+.bg-warning-subtle {
+    color: #78350f !important;
+}
+.badge.bg-warning {
+    background-color: #fde047 !important;
+    border: 1px solid #d97706 !important;
+}

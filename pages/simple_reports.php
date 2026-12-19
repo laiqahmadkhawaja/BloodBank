@@ -465,46 +465,52 @@ include __DIR__ . '/../includes/layout_start.php';
             <button type="button" id="duePartyReset" class="btn btn-sm btn-outline-secondary w-100">Show All</button>
         </div>
     </div>
-    <div id="duePartySummaryBar" class="alert alert-info py-2 px-3 small mt-2 mb-0 d-none d-flex justify-content-between align-items-center flex-wrap gap-2">
+    <div id="duePartySummaryBar" class="alert alert-light border py-2 px-3 small mt-2 mb-0 d-none d-flex justify-content-between align-items-center flex-wrap gap-2">
         <div>
             <strong id="dpsName"></strong> &bull;
-            <span class="text-primary fw-bold">Receivable (لینے ہیں): <span id="dpsRec"></span></span> &bull;
-            <span class="text-danger fw-bold">Payable (دینے ہیں): <span id="dpsPay"></span></span> &bull;
+            <span class="khata-rec fw-bold">Receivable (لینے ہیں): <span id="dpsRec"></span></span> &bull;
+            <span class="khata-pay fw-bold">Payable (دینے ہیں): <span id="dpsPay"></span></span> &bull;
             <span class="fw-bold">Net: <span id="dpsNet"></span></span>
         </div>
-        <a href="#" id="dpsKhataLink" class="btn btn-sm btn-primary py-0 px-2">Open Combined Khata</a>
+        <a href="#" id="dpsKhataLink" class="btn btn-sm btn-dark py-0 px-2">Open Combined Khata</a>
     </div>
 </div>
 
+<style>
+.due-pane-btn { cursor: pointer; transition: transform .12s ease, box-shadow .12s ease, opacity .12s ease; }
+.due-pane-btn:hover { transform: translateY(-1px); box-shadow: 0 3px 10px rgba(0,0,0,0.08); }
+.due-pane-btn.is-active { box-shadow: 0 0 0 2px currentColor; }
+.due-pane-btn:not(.is-active) { opacity: 0.84; }
+</style>
 <div class="row g-2 mb-3">
     <div class="col-md-4">
-        <div class="bbms-stat-card py-2 px-3 border-start border-4 border-primary bg-primary-subtle bg-opacity-10">
-            <div class="small fw-bold text-primary"><i class="bi bi-arrow-down-left-circle me-1"></i>RECEIVABLE DUE (پیسے لینے ہیں)</div>
-            <div class="fs-4 fw-bold text-primary"><?= format_money($totalDueReceivable) ?> <span class="fs-6 text-muted fw-normal">(<?= count($dueInvoices) ?> sales)</span></div>
-            <div class="text-muted" style="font-size:0.74rem;">Patients / Hospitals owe this to Blood Bank</div>
+        <div class="bbms-stat-card py-2 px-3 border-start border-4 khata-rec-border khata-rec-bg due-pane-btn is-active" data-due-pane="rec" role="button" tabindex="0">
+            <div class="small fw-bold khata-rec"><i class="bi bi-arrow-down-left-circle me-1"></i>RECEIVABLE DUE (پیسے لینے ہیں)</div>
+            <div class="fs-4 fw-bold khata-rec"><?= format_money($totalDueReceivable) ?> <span class="fs-6 text-muted fw-normal">(<?= count($dueInvoices) ?> sales)</span></div>
+            <div class="text-muted" style="font-size:0.74rem;">Click to view Receivable list &bull; Patients / Hospitals owe us</div>
         </div>
     </div>
     <div class="col-md-4">
-        <div class="bbms-stat-card py-2 px-3 border-start border-4 border-danger bg-danger-subtle bg-opacity-10">
-            <div class="small fw-bold text-danger"><i class="bi bi-arrow-up-right-circle me-1"></i>PAYABLE DUE (پیسے دینے ہیں)</div>
-            <div class="fs-4 fw-bold text-danger"><?= format_money($totalDuePayable) ?> <span class="fs-6 text-muted fw-normal">(<?= count($duePurchases) ?> purchases<?= count($unpaidIssueShares) > 0 ? ' + ' . count($unpaidIssueShares) . ' shares' : '' ?>)</span></div>
-            <div class="text-muted" style="font-size:0.74rem;">Suppliers &amp; Unpaid Referral Shares</div>
+        <div class="bbms-stat-card py-2 px-3 border-start border-4 khata-pay-border khata-pay-bg due-pane-btn" data-due-pane="pay" role="button" tabindex="0">
+            <div class="small fw-bold khata-pay"><i class="bi bi-arrow-up-right-circle me-1"></i>PAYABLE DUE (پیسے دینے ہیں)</div>
+            <div class="fs-4 fw-bold khata-pay"><?= format_money($totalDuePayable) ?> <span class="fs-6 text-muted fw-normal">(<?= count($duePurchases) ?> purchases<?= count($unpaidIssueShares) > 0 ? ' + ' . count($unpaidIssueShares) . ' shares' : '' ?>)</span></div>
+            <div class="text-muted" style="font-size:0.74rem;">Click to view Payable list &bull; Suppliers &amp; Referral Shares</div>
         </div>
     </div>
     <div class="col-md-4">
-        <div class="bbms-stat-card py-2 px-3 border-start border-4 border-dark">
-            <div class="small fw-bold text-dark">NET DUE POSITION</div>
-            <div class="fs-4 fw-bold <?= $netDue >= 0 ? 'text-primary' : 'text-danger' ?>"><?= format_money(abs($netDue)) ?> <span class="fs-6 fw-normal"><?= $netDue >= 0 ? '(Net Receivable)' : '(Net Payable)' ?></span></div>
-            <div class="text-muted" style="font-size:0.74rem;">Receivable minus Payable</div>
+        <div class="bbms-stat-card py-2 px-3 border-start border-4 border-dark due-pane-btn" data-due-pane="all" role="button" tabindex="0">
+            <div class="small fw-bold text-dark">NET DUE POSITION (Show Both)</div>
+            <div class="fs-4 fw-bold <?= $netDue >= 0 ? 'khata-rec' : 'khata-pay' ?>"><?= format_money(abs($netDue)) ?> <span class="fs-6 fw-normal"><?= $netDue >= 0 ? '(Net Receivable)' : '(Net Payable)' ?></span></div>
+            <div class="text-muted" style="font-size:0.74rem;">Click to show both Receivable &amp; Payable together</div>
         </div>
     </div>
 </div>
 
 <?php if (!empty($dueKhatas)): ?>
-<div class="bbms-card mb-3 border border-info-subtle">
-    <div class="bbms-card-header bg-info-subtle text-dark fw-bold">
-        <span><i class="bi bi-journal-text text-primary me-2"></i>PARTY KHATA SUMMARY — پارٹی وار کھاتہ اور اکٹھی وصولی (Combined Due per Party)</span>
-        <a href="<?= e(url('pages/party_ledger.php')) ?>" class="btn btn-sm btn-primary py-0 px-2 bbms-no-print"><i class="bi bi-journal-text me-1"></i>Open Full Khata Module</a>
+<div class="bbms-card mb-3 border khata-rec-border due-sec-rec">
+    <div class="bbms-card-header khata-rec-bg fw-bold">
+        <span><i class="bi bi-journal-text khata-rec me-2"></i>PARTY KHATA SUMMARY — پارٹی وار کھاتہ اور اکٹھی وصولی (Combined Due per Party)</span>
+        <a href="<?= e(url('pages/party_ledger.php')) ?>" class="btn btn-sm btn-khata-rec py-1 px-2 bbms-no-print fw-semibold"><i class="bi bi-journal-text me-1"></i>Open Full Khata Module</a>
     </div>
     <div class="table-responsive">
         <table class="table table-sm table-hover align-middle mb-0 small">
@@ -515,7 +521,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <th class="text-center">Due Bills</th>
                     <th class="text-end">Total Billed</th>
                     <th class="text-end text-success">Paid</th>
-                    <th class="text-end text-primary">Total Party Due</th>
+                    <th class="text-end khata-rec">Total Party Due</th>
                     <th class="bbms-no-print">Receive Lump-Sum (اکٹھی وصولی)</th>
                     <th class="bbms-no-print">Khata</th>
                 </tr>
@@ -532,10 +538,10 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td>
                         <a href="<?= e(url('pages/party_ledger.php?mode=hospital&key=' . urlencode((string)$dk['hospital_id']))) ?>" class="text-decoration-none"><?= e($dk['hospital_name']) ?></a>
                     </td>
-                    <td class="text-center"><span class="badge bg-primary"><?= (int)$dk['due_bill_count'] ?> Bill(s)</span></td>
+                    <td class="text-center"><span class="badge khata-rec-badge badge-due-bills"><?= (int)$dk['due_bill_count'] ?> Bill(s)</span></td>
                     <td class="text-end"><?= format_money($dk['total_amount']) ?></td>
                     <td class="text-end text-success"><?= format_money($dk['paid_amount']) ?></td>
-                    <td class="text-end fw-bold text-primary"><?= format_money($dk['balance_amount']) ?></td>
+                    <td class="text-end fw-bold khata-rec"><?= format_money($dk['balance_amount']) ?></td>
                     <td class="bbms-no-print">
                         <form method="post" class="d-flex gap-1 align-items-center">
                             <?= csrf_field() ?>
@@ -546,11 +552,11 @@ include __DIR__ . '/../includes/layout_start.php';
                             <select name="payment_method" class="form-select form-select-sm" style="width:105px;">
                                 <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
                             </select>
-                            <button type="submit" class="btn btn-sm btn-primary text-nowrap" title="Auto-settle oldest bills first">Collect</button>
+                            <button type="submit" class="btn btn-sm btn-khata-rec text-nowrap fw-semibold" title="Auto-settle oldest bills first">Collect</button>
                         </form>
                     </td>
                     <td class="bbms-no-print">
-                        <a href="<?= e(url('pages/party_ledger.php?mode=buyer&key=' . urlencode($dk['key']))) ?>" class="btn btn-sm btn-outline-primary py-0 px-2 text-nowrap">Khata</a>
+                        <a href="<?= e(url('pages/party_ledger.php?mode=buyer&key=' . urlencode($dk['key']))) ?>" class="btn btn-sm btn-outline-khata-rec py-1 px-2 text-nowrap fw-semibold">Khata</a>
                     </td>
                 </tr>
                 <?php endforeach; ?>
@@ -560,14 +566,14 @@ include __DIR__ . '/../includes/layout_start.php';
 </div>
 <?php endif; ?>
 
-<div class="bbms-card mb-3 border border-primary-subtle">
-    <div class="bbms-card-header bg-primary-subtle text-primary fw-bold">
+<div class="bbms-card mb-3 border khata-rec-border due-sec-rec">
+    <div class="bbms-card-header khata-rec-bg fw-bold">
         <span><i class="bi bi-arrow-down-left-circle-fill me-2"></i>RECEIVABLE DUE — پیسے لینے ہیں (Blood Issue / Sales to Patients &amp; Hospitals)</span>
-        <span class="badge bg-primary"><?= count($dueInvoices) ?> Pending</span>
+        <span class="badge khata-rec-badge"><?= count($dueInvoices) ?> Pending</span>
     </div>
     <div class="table-responsive">
         <table class="table table-sm table-hover align-middle mb-0 small" id="srDueTable" data-sortable="1">
-            <thead class="table-light"><tr><th>Date</th><th>Invoice / Voucher</th><th>Patient / Buyer &amp; Hospital</th><th>Bags</th><th class="text-end">Total</th><th class="text-end">Paid</th><th class="text-end text-primary">Receivable Due</th><th class="bbms-no-print" data-no-sort="1">Collect Payment</th></tr></thead>
+            <thead class="table-light"><tr><th>Date</th><th>Invoice / Voucher</th><th>Patient / Buyer &amp; Hospital</th><th>Bags</th><th class="text-end">Total</th><th class="text-end">Paid</th><th class="text-end khata-rec">Receivable Due</th><th class="bbms-no-print" data-no-sort="1">Collect Payment</th></tr></thead>
             <tbody>
                 <?php foreach ($dueInvoices as $di):
                     $diSearch = strtolower(trim(($di['patient_name'] ?? '') . ' ' . ($di['contact_phone'] ?? '') . ' ' . ($di['hospital_name'] ?? '') . ' ' . ($di['invoice_number'] ?? '')));
@@ -591,7 +597,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td><?= e(bbms_format_bags_list($di['bags_list'] ?? '') ?: '—') ?></td>
                     <td class="text-end"><?= format_money($di['total_amount']) ?></td>
                     <td class="text-end text-success"><?= format_money($di['paid_amount']) ?></td>
-                    <td class="text-end fw-bold text-primary"><?= format_money($di['balance_amount']) ?></td>
+                    <td class="text-end fw-bold khata-rec"><?= format_money($di['balance_amount']) ?></td>
                     <td class="bbms-no-print">
                         <div class="d-flex gap-1 align-items-center flex-wrap">
                             <form method="post" class="d-flex gap-1 align-items-center">
@@ -602,7 +608,7 @@ include __DIR__ . '/../includes/layout_start.php';
                                 <select name="payment_method" class="form-select form-select-sm" style="width:105px;">
                                     <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
                                 </select>
-                                <button type="submit" class="btn btn-sm btn-primary text-nowrap">Collect</button>
+                                <button type="submit" class="btn btn-sm btn-khata-rec text-nowrap fw-semibold">Collect</button>
                             </form>
                             <?php if (!empty($di['issue_id']) && has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
                             <?= bbms_render_return_issue_form(
@@ -623,14 +629,14 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
 </div>
 
-<div class="bbms-card border border-danger-subtle mb-3">
-    <div class="bbms-card-header bg-danger-subtle text-danger fw-bold">
+<div class="bbms-card border khata-pay-border mb-3 due-sec-pay d-none">
+    <div class="bbms-card-header khata-pay-bg fw-bold">
         <span><i class="bi bi-arrow-up-right-circle-fill me-2"></i>PAYABLE DUE — پیسے دینے ہیں (Stock In / Purchases from Suppliers)</span>
-        <span class="badge bg-danger"><?= count($duePurchases) ?> Pending</span>
+        <span class="badge khata-pay-badge"><?= count($duePurchases) ?> Pending</span>
     </div>
     <div class="table-responsive">
         <table class="table table-sm table-hover align-middle mb-0 small">
-            <thead class="table-light"><tr><th>Code</th><th>Date</th><th>Supplier</th><th>Description</th><th class="text-end text-danger">Payable Due</th><th class="bbms-no-print">Pay Supplier</th></tr></thead>
+            <thead class="table-light"><tr><th>Code</th><th>Date</th><th>Supplier</th><th>Description</th><th class="text-end khata-pay">Payable Due</th><th class="bbms-no-print">Pay Supplier</th></tr></thead>
             <tbody>
                 <?php foreach ($duePurchases as $dp):
                     $dpSearch = strtolower(trim(($dp['vendor_name'] ?? '') . ' ' . ($dp['expense_code'] ?? '') . ' ' . ($dp['description'] ?? '')));
@@ -640,7 +646,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td><?= e(format_date($dp['expense_date'])) ?></td>
                     <td class="fw-semibold"><?= e($dp['vendor_name'] ?: '—') ?></td>
                     <td><?= e($dp['description']) ?></td>
-                    <td class="text-end fw-bold text-danger"><?= format_money($dp['amount']) ?></td>
+                    <td class="text-end fw-bold khata-pay"><?= format_money($dp['amount']) ?></td>
                     <td class="bbms-no-print">
                         <form method="post" class="d-flex gap-1">
                             <?= csrf_field() ?>
@@ -649,7 +655,7 @@ include __DIR__ . '/../includes/layout_start.php';
                             <select name="payment_method" class="form-select form-select-sm" style="width:110px;">
                                 <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
                             </select>
-                            <button type="submit" class="btn btn-sm btn-danger text-nowrap">Mark Paid</button>
+                            <button type="submit" class="btn btn-sm btn-khata-pay text-nowrap fw-semibold">Mark Paid</button>
                         </form>
                     </td>
                 </tr>
@@ -661,14 +667,14 @@ include __DIR__ . '/../includes/layout_start.php';
 </div>
 
 <?php if (!empty($unpaidIssueShares)): ?>
-<div class="bbms-card border border-warning-subtle">
-    <div class="bbms-card-header bg-warning-subtle text-dark fw-bold">
-        <span><i class="bi bi-person-badge text-danger me-2"></i>REFERRAL / DOCTOR SHARES PAYABLE (ریفرل شیئر — پیسے دینے ہیں)</span>
-        <span class="badge bg-danger"><?= count($unpaidIssueShares) ?> Unpaid</span>
+<div class="bbms-card border khata-pay-border due-sec-pay d-none">
+    <div class="bbms-card-header khata-pay-bg fw-bold">
+        <span><i class="bi bi-person-badge khata-pay me-2"></i>REFERRAL / DOCTOR SHARES PAYABLE (ریفرل شیئر — پیسے دینے ہیں)</span>
+        <span class="badge khata-pay-badge"><?= count($unpaidIssueShares) ?> Unpaid</span>
     </div>
     <div class="table-responsive">
         <table class="table table-sm table-hover align-middle mb-0 small">
-            <thead class="table-light"><tr><th>Issue / Voucher #</th><th>Date</th><th>Ref By</th><th>Patient / Hospital</th><th class="text-end text-danger">Share (دینے ہیں)</th><th class="bbms-no-print">Action</th></tr></thead>
+            <thead class="table-light"><tr><th>Issue / Voucher #</th><th>Date</th><th>Ref By</th><th>Patient / Hospital</th><th class="text-end khata-pay">Share (دینے ہیں)</th><th class="bbms-no-print">Action</th></tr></thead>
             <tbody>
                 <?php foreach ($unpaidIssueShares as $us):
                     $usSearch = strtolower(trim(($us['ref_by'] ?? '') . ' ' . $us['patient_name'] . ' ' . $us['hospital_name'] . ' ' . $us['issue_code']));
@@ -678,7 +684,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td><?= e(format_datetime($us['issue_datetime'])) ?></td>
                     <td class="fw-bold"><?= e($us['ref_by'] ?: '—') ?></td>
                     <td><?= e($us['patient_name']) ?> <span class="text-muted">(<?= e($us['hospital_name']) ?>)</span></td>
-                    <td class="text-end fw-bold text-danger"><?= format_money($us['share_amount']) ?></td>
+                    <td class="text-end fw-bold khata-pay"><?= format_money($us['share_amount']) ?></td>
                     <td class="bbms-no-print">
                         <form method="post" class="d-inline" onsubmit="return confirm('Pay Share (<?= e(format_money($us['share_amount'])) ?>) in Cash for <?= e($us['issue_code']) ?>?');">
                             <?= csrf_field() ?>
@@ -687,7 +693,7 @@ include __DIR__ . '/../includes/layout_start.php';
                             <input type="hidden" name="return_tab" value="due">
                             <input type="hidden" name="return_from" value="<?= e($fromDate) ?>">
                             <input type="hidden" name="return_to" value="<?= e($toDate) ?>">
-                            <button type="submit" class="btn btn-sm btn-danger text-nowrap">Pay Share (Cash)</button>
+                            <button type="submit" class="btn btn-sm btn-khata-pay text-nowrap fw-semibold">Pay Share (Cash)</button>
                         </form>
                     </td>
                 </tr>
@@ -871,6 +877,7 @@ document.addEventListener("DOMContentLoaded", function(){
         });
         if (bar) {
             if (q) {
+                setDuePane("all");
                 const net = recSum - paySum;
                 document.getElementById("dpsName").textContent = "Party Filter: " + (qRaw || "").trim();
                 document.getElementById("dpsRec").textContent = "PKR " + recSum.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2});
@@ -902,6 +909,22 @@ document.addEventListener("DOMContentLoaded", function(){
             applyDueFilter("");
         });
     }
+    const dueBtns = document.querySelectorAll(".due-pane-btn[data-due-pane]");
+    function setDuePane(pane) {
+        dueBtns.forEach(function(b){ b.classList.toggle("is-active", b.getAttribute("data-due-pane") === pane); });
+        document.querySelectorAll(".due-sec-rec").forEach(function(el){
+            el.classList.toggle("d-none", pane === "pay");
+        });
+        document.querySelectorAll(".due-sec-pay").forEach(function(el){
+            el.classList.toggle("d-none", pane === "rec");
+        });
+    }
+    dueBtns.forEach(function(b){
+        b.addEventListener("click", function(){ setDuePane(b.getAttribute("data-due-pane")); });
+        b.addEventListener("keydown", function(e){
+            if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setDuePane(b.getAttribute("data-due-pane")); }
+        });
+    });
 });
 </script>';
 }

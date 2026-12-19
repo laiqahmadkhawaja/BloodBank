@@ -1016,16 +1016,16 @@ include __DIR__ . '/../includes/layout_start.php';
             <div class="p-3">
                 <div class="row g-2 mb-3 text-center">
                     <div class="col-6">
-                        <div class="border rounded p-2 bg-danger-subtle bg-opacity-25">
-                            <div class="small fw-bold text-danger">دینے ہیں (Payable Due)</div>
-                            <div class="fs-5 fw-bold text-danger"><?= format_money($lt['total_denay_hain']) ?></div>
+                        <div class="border rounded p-2 khata-pay-bg khata-pay-border">
+                            <div class="small fw-bold khata-pay">دینے ہیں (Payable Due)</div>
+                            <div class="fs-5 fw-bold khata-pay"><?= format_money($lt['total_denay_hain']) ?></div>
                             <div class="text-muted" style="font-size:0.72rem;">Unpaid Ref/Dr Shares + Due Exp</div>
                         </div>
                     </div>
                     <div class="col-6">
-                        <div class="border rounded p-2 bg-primary-subtle bg-opacity-25">
-                            <div class="small fw-bold text-primary">لینے ہیں (Receivable Due)</div>
-                            <div class="fs-5 fw-bold text-primary"><?= format_money($lt['total_lenay_hain']) ?></div>
+                        <div class="border rounded p-2 khata-rec-bg khata-rec-border">
+                            <div class="small fw-bold khata-rec">لینے ہیں (Receivable Due)</div>
+                            <div class="fs-5 fw-bold khata-rec"><?= format_money($lt['total_lenay_hain']) ?></div>
                             <div class="text-muted" style="font-size:0.72rem;">Patient Test Dues</div>
                         </div>
                     </div>

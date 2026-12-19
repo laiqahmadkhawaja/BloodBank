@@ -11,6 +11,62 @@ $uid = (int)current_user()['id'];
 $currentUserName = (string)(current_user()['full_name'] ?? 'Counter Staff');
 $canManageShifts = has_any_perm(['settings.view', 'users.view']);
 
+// Printable Owner Cash Handover Proof Slip (?owner_slip=ID)
+if (!empty($_GET['owner_slip'])) {
+    $slipId = (int)$_GET['owner_slip'];
+    $slip = db_fetch_one("SELECT * FROM owner_cash_handovers WHERE id = ? AND status = 'Deposited'", [$slipId], 'i');
+    if (!$slip) {
+        set_flash('danger', 'Handover slip not found.');
+        redirect('pages/daily_report.php');
+    }
+    $isVer = !empty($slip['verified_at']);
+    $titleCenter = bbms_center_title();
+    ?><!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Cash Handover Slip <?= e($slip['handover_code']) ?></title>
+<style>
+body { font-family: Arial, sans-serif; color: #111; padding: 18px; }
+.slip-box { max-width: 560px; margin: 0 auto; border: 2px solid #222; padding: 16px 20px; border-radius: 6px; }
+.slip-head { text-align: center; border-bottom: 1.5px solid #222; padding-bottom: 8px; margin-bottom: 12px; }
+.slip-row { display: flex; justify-content: space-between; padding: 5px 0; border-bottom: 1px dotted #ccc; font-size: 13px; }
+.slip-amt { background: #ecfdf5; border: 1.5px solid #15803d; padding: 10px; text-align: center; margin: 12px 0; border-radius: 4px; }
+.slip-sigs { display: flex; justify-content: space-between; margin-top: 36px; font-size: 12px; }
+.slip-sig { width: 210px; text-align: center; border-top: 1px solid #222; padding-top: 4px; font-weight: 600; }
+@media print { .no-print { display: none; } body { padding: 0; } }
+</style>
+</head>
+<body>
+<div class="slip-box">
+    <div class="slip-head">
+        <div style="font-size:18px;font-weight:800;"><?= e($titleCenter) ?></div>
+        <div style="font-size:13px;font-weight:700;margin-top:2px;">CASH HANDOVER RECEIPT TO OWNER / DOCTOR SAHIB</div>
+        <div style="font-size:12px;color:#444;">Slip #: <strong><?= e($slip['handover_code']) ?></strong></div>
+    </div>
+    <div class="slip-row"><span>Date &amp; Time:</span><strong><?= e(format_datetime($slip['handover_datetime'])) ?></strong></div>
+    <div class="slip-row"><span>Handed Over By (Staff):</span><strong><?= e($slip['from_staff_name']) ?></strong></div>
+    <div class="slip-row"><span>Received By (Owner):</span><strong><?= e($slip['to_recipient']) ?></strong></div>
+    <div class="slip-row"><span>Payment Mode:</span><strong><?= e($slip['payment_mode']) ?></strong></div>
+    <div class="slip-row"><span>Details / Notes:</span><strong><?= e($slip['notes'] ?: 'Shift / Day Cash Handover') ?></strong></div>
+    <div class="slip-row"><span>Digital Verification:</span><strong><?= $isVer ? ('VERIFIED by ' . e($slip['verified_by_name']) . ' (' . e(format_datetime($slip['verified_at'])) . ')') : 'Pending Doctor Sahib Login Verification' ?></strong></div>
+    <div class="slip-amt">
+        <div style="font-size:12px;color:#166534;">TOTAL AMOUNT HANDED OVER (ڈاکٹر صاحب کو جمع شدہ رقم)</div>
+        <div style="font-size:22px;font-weight:800;color:#14532d;"><?= e(format_money($slip['amount'])) ?></div>
+    </div>
+    <div class="slip-sigs">
+        <div class="slip-sig">Handed Over By (<?= e($slip['from_staff_name']) ?>)</div>
+        <div class="slip-sig">Received By (<?= e($slip['to_recipient']) ?>)</div>
+    </div>
+    <div class="no-print" style="text-align:center;margin-top:16px;">
+        <button onclick="window.print()" style="padding:6px 18px;font-weight:700;cursor:pointer;">Print Slip</button>
+    </div>
+</div>
+</body>
+</html><?php
+    exit;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verify_csrf();
     $postAction = $_POST['action'] ?? '';
@@ -152,6 +208,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         $retShift = (int)($_POST['ret_shift_id'] ?? 0);
         redirect($retShift > 0 ? ('pages/daily_report.php?scope=shift&shift_id=' . $retShift) : 'pages/daily_report.php');
+    } elseif ($postAction === 'verify_owner_deposit') {
+        try {
+            $ver = bbms_verify_owner_cash_handover((int)($_POST['deposit_id'] ?? 0), $uid, $currentUserName);
+            set_flash('success', "Verified receipt of {$ver['handover_code']} (" . format_money($ver['amount']) . " from {$ver['from_staff_name']}) by {$ver['verified_by_name']}. Permanently locked as proof.");
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+        }
+        redirect('pages/daily_report.php');
     } elseif ($postAction === 'void_owner_deposit') {
         try {
             bbms_void_owner_cash_handover((int)($_POST['deposit_id'] ?? 0), $uid);
@@ -517,11 +581,12 @@ foreach (get_lookups('blood_group') as $bl) {
 $posGroups = array_values(array_filter(get_blood_groups(), fn($g) => str_ends_with($g, '+')));
 $negGroups = array_values(array_filter(get_blood_groups(), fn($g) => str_ends_with($g, '-')));
 $renderShiftBgTile = function (string $bg) use ($summary, $displayOpeningSnap, $effectiveEndStock, $bgMetaMap, $isReadOnlyReport): string {
-    $m = $summary['group_movement'][$bg] ?? ['in' => 0, 'out' => 0];
+    $m = $summary['group_movement'][$bg] ?? ['in' => 0, 'out' => 0, 'discard' => 0];
     $openVal = (int)($displayOpeningSnap['groups'][$bg] ?? 0);
     $nowVal = (int)($effectiveEndStock['groups'][$bg] ?? 0);
     $inVal = (int)$m['in'];
     $outVal = (int)$m['out'];
+    $discVal = (int)($m['discard'] ?? 0);
     $critThresh = (int)($bgMetaMap[$bg]['critical_threshold'] ?? 2);
     $lowThresh = (int)($bgMetaMap[$bg]['low_threshold'] ?? 5);
     $badge = $nowVal === 0
@@ -538,6 +603,9 @@ $renderShiftBgTile = function (string $bg) use ($summary, $displayOpeningSnap, $
     $html .= '<span class="text-muted">Open: <strong class="text-dark">' . $openVal . '</strong></span>';
     $html .= '<span class="' . ($inVal > 0 ? 'text-primary fw-bold' : 'text-muted') . '">In: ' . ($inVal > 0 ? '+' . $inVal : '0') . '</span>';
     $html .= '<span class="' . ($outVal > 0 ? 'text-danger fw-bold' : 'text-muted') . '">Out: ' . ($outVal > 0 ? '-' . $outVal : '0') . '</span>';
+    if ($discVal > 0) {
+        $html .= '<span class="text-secondary fw-bold">Disc: -' . $discVal . '</span>';
+    }
     $html .= '</div>';
 
     if (!$isReadOnlyReport) {
@@ -586,6 +654,7 @@ $pendingNow = (int)($effectiveEndStock['pending'] ?? 0);
             Opening: <strong><?= (int)($displayOpeningSnap['total_ready'] ?? 0) ?></strong> &bull;
             In: <strong class="text-primary"><?= (int)$totals['bags_in'] ?></strong> &bull;
             Out: <strong class="text-danger"><?= (int)$totals['bags_out'] ?></strong> &bull;
+            <?php if ((int)($totals['bags_discarded'] ?? 0) > 0): ?>Discard: <strong class="text-secondary">-<?= (int)$totals['bags_discarded'] ?></strong> &bull; <?php endif; ?>
             Ready Now: <strong class="text-success"><?= (int)$effectiveEndStock['total_ready'] ?></strong> &bull;
             <a href="<?= e(url('pages/pending_stock.php')) ?>" class="text-decoration-none text-warning fw-semibold">Pending: <?= $pendingNow ?></a>
         </div>
@@ -613,7 +682,7 @@ $pendingNow = (int)($effectiveEndStock['pending'] ?? 0);
                         </div>
                         <div class="text-end small text-muted" style="font-size:0.72rem;">
                             <div>Open: <strong><?= $ffpOpen ?></strong></div>
-                            <div>In: <strong class="<?= $ffpM['in'] > 0 ? 'text-primary' : '' ?>"><?= $ffpM['in'] > 0 ? '+' . $ffpM['in'] : '0' ?></strong> &bull; Out: <strong class="<?= $ffpM['out'] > 0 ? 'text-danger' : '' ?>"><?= $ffpM['out'] > 0 ? '-' . $ffpM['out'] : '0' ?></strong></div>
+                            <div>In: <strong class="<?= $ffpM['in'] > 0 ? 'text-primary' : '' ?>"><?= $ffpM['in'] > 0 ? '+' . $ffpM['in'] : '0' ?></strong> &bull; Out: <strong class="<?= $ffpM['out'] > 0 ? 'text-danger' : '' ?>"><?= $ffpM['out'] > 0 ? '-' . $ffpM['out'] : '0' ?></strong><?= (int)($ffpM['discard'] ?? 0) > 0 ? (' &bull; Disc: <strong class="text-secondary">-' . (int)$ffpM['discard'] . '</strong>') : '' ?></div>
                         </div>
                     </div>
                     <?php if (!$isReadOnlyReport && has_perm('inventory.create')): ?>
@@ -1067,32 +1136,56 @@ $remainingCounterCash = round($totalDayCounterPool - $ownerCashInfo['deposited_c
             </div>
         </form>
 
-        <?php if (!empty($ownerCashInfo['deposits'])): ?>
+        <?php if (!empty($ownerCashInfo['recent_deposits'])): ?>
         <div class="table-responsive">
             <table class="table table-sm table-bordered align-middle mb-0 small">
                 <thead class="table-light">
-                    <tr><th>Slip #</th><th>Date / Time</th><th>From Staff</th><th>Received By</th><th>Mode</th><th>Notes</th><th class="text-end">Amount</th><?php if (is_admin()): ?><th>Action</th><?php endif; ?></tr>
+                    <tr><th>Slip #</th><th>Date / Time</th><th>From Staff</th><th>To</th><th>Mode</th><th>Proof Status (ڈاکٹر صاحب تصدیق)</th><th class="text-end">Amount</th><th>Action</th></tr>
                 </thead>
                 <tbody>
-                    <?php foreach ($ownerCashInfo['deposits'] as $dp): ?>
+                    <?php foreach ($ownerCashInfo['recent_deposits'] as $dp):
+                        $isVerified = !empty($dp['verified_at']);
+                    ?>
                     <tr>
                         <td><code><?= e($dp['handover_code']) ?></code></td>
                         <td class="text-nowrap"><?= e(format_datetime($dp['handover_datetime'])) ?></td>
                         <td class="fw-semibold"><?= e($dp['from_staff_name']) ?></td>
-                        <td><span class="badge bg-success-subtle text-success border"><?= e($dp['to_recipient']) ?></span></td>
+                        <td><?= e($dp['to_recipient']) ?></td>
                         <td><?= e($dp['payment_mode']) ?></td>
-                        <td class="text-muted"><?= e($dp['notes'] ?: '—') ?></td>
-                        <td class="text-end fw-bold text-success"><?= format_money($dp['amount']) ?></td>
-                        <?php if (is_admin()): ?>
                         <td>
-                            <form method="post" onsubmit="return confirm('Void owner deposit <?= e($dp['handover_code']) ?>?');">
-                                <?= csrf_field() ?>
-                                <input type="hidden" name="action" value="void_owner_deposit">
-                                <input type="hidden" name="deposit_id" value="<?= (int)$dp['id'] ?>">
-                                <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-1" title="Void (Admin)"><i class="bi bi-trash"></i></button>
-                            </form>
+                            <?php if ($isVerified): ?>
+                                <span class="badge bg-success"><i class="bi bi-patch-check-fill me-1"></i>Received &amp; Verified by <?= e($dp['verified_by_name'] ?: 'Admin') ?></span>
+                                <div class="text-muted" style="font-size:0.7rem;"><?= e(format_datetime($dp['verified_at'])) ?></div>
+                            <?php else: ?>
+                                <span class="badge bg-warning text-dark">Pending Doctor Sahib Confirmation</span>
+                            <?php endif; ?>
+                            <?php if (!empty($dp['notes'])): ?><div class="text-muted" style="font-size:0.72rem;"><?= e($dp['notes']) ?></div><?php endif; ?>
                         </td>
-                        <?php endif; ?>
+                        <td class="text-end fw-bold text-success"><?= format_money($dp['amount']) ?></td>
+                        <td class="text-nowrap">
+                            <div class="d-flex gap-1 align-items-center">
+                                <button type="button" class="btn btn-sm btn-outline-dark py-0 px-2"
+                                        onclick="window.open('<?= e(url('pages/daily_report.php?owner_slip=' . (int)$dp['id'])) ?>', '_blank', 'width=680,height=600');">
+                                    <i class="bi bi-printer"></i> Slip
+                                </button>
+                                <?php if (is_admin() && !$isVerified): ?>
+                                <form method="post" class="d-inline" onsubmit="return confirm('Confirm Doctor Sahib has physically received <?= e(format_money($dp['amount'])) ?> from <?= e($dp['from_staff_name']) ?>?');">
+                                    <?= csrf_field() ?>
+                                    <input type="hidden" name="action" value="verify_owner_deposit">
+                                    <input type="hidden" name="deposit_id" value="<?= (int)$dp['id'] ?>">
+                                    <button type="submit" class="btn btn-sm btn-success py-0 px-2 fw-semibold">Confirm Received</button>
+                                </form>
+                                <?php endif; ?>
+                                <?php if (is_admin()): ?>
+                                <form method="post" class="d-inline" onsubmit="return confirm('Void owner deposit <?= e($dp['handover_code']) ?>?');">
+                                    <?= csrf_field() ?>
+                                    <input type="hidden" name="action" value="void_owner_deposit">
+                                    <input type="hidden" name="deposit_id" value="<?= (int)$dp['id'] ?>">
+                                    <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-1" title="Void (Admin)"><i class="bi bi-trash"></i></button>
+                                </form>
+                                <?php endif; ?>
+                            </div>
+                        </td>
                     </tr>
                     <?php endforeach; ?>
                 </tbody>
