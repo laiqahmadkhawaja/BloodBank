@@ -3734,7 +3734,60 @@ function bbms_build_shift_chronological_log(array $summary): array
         ];
     }
 
+    // Pre-match Bulk Stock Purchase expenses with their Purchase In bags so Shift Sheet shows ONE clean row instead of N+1 rows
+    $mergedPurchaseUnitIds = [];
+    $purchaseBagsByExpId = [];
+    $stockInAll = $summary['stock_in_rows'] ?? [];
+    foreach ($summary['expense_rows'] ?? [] as $ex) {
+        $exId = (int)($ex['id'] ?? 0);
+        if (!in_array((string)($ex['category'] ?? ''), ['Blood Bags Purchase', 'Blood Stock Purchase'], true)) {
+            continue;
+        }
+        $vNorm = strtolower(trim(preg_replace('/\s+/', ' ', (string)($ex['vendor_name'] ?? ''))));
+        if ($vNorm === '') {
+            continue;
+        }
+        $exTs = (int)strtotime((string)($ex['created_at'] ?: $ex['expense_date']));
+        $expectedQty = 0;
+        if (preg_match('/Purchased\s+(\d+)\s+blood bag/i', (string)($ex['description'] ?? ''), $qm)) {
+            $expectedQty = (int)$qm[1];
+        }
+        $matched = [];
+        foreach ($stockInAll as $si) {
+            $siId = (int)$si['id'];
+            if (isset($mergedPurchaseUnitIds[$siId])) {
+                continue;
+            }
+            $isSep = (($si['donation_type'] ?? '') === 'Separation Only' || stripos((string)$si['notes'], 'Separation Only') !== false);
+            if ($isSep || ($si['donor_type'] ?? '') !== 'External Purchase') {
+                continue;
+            }
+            $siNorm = strtolower(trim(preg_replace('/\s+/', ' ', (string)($si['source_name'] ?? ''))));
+            if ($siNorm !== $vNorm) {
+                continue;
+            }
+            $siTs = (int)strtotime((string)($si['created_at'] ?: $si['collection_datetime']));
+            $rawBarcode = (string)($si['barcode'] ?? '');
+            $hasBarcodeInDesc = ($rawBarcode !== '' && !str_starts_with($rawBarcode, 'NOBAG-') && stripos((string)($ex['description'] ?? ''), $rawBarcode) !== false);
+            if ($hasBarcodeInDesc || abs($siTs - $exTs) <= 30) {
+                $matched[] = $si;
+                if ($expectedQty > 0 && count($matched) >= $expectedQty) {
+                    break;
+                }
+            }
+        }
+        if (!empty($matched)) {
+            foreach ($matched as $mSi) {
+                $mergedPurchaseUnitIds[(int)$mSi['id']] = true;
+            }
+            $purchaseBagsByExpId[$exId] = $matched;
+        }
+    }
+
     foreach ($summary['stock_in_rows'] ?? [] as $si) {
+        if (!empty($mergedPurchaseUnitIds[(int)$si['id']])) {
+            continue; // Consolidated into its Blood Bags Purchase row below
+        }
         $isSep = (($si['donation_type'] ?? '') === 'Separation Only' || stripos((string)$si['notes'], 'Separation Only') !== false);
         if ($isSep) {
             continue; // Separation units are summarized in the single Separation Only row below
@@ -3842,8 +3895,53 @@ function bbms_build_shift_chronological_log(array $summary): array
     }
 
     foreach ($summary['expense_rows'] ?? [] as $ex) {
+        $exId = (int)($ex['id'] ?? 0);
         $pm = (string)$ex['payment_method'];
         $isDue = stripos($pm, 'Due') !== false;
+        $matchedBags = $purchaseBagsByExpId[$exId] ?? [];
+        if (!empty($matchedBags)) {
+            $bagParts = [];
+            $grpSummary = [];
+            foreach ($matchedBags as $mb) {
+                $mBg = format_blood_group($mb['confirmed_blood_group'] ?: $mb['initial_blood_group']);
+                $mComp = $mb['comp_short'] ?? 'WB';
+                $mExp = format_date($mb['expiry_date']);
+                $mDispBag = bbms_display_bag_no((string)($mb['barcode'] ?? ''));
+                $key = $mBg . '|' . $mComp . '|' . $mExp;
+                $grpSummary[$key] = ($grpSummary[$key] ?? 0) + 1;
+                if ($mDispBag !== '') {
+                    $bagParts[] = $mDispBag . ' (' . $mBg . ')';
+                }
+            }
+            $summaryTextParts = [];
+            foreach ($grpSummary as $gKey => $cnt) {
+                [$gBg, $gComp, $gExp] = explode('|', $gKey);
+                $summaryTextParts[] = $gBg . ($cnt > 1 ? " x{$cnt}" : '') . " ({$gComp}) • Exp {$gExp}";
+            }
+            $bagDetailStr = implode('; ', $summaryTextParts);
+            if (!empty($bagParts)) {
+                $bagDetailStr .= ' [' . implode(', ', $bagParts) . ']';
+            }
+            $rows[] = [
+                'sort_dt' => $ex['created_at'],
+                'type' => 'IN',
+                'badge_cls' => 'bg-primary-subtle text-primary border border-primary-subtle',
+                'type_label' => 'Purchase In',
+                'ref' => $ex['expense_code'],
+                'sub_ref' => $ex['category'],
+                'party' => $ex['vendor_name'] ?: $ex['category'],
+                'party_sub' => 'Supplier Purchase • ' . count($matchedBags) . ' Bag(s)',
+                'bag_detail' => $bagDetailStr,
+                'donor' => $ex['vendor_name'] ?: 'Supplier',
+                'consumables' => '—',
+                'amount_total' => (float)$ex['amount'],
+                'amount_paid' => $isDue ? 0.0 : (float)$ex['amount'],
+                'amount_due' => $isDue ? (float)$ex['amount'] : 0.0,
+                'pay_mode' => $pm,
+                'staff' => $ex['staff_name'] ?? 'Staff',
+            ];
+            continue;
+        }
         $rows[] = [
             'sort_dt' => $ex['created_at'],
             'type' => 'EXP',
@@ -3852,8 +3950,8 @@ function bbms_build_shift_chronological_log(array $summary): array
             'ref' => $ex['expense_code'],
             'sub_ref' => $ex['category'],
             'party' => $ex['vendor_name'] ?: $ex['category'],
-            'party_sub' => $ex['description'],
-            'bag_detail' => $ex['description'],
+            'party_sub' => (string)$ex['category'],
+            'bag_detail' => (string)$ex['description'],
             'donor' => '—',
             'consumables' => '—',
             'amount_total' => (float)$ex['amount'],
