@@ -301,6 +301,7 @@ $buildReceivableTimeline = static function (array $invoices, string $mode, bool 
             'date' => $inv['invoice_date'],
             'ref' => $inv['invoice_number'],
             'voucher' => $inv['voucher_number'] ?? '',
+            'invoice_id' => $iid,
             'issue_id' => (int)($inv['issue_id'] ?? 0),
             'same_day_rcpt' => !empty($sameDayRcptsByInv[$iid]) ? implode(', ', $sameDayRcptsByInv[$iid]) : '',
             'same_day_method' => $methodsTxt,
@@ -321,6 +322,7 @@ $buildReceivableTimeline = static function (array $invoices, string $mode, bool 
             'date' => $pr['payment_date'],
             'ref' => $pr['receipt_number'],
             'voucher' => $pr['invoice_number'],
+            'invoice_id' => (int)($pr['invoice_id'] ?? 0),
             'issue_id' => (int)($pr['inv_issue_id'] ?? 0),
             'same_day_rcpt' => '',
             'same_day_method' => (string)$pr['payment_method'],
@@ -459,8 +461,26 @@ if (!$isDetailView):
     </div>
 </div>
 
-<!-- QUICK ADD MANUAL RECEIVABLE / PAYABLE FOR THIS PARTY -->
-<div class="bbms-card p-3 mb-3 border border-info-subtle bbms-no-print">
+<?php $partyActivity = bbms_get_party_complete_activity_history($selectedUnified['name'], (int)$selectedUnified['hospital_id'], (string)$selectedUnified['buyer_key']); ?>
+
+<!-- ACTION BUTTONS TO OPEN ADD KHATA ENTRY & COMPLETE LIVE ACTIVITY HISTORY -->
+<div class="row g-2 mb-3 bbms-no-print">
+    <div class="col-6">
+        <button type="button" class="btn btn-sm btn-outline-dark w-100 fw-semibold py-2 d-flex justify-content-between align-items-center" id="btnToggleAddKhata">
+            <span><i class="bi bi-plus-circle me-1"></i>Add Khata Entry (لینے / دینے کا اندراج)</span>
+            <i class="bi bi-chevron-down small"></i>
+        </button>
+    </div>
+    <div class="col-6">
+        <button type="button" class="btn btn-sm btn-outline-primary w-100 fw-semibold py-2 d-flex justify-content-between align-items-center" id="btnTogglePartyHistory">
+            <span><i class="bi bi-activity me-1"></i>Complete Live Activity History (<?= count($partyActivity) ?> Events)</span>
+            <i class="bi bi-chevron-down small"></i>
+        </button>
+    </div>
+</div>
+
+<!-- COLLAPSIBLE: QUICK ADD MANUAL RECEIVABLE / PAYABLE FOR THIS PARTY -->
+<div class="bbms-card p-3 mb-3 border border-info-subtle bbms-no-print d-none" id="plAddKhataPanel">
     <form method="post" class="row g-2 align-items-end">
         <?= csrf_field() ?>
         <input type="hidden" name="action" value="add_manual_khata">
@@ -486,6 +506,50 @@ if (!$isDetailView):
             <button type="submit" class="btn btn-sm btn-dark w-100 fw-semibold"><i class="bi bi-plus-circle me-1"></i>Add Entry</button>
         </div>
     </form>
+</div>
+
+<!-- COLLAPSIBLE: COMPLETE PARTY LIVE ACTIVITY HISTORY -->
+<div class="bbms-card mb-3 d-none" id="plPaneHistory">
+    <div class="bbms-card-header bg-light fw-bold">
+        <span><i class="bi bi-activity text-primary me-2"></i>Complete Party Live Activity History (مکمل پارٹی ہسٹری &mdash; <?= count($partyActivity) ?> Events)</span>
+        <span class="text-muted small">All Cash Purchases, Due Purchases, Pending Stock, Sales, Payments &amp; Corrections</span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-0 small" data-sortable="1">
+            <thead class="table-light">
+                <tr>
+                    <th>Date / Time</th>
+                    <th>Activity Type</th>
+                    <th>Ref #</th>
+                    <th>Details (تفصیل)</th>
+                    <th class="text-end">Amount</th>
+                    <th>Staff</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php foreach ($partyActivity as $pa): ?>
+                <tr>
+                    <td class="text-nowrap text-muted"><?= e(format_datetime($pa['sort_dt'])) ?></td>
+                    <td><span class="badge <?= e($pa['badge_cls']) ?>"><?= e($pa['type']) ?></span></td>
+                    <td>
+                        <code><?= e($pa['ref']) ?></code>
+                        <?php if (!empty($pa['bill_url'])): ?>
+                        <div class="bbms-no-print" style="font-size:0.7rem;">
+                            <a href="<?= e(url($pa['bill_url'])) ?>" class="text-decoration-none fw-semibold"><i class="bi bi-receipt"></i> Bill</a>
+                        </div>
+                        <?php endif; ?>
+                    </td>
+                    <td><?= e($pa['details']) ?></td>
+                    <td class="text-end fw-bold"><?= $pa['amount'] > 0 ? format_money($pa['amount']) : '<span class="text-muted">—</span>' ?></td>
+                    <td class="text-muted"><?= e($pa['staff']) ?></td>
+                </tr>
+                <?php endforeach; ?>
+                <?php if (empty($partyActivity)): ?>
+                <tr><td colspan="6" class="text-center text-muted py-3">No activity recorded for this party yet.</td></tr>
+                <?php endif; ?>
+            </tbody>
+        </table>
+    </div>
 </div>
 
 <!-- SECTION A: RECEIVABLE KHATA (CHRONOLOGICAL DATE-WISE STATEMENT) -->
@@ -549,7 +613,14 @@ if (!$isDetailView):
                 <tr class="<?= $isRecPayRow ? 'table-success bg-opacity-10' : '' ?>">
                     <td class="text-nowrap">
                         <div class="fw-semibold"><?= e(format_date($tRow['date'])) ?></div>
-                        <a href="<?= e(url('pages/shift_sheet.php?date=' . urlencode($tRow['date']))) ?>" class="text-muted bbms-no-print" style="font-size:0.7rem;" title="Check this date's Shift Register Sheet"><i class="bi bi-calendar2-check"></i> Sheet</a>
+                        <div class="d-flex gap-2 align-items-center bbms-no-print" style="font-size:0.7rem;">
+                            <a href="<?= e(url('pages/shift_sheet.php?date=' . urlencode($tRow['date']))) ?>" class="text-muted text-decoration-none" title="Check this date's Shift Register Sheet"><i class="bi bi-calendar2-check"></i> Sheet</a>
+                            <?php if (!empty($tRow['issue_id']) && (int)$tRow['issue_id'] > 0): ?>
+                            <a href="<?= e(url('pages/issue_bill.php?id=' . (int)$tRow['issue_id'])) ?>" class="khata-rec text-decoration-none fw-semibold" title="Open Printable Bill"><i class="bi bi-receipt"></i> Bill</a>
+                            <?php elseif (!empty($tRow['invoice_id']) && (int)$tRow['invoice_id'] > 0): ?>
+                            <a href="<?= e(url('pages/issue_bill.php?invoice_id=' . (int)$tRow['invoice_id'])) ?>" class="khata-rec text-decoration-none fw-semibold" title="Open Printable Bill"><i class="bi bi-receipt"></i> Bill</a>
+                            <?php endif; ?>
+                        </div>
                     </td>
                     <td>
                         <code><?= e($tRow['ref']) ?></code>
@@ -628,7 +699,10 @@ if (!$isDetailView):
                     <td><code><?= e($ex['expense_code']) ?></code></td>
                     <td class="text-nowrap">
                         <div><?= e(format_date($ex['expense_date'])) ?></div>
-                        <a href="<?= e(url('pages/shift_sheet.php?date=' . urlencode($ex['expense_date']))) ?>" class="text-muted bbms-no-print" style="font-size:0.7rem;"><i class="bi bi-calendar2-check"></i> Sheet</a>
+                        <div class="d-flex gap-2 align-items-center bbms-no-print" style="font-size:0.7rem;">
+                            <a href="<?= e(url('pages/shift_sheet.php?date=' . urlencode($ex['expense_date']))) ?>" class="text-muted text-decoration-none" title="Check this date's Shift Register Sheet"><i class="bi bi-calendar2-check"></i> Sheet</a>
+                            <a href="<?= e(url('pages/purchase_bill.php?id=' . (int)$ex['id'])) ?>" class="khata-pay text-decoration-none fw-semibold" title="Open Printable Purchase Bill"><i class="bi bi-receipt"></i> Bill</a>
+                        </div>
                     </td>
                     <td><?= e($ex['description']) ?></td>
                     <td><span class="badge <?= $isDue ? 'khata-pay-bg border' : 'bg-success-subtle text-success' ?>"><?= e($ex['payment_method']) ?></span></td>
@@ -679,44 +753,6 @@ if (!$isDetailView):
                 </tr>
                 <?php endforeach; ?>
                 <?php if (empty($selectedUnified['expenses'])): ?><tr><td colspan="6" class="text-center text-muted py-3">No payable entries for this party.</td></tr><?php endif; ?>
-            </tbody>
-        </table>
-    </div>
-</div>
-
-<!-- SECTION C: COMPLETE PARTY LIVE ACTIVITY HISTORY -->
-<?php $partyActivity = bbms_get_party_complete_activity_history($selectedUnified['name'], (int)$selectedUnified['hospital_id'], (string)$selectedUnified['buyer_key']); ?>
-<div class="bbms-card mt-3" id="plPaneHistory">
-    <div class="bbms-card-header bg-light fw-bold">
-        <span><i class="bi bi-activity text-primary me-2"></i>Complete Party Live Activity History (مکمل پارٹی ہسٹری &mdash; <?= count($partyActivity) ?> Events)</span>
-        <span class="text-muted small">All Cash Purchases, Due Purchases, Pending Stock, Sales, Payments &amp; Corrections</span>
-    </div>
-    <div class="table-responsive">
-        <table class="table table-sm table-hover align-middle mb-0 small" data-sortable="1">
-            <thead class="table-light">
-                <tr>
-                    <th>Date / Time</th>
-                    <th>Activity Type</th>
-                    <th>Ref #</th>
-                    <th>Details (تفصیل)</th>
-                    <th class="text-end">Amount</th>
-                    <th>Staff</th>
-                </tr>
-            </thead>
-            <tbody>
-                <?php foreach ($partyActivity as $pa): ?>
-                <tr>
-                    <td class="text-nowrap text-muted"><?= e(format_datetime($pa['sort_dt'])) ?></td>
-                    <td><span class="badge <?= e($pa['badge_cls']) ?>"><?= e($pa['type']) ?></span></td>
-                    <td><code><?= e($pa['ref']) ?></code></td>
-                    <td><?= e($pa['details']) ?></td>
-                    <td class="text-end fw-bold"><?= $pa['amount'] > 0 ? format_money($pa['amount']) : '<span class="text-muted">—</span>' ?></td>
-                    <td class="text-muted"><?= e($pa['staff']) ?></td>
-                </tr>
-                <?php endforeach; ?>
-                <?php if (empty($partyActivity)): ?>
-                <tr><td colspan="6" class="text-center text-muted py-3">No activity recorded for this party yet.</td></tr>
-                <?php endif; ?>
             </tbody>
         </table>
     </div>
@@ -869,7 +905,14 @@ if (!$isDetailView):
                 <tr class="<?= $isPatPayRow ? 'table-success bg-opacity-10' : '' ?>">
                     <td class="text-nowrap">
                         <div><?= e(format_date($row['date'])) ?></div>
-                        <a href="<?= e(url('pages/shift_sheet.php?date=' . urlencode($row['date']))) ?>" class="text-muted bbms-no-print" style="font-size:0.7rem;"><i class="bi bi-calendar2-check"></i> Sheet</a>
+                        <div class="d-flex gap-2 align-items-center bbms-no-print" style="font-size:0.7rem;">
+                            <a href="<?= e(url('pages/shift_sheet.php?date=' . urlencode($row['date']))) ?>" class="text-muted text-decoration-none"><i class="bi bi-calendar2-check"></i> Sheet</a>
+                            <?php if (!empty($row['issue_id']) && (int)$row['issue_id'] > 0): ?>
+                            <a href="<?= e(url('pages/issue_bill.php?id=' . (int)$row['issue_id'])) ?>" class="khata-rec text-decoration-none fw-semibold"><i class="bi bi-receipt"></i> Bill</a>
+                            <?php elseif (!empty($row['invoice_id']) && (int)$row['invoice_id'] > 0): ?>
+                            <a href="<?= e(url('pages/issue_bill.php?invoice_id=' . (int)$row['invoice_id'])) ?>" class="khata-rec text-decoration-none fw-semibold"><i class="bi bi-receipt"></i> Bill</a>
+                            <?php endif; ?>
+                        </div>
                     </td>
                     <td>
                         <code><?= e($row['ref']) ?></code>
@@ -949,7 +992,13 @@ if (!$isDetailView):
                 <?php foreach ($selectedSupplier['expenses'] as $ex): $isDue = stripos((string)$ex['payment_method'], 'Due') !== false; ?>
                 <tr>
                     <td><code><?= e($ex['expense_code']) ?></code></td>
-                    <td><?= e(format_date($ex['expense_date'])) ?></td>
+                    <td class="text-nowrap">
+                        <div><?= e(format_date($ex['expense_date'])) ?></div>
+                        <div class="d-flex gap-2 align-items-center bbms-no-print" style="font-size:0.7rem;">
+                            <a href="<?= e(url('pages/shift_sheet.php?date=' . urlencode($ex['expense_date']))) ?>" class="text-muted text-decoration-none"><i class="bi bi-calendar2-check"></i> Sheet</a>
+                            <a href="<?= e(url('pages/purchase_bill.php?id=' . (int)$ex['id'])) ?>" class="khata-pay text-decoration-none fw-semibold"><i class="bi bi-receipt"></i> Bill</a>
+                        </div>
+                    </td>
                     <td><?= e($ex['description']) ?></td>
                     <td><span class="badge <?= $isDue ? 'khata-pay-bg border' : 'bg-success-subtle text-success' ?>"><?= e($ex['payment_method']) ?></span></td>
                     <td class="text-end fw-bold <?= $isDue ? 'khata-pay' : '' ?>"><?= format_money($ex['amount']) ?></td>
@@ -1555,6 +1604,38 @@ document.addEventListener("DOMContentLoaded", function(){
             c.addEventListener("keydown", function(e){
                 if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setPane(c.getAttribute("data-pane-target")); }
             });
+        });
+    }
+    const btnAddKhata = document.getElementById("btnToggleAddKhata");
+    const addKhataPanel = document.getElementById("plAddKhataPanel");
+    const btnPatHist = document.getElementById("btnTogglePartyHistory");
+    const patHistPanel = document.getElementById("plPaneHistory");
+    if (btnAddKhata && addKhataPanel) {
+        btnAddKhata.addEventListener("click", function(){
+            const isNowHidden = addKhataPanel.classList.toggle("d-none");
+            btnAddKhata.classList.toggle("btn-dark", !isNowHidden);
+            btnAddKhata.classList.toggle("btn-outline-dark", isNowHidden);
+            if (!isNowHidden && patHistPanel && !patHistPanel.classList.contains("d-none")) {
+                patHistPanel.classList.add("d-none");
+                if (btnPatHist) {
+                    btnPatHist.classList.remove("btn-primary");
+                    btnPatHist.classList.add("btn-outline-primary");
+                }
+            }
+        });
+    }
+    if (btnPatHist && patHistPanel) {
+        btnPatHist.addEventListener("click", function(){
+            const isNowHidden = patHistPanel.classList.toggle("d-none");
+            btnPatHist.classList.toggle("btn-primary", !isNowHidden);
+            btnPatHist.classList.toggle("btn-outline-primary", isNowHidden);
+            if (!isNowHidden && addKhataPanel && !addKhataPanel.classList.contains("d-none")) {
+                addKhataPanel.classList.add("d-none");
+                if (btnAddKhata) {
+                    btnAddKhata.classList.remove("btn-dark");
+                    btnAddKhata.classList.add("btn-outline-dark");
+                }
+            }
         });
     }
 });

@@ -5838,6 +5838,7 @@ function bbms_get_party_complete_activity_history(string $partyName, int $hospit
             'amount' => (float)$er['amount'],
             'direction' => $isDue ? 'Payable' : 'Paid Out',
             'staff' => (string)($er['actor_name'] ?: 'Staff'),
+            'bill_url' => 'pages/purchase_bill.php?id=' . (int)$er['id'],
         ];
     }
 
@@ -5890,7 +5891,7 @@ function bbms_get_party_complete_activity_history(string $partyName, int $hospit
     }
     if (!empty($invConds)) {
         $invRows = db_fetch_all(
-            "SELECT inv.id, inv.invoice_number, inv.invoice_date, inv.total_amount, inv.paid_amount, inv.balance_amount, inv.status, inv.notes,
+            "SELECT inv.id, inv.invoice_number, inv.invoice_date, inv.issue_id, inv.total_amount, inv.paid_amount, inv.balance_amount, inv.status, inv.notes,
                     inv.created_at, bi.issue_code, u.full_name AS actor_name
              FROM invoices inv
              LEFT JOIN patients p ON p.id = inv.patient_id
@@ -5902,6 +5903,9 @@ function bbms_get_party_complete_activity_history(string $partyName, int $hospit
             $invTypes
         );
         foreach ($invRows as $ir) {
+            $bUrl = !empty($ir['issue_id'])
+                ? ('pages/issue_bill.php?id=' . (int)$ir['issue_id'])
+                : ('pages/issue_bill.php?invoice_id=' . (int)$ir['id']);
             $events[] = [
                 'sort_dt' => (string)($ir['created_at'] ?: $ir['invoice_date']),
                 'type' => 'Sale / Issue Bill (' . $ir['status'] . ')',
@@ -5911,11 +5915,12 @@ function bbms_get_party_complete_activity_history(string $partyName, int $hospit
                 'amount' => (float)$ir['total_amount'],
                 'direction' => 'Sale / Bill',
                 'staff' => (string)($ir['actor_name'] ?: 'Staff'),
+                'bill_url' => $bUrl,
             ];
         }
 
         $payRows = db_fetch_all(
-            "SELECT py.receipt_number, py.payment_date, py.payment_method, py.amount, py.notes, py.created_at, inv.invoice_number, u.full_name AS actor_name
+            "SELECT py.receipt_number, py.payment_date, py.payment_method, py.amount, py.notes, py.created_at, inv.id AS invoice_id, inv.issue_id, inv.invoice_number, u.full_name AS actor_name
              FROM payments py
              INNER JOIN invoices inv ON inv.id = py.invoice_id
              LEFT JOIN patients p ON p.id = inv.patient_id
@@ -5926,6 +5931,9 @@ function bbms_get_party_complete_activity_history(string $partyName, int $hospit
             $invTypes
         );
         foreach ($payRows as $pr) {
+            $bUrl = !empty($pr['issue_id'])
+                ? ('pages/issue_bill.php?id=' . (int)$pr['issue_id'])
+                : ('pages/issue_bill.php?invoice_id=' . (int)$pr['invoice_id']);
             $events[] = [
                 'sort_dt' => (string)($pr['created_at'] ?: $pr['payment_date']),
                 'type' => 'Payment Received (' . $pr['payment_method'] . ')',
@@ -5935,6 +5943,7 @@ function bbms_get_party_complete_activity_history(string $partyName, int $hospit
                 'amount' => (float)$pr['amount'],
                 'direction' => 'Cash In',
                 'staff' => (string)($pr['actor_name'] ?: 'Staff'),
+                'bill_url' => $bUrl,
             ];
         }
     }

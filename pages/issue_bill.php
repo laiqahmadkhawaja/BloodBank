@@ -1,29 +1,84 @@
 <?php
 require_once __DIR__ . '/../includes/init.php';
 require_once __DIR__ . '/../includes/simple_ops.php';
-require_perm('issues.view');
+require_any_perm(['issues.view', 'reports.view', 'finance.view']);
 
 bbms_simple_defaults_ensure();
 $issueId = (int)($_GET['id'] ?? 0);
-$issue = db_fetch_one(
-    "SELECT bi.*, p.patient_code, p.full_name AS patient_name, p.gender, p.age_years, p.blood_group AS patient_bg, p.contact_phone,
-            h.hospital_name, u.full_name AS issued_by_name, br.request_code, br.special_requirements
-     FROM blood_issues bi
-     INNER JOIN patients p ON p.id = bi.patient_id
-     INNER JOIN hospitals h ON h.id = bi.hospital_id
-     INNER JOIN blood_requests br ON br.id = bi.request_id
-     LEFT JOIN users u ON u.id = bi.issued_by
-     WHERE bi.id = ?",
-    [$issueId],
-    'i'
-);
+$invoiceIdParam = (int)($_GET['invoice_id'] ?? 0);
 
-if (!$issue) {
-    set_flash('warning', 'Issue record not found.');
+$issue = null;
+$invoice = null;
+if ($issueId > 0) {
+    $issue = db_fetch_one(
+        "SELECT bi.*, p.patient_code, p.full_name AS patient_name, p.gender, p.age_years, p.blood_group AS patient_bg, p.contact_phone,
+                h.hospital_name, u.full_name AS issued_by_name, br.request_code, br.special_requirements
+         FROM blood_issues bi
+         INNER JOIN patients p ON p.id = bi.patient_id
+         INNER JOIN hospitals h ON h.id = bi.hospital_id
+         INNER JOIN blood_requests br ON br.id = bi.request_id
+         LEFT JOIN users u ON u.id = bi.issued_by
+         WHERE bi.id = ?",
+        [$issueId],
+        'i'
+    );
+    if ($issue) {
+        $invoice = db_fetch_one("SELECT * FROM invoices WHERE issue_id = ? AND is_deleted = 0 ORDER BY id DESC LIMIT 1", [$issueId], 'i');
+    }
+} elseif ($invoiceIdParam > 0) {
+    $invoice = db_fetch_one("SELECT * FROM invoices WHERE id = ? AND is_deleted = 0", [$invoiceIdParam], 'i');
+    if ($invoice) {
+        if (!empty($invoice['issue_id'])) {
+            $issueId = (int)$invoice['issue_id'];
+            $issue = db_fetch_one(
+                "SELECT bi.*, p.patient_code, p.full_name AS patient_name, p.gender, p.age_years, p.blood_group AS patient_bg, p.contact_phone,
+                        h.hospital_name, u.full_name AS issued_by_name, br.request_code, br.special_requirements
+                 FROM blood_issues bi
+                 INNER JOIN patients p ON p.id = bi.patient_id
+                 INNER JOIN hospitals h ON h.id = bi.hospital_id
+                 INNER JOIN blood_requests br ON br.id = bi.request_id
+                 LEFT JOIN users u ON u.id = bi.issued_by
+                 WHERE bi.id = ?",
+                [$issueId],
+                'i'
+            );
+        }
+        if (!$issue) {
+            $pat = !empty($invoice['patient_id'])
+                ? db_fetch_one("SELECT * FROM patients WHERE id = ?", [(int)$invoice['patient_id']], 'i')
+                : null;
+            $hosp = db_fetch_one("SELECT * FROM hospitals WHERE id = ?", [(int)$invoice['hospital_id']], 'i');
+            $uCreated = !empty($invoice['created_by'])
+                ? db_fetch_val("SELECT full_name FROM users WHERE id = ?", [(int)$invoice['created_by']], 'i')
+                : 'Staff';
+            $issue = [
+                'id' => 0,
+                'issue_code' => $invoice['invoice_number'],
+                'voucher_number' => $invoice['invoice_number'],
+                'issue_datetime' => $invoice['invoice_date'] . ' 00:00:00',
+                'patient_code' => $pat['patient_code'] ?? ($hosp['hospital_code'] ?? '—'),
+                'patient_name' => $pat['full_name'] ?? ($hosp['hospital_name'] ?? 'Party'),
+                'gender' => $pat['gender'] ?? '',
+                'age_years' => $pat['age_years'] ?? 0,
+                'patient_bg' => $pat['blood_group'] ?? '',
+                'contact_phone' => $pat['contact_phone'] ?? ($hosp['contact_phone'] ?? ''),
+                'hospital_name' => $hosp['hospital_name'] ?? 'Counter',
+                'issued_by_name' => $uCreated ?: 'Staff',
+                'received_by' => $pat['full_name'] ?? ($hosp['hospital_name'] ?? 'Party'),
+                'receiver_id_no' => '',
+                'special_requirements' => 'Manual / Khata Bill',
+                'notes' => $invoice['notes'] ?? '',
+            ];
+        }
+    }
+}
+
+if (!$issue && !$invoice) {
+    set_flash('warning', 'Issue / Bill record not found.');
     redirect('pages/quick_issue.php');
 }
 
-$items = db_fetch_all(
+$items = $issueId > 0 ? db_fetch_all(
     "SELECT bii.*, bc.name AS comp_name, bc.short_code AS comp_code, bc.default_price, bu.volume_ml
      FROM blood_issue_items bii
      INNER JOIN blood_components bc ON bc.id = bii.component_id
@@ -32,13 +87,12 @@ $items = db_fetch_all(
      ORDER BY bii.id ASC",
     [$issueId],
     'i'
-);
+) : [];
 foreach ($items as &$it) {
     $it['_method'] = bbms_unit_screening_method((int)$it['blood_unit_id']);
 }
 unset($it);
 
-$invoice = db_fetch_one("SELECT * FROM invoices WHERE issue_id = ? AND is_deleted = 0 ORDER BY id DESC LIMIT 1", [$issueId], 'i');
 $invItems = $invoice ? db_fetch_all("SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY id ASC", [(int)$invoice['id']], 'i') : [];
 $invItemByUnit = [];
 foreach ($invItems as $ii) {
@@ -97,6 +151,10 @@ include __DIR__ . '/../includes/layout_start.php';
     font-size: 0.9rem;
     letter-spacing: 0.6px;
 }
+.doc-no-hf .doc-hf-head,
+.doc-no-hf .doc-hf-foot {
+    display: none !important;
+}
 </style>
 
 <?php
@@ -128,6 +186,9 @@ $waBillHref = ($waPhoneDigits !== '' && strlen($waPhoneDigits) >= 10)
 <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3 no-print mx-auto" style="max-width:760px;">
     <a href="<?= e(url('pages/quick_issue.php')) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Back to Issue / Sale</a>
     <div class="d-flex gap-2 flex-wrap">
+        <button type="button" class="btn btn-sm btn-outline-secondary fw-semibold" id="btnToggleHF" title="Hide Header & Footer for letterhead / plain print">
+            <i class="bi bi-layout-text-window-reverse me-1"></i>Without Header / Footer
+        </button>
         <button type="button" class="btn btn-sm btn-outline-primary fw-semibold" id="btnDownloadBill"
                 data-doc-download="1"
                 data-doc-selector=".bill-sheet"
@@ -152,15 +213,17 @@ $waBillHref = ($waPhoneDigits !== '' && strlen($waPhoneDigits) >= 10)
                 data-share-text="<?= e($waBillMsg) ?>">
             <i class="bi bi-share me-1"></i>Share PDF
         </button>
+        <?php if ($issueId > 0): ?>
         <a href="<?= e(url('pages/issue_report.php?id=' . $issueId)) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-file-earmark-medical me-1"></i>Cross Match Report + Consent</a>
+        <?php endif; ?>
         <button type="button" onclick="window.print()" class="btn btn-blood"><i class="bi bi-printer me-1"></i>Print Bill</button>
     </div>
 </div>
 
 <div class="bbms-doc-stage" data-doc-width="760">
 <div class="bbms-doc-scale">
-<div class="bill-sheet">
-    <div class="d-flex justify-content-between align-items-start border-bottom border-dark pb-2 mb-3">
+<div class="bill-sheet" id="issueBillSheet">
+    <div class="doc-hf-head d-flex justify-content-between align-items-start border-bottom border-dark pb-2 mb-3">
         <div class="d-flex align-items-center gap-2">
             <?php $billLogoUrl = bbms_logo_url(); ?>
             <?php if ($billLogoUrl !== ''): ?>
@@ -202,6 +265,7 @@ $waBillHref = ($waPhoneDigits !== '' && strlen($waPhoneDigits) >= 10)
             </tr>
         </thead>
         <tbody>
+            <?php if (!empty($items)): ?>
             <?php foreach ($items as $idx => $it):
                 $lineAmt = $invItemByUnit[(int)$it['blood_unit_id']] ?? ((float)$it['default_price']);
             ?>
@@ -214,6 +278,23 @@ $waBillHref = ($waPhoneDigits !== '' && strlen($waPhoneDigits) >= 10)
                 <td class="text-end fw-semibold"><?= number_format($lineAmt, 2) ?></td>
             </tr>
             <?php endforeach; ?>
+            <?php elseif (!empty($invItems)): ?>
+            <?php foreach ($invItems as $idx => $ii): ?>
+            <tr>
+                <td><?= $idx + 1 ?></td>
+                <td>—</td>
+                <td colspan="3"><?= e($ii['description'] ?? 'Khata / Bill Item') ?></td>
+                <td class="text-end fw-semibold"><?= number_format((float)($ii['line_total'] ?? 0), 2) ?></td>
+            </tr>
+            <?php endforeach; ?>
+            <?php else: ?>
+            <tr>
+                <td>1</td>
+                <td>—</td>
+                <td colspan="3"><?= e(($issue['notes'] ?? '') !== '' ? $issue['notes'] : 'Khata Receivable Entry') ?></td>
+                <td class="text-end fw-semibold"><?= number_format((float)($invoice['total_amount'] ?? 0), 2) ?></td>
+            </tr>
+            <?php endif; ?>
         </tbody>
     </table>
 
@@ -246,7 +327,7 @@ $waBillHref = ($waPhoneDigits !== '' && strlen($waPhoneDigits) >= 10)
         </div>
     </div>
 
-    <div class="row mt-4 pt-2 small">
+    <div class="doc-hf-foot row mt-4 pt-2 small">
         <div class="col-6">
             <div class="border-top pt-1 text-center" style="max-width:220px;">Receiver Signature</div>
         </div>
@@ -258,4 +339,22 @@ $waBillHref = ($waPhoneDigits !== '' && strlen($waPhoneDigits) >= 10)
 </div>
 </div>
 
-<?php include __DIR__ . '/../includes/layout_end.php'; ?>
+<?php
+$extra_scripts = '<script>
+document.addEventListener("DOMContentLoaded", function(){
+    var btn = document.getElementById("btnToggleHF");
+    var sheet = document.getElementById("issueBillSheet");
+    if (btn && sheet) {
+        btn.addEventListener("click", function(){
+            var hidden = sheet.classList.toggle("doc-no-hf");
+            btn.classList.toggle("btn-dark", hidden);
+            btn.classList.toggle("btn-outline-secondary", !hidden);
+            btn.innerHTML = hidden
+                ? "<i class=\"bi bi-eye me-1\"></i>Show Header / Footer"
+                : "<i class=\"bi bi-layout-text-window-reverse me-1\"></i>Without Header / Footer";
+        });
+    }
+});
+</script>';
+include __DIR__ . '/../includes/layout_end.php';
+?>

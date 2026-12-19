@@ -833,6 +833,10 @@ include __DIR__ . '/../includes/layout_start.php';
     font-weight: 600;
     color: #000;
 }
+.doc-no-hf .doc-hf-head,
+.doc-no-hf .doc-hf-foot {
+    display: none !important;
+}
 </style>
 
 <?php
@@ -898,6 +902,9 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
     </div>
     <div class="d-flex gap-2 flex-wrap">
         <?php if (!$showPartySetupForm): ?>
+        <button type="button" class="btn btn-sm btn-outline-secondary fw-semibold" id="btnToggleHF" title="Hide Header & Footer so only the middle report material remains">
+            <i class="bi bi-layout-text-window-reverse me-1"></i>Without Header / Footer
+        </button>
         <button type="button" class="btn btn-sm btn-outline-primary fw-semibold" id="btnDownloadReport"
                 data-doc-download="1"
                 data-doc-selector=".a4-sheet"
@@ -1113,18 +1120,18 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
     <div class="full-consent-card">
         <div class="d-flex justify-content-between align-items-center gap-2 border-bottom pb-2 mb-2">
             <?php if ($reportLogoUrl !== ''): ?>
-            <div style="width:74px;height:58px;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+            <div class="doc-hf-head" style="width:74px;height:58px;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
                 <img src="<?= e($reportLogoUrl) ?>" alt="Logo" style="max-width:74px;max-height:58px;object-fit:contain;">
             </div>
             <?php else: ?>
-            <div class="cm-seal">
+            <div class="cm-seal doc-hf-head">
                 <span style="font-size:14px;font-weight:900;">+</span>
                 <span style="font-size:6.5px;font-weight:700;"><?= e(mb_substr($centerTitle, 0, 12)) ?></span>
             </div>
             <?php endif; ?>
             <div class="text-center flex-grow-1">
-                <h2 class="cm-title"><?= e($centerTitle) ?></h2>
-                <div class="cm-sub"><?= e($centerSub) ?></div>
+                <h2 class="cm-title doc-hf-head"><?= e($centerTitle) ?></h2>
+                <div class="cm-sub doc-hf-head"><?= e($centerSub) ?></div>
                 <div class="cm-heading">PATIENT TRANSFUSION CONSENT FORM</div>
                 <div class="small fw-bold" dir="rtl" style="font-size:12px;">(اجازت نامہ برائے انتقالِ خون)</div>
             </div>
@@ -1275,7 +1282,7 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
         </div>
 
         <?php if ($footerAddr !== ''): ?>
-        <div class="cm-footer mt-2"><?= e($footerAddr) ?></div>
+        <div class="cm-footer doc-hf-foot mt-2"><?= e($footerAddr) ?></div>
         <?php endif; ?>
     </div>
 </div>
@@ -1288,21 +1295,21 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
     <div class="cm-card">
         <div class="d-flex justify-content-between align-items-center gap-2">
             <?php if ($reportLogoUrl !== ''): ?>
-            <div style="width:74px;height:58px;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+            <div class="doc-hf-head" style="width:74px;height:58px;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
                 <img src="<?= e($reportLogoUrl) ?>" alt="Logo" style="max-width:74px;max-height:58px;object-fit:contain;">
             </div>
             <?php else: ?>
-            <div class="cm-seal">
+            <div class="cm-seal doc-hf-head">
                 <span style="font-size:14px;font-weight:900;">+</span>
                 <span style="font-size:6.5px;font-weight:700;"><?= e(mb_substr($centerTitle, 0, 12)) ?></span>
             </div>
             <?php endif; ?>
             <div class="text-center flex-grow-1">
-                <h2 class="cm-title"><?= e($centerTitle) ?></h2>
-                <div class="cm-sub"><?= e($centerSub) ?></div>
+                <h2 class="cm-title doc-hf-head"><?= e($centerTitle) ?></h2>
+                <div class="cm-sub doc-hf-head"><?= e($centerSub) ?></div>
                 <div class="cm-heading"><?= e($reportTitle) ?> <span style="font-size:10px;font-weight:600;text-decoration:none;">(<?= e($sd['voucherTag']) ?>)</span></div>
             </div>
-            <div class="cm-seal">
+            <div class="cm-seal doc-hf-head">
                 <span style="font-size:10px;font-weight:800;">24 Hrs</span>
                 <span style="font-size:8px;font-weight:700;">Service</span>
                 <span style="font-size:6px;">SAVE LIFE</span>
@@ -1391,7 +1398,7 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
         </div>
 
         <?php if ($footerAddr !== ''): ?>
-        <div class="cm-footer"><?= e($footerAddr) ?></div>
+        <div class="cm-footer doc-hf-foot"><?= e($footerAddr) ?></div>
         <?php endif; ?>
 
         <?php if (!empty($instructionLines)): ?>
@@ -1466,7 +1473,7 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
                 <div class="sig-rule">Patient / Receiver Signature (دستخط مریض / وصول کنندہ)</div>
             </div>
         </div>
-        <div class="consent-issued-row">
+        <div class="consent-issued-row doc-hf-foot">
             <div class="consent-issued-box">Issued By: <?= e($issue['issued_by_name'] ?? 'Blood Bank Staff') ?></div>
         </div>
     </div>
@@ -1477,4 +1484,23 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
 </div>
 </div>
 
-<?php include __DIR__ . '/../includes/layout_end.php'; ?>
+<?php
+$extra_scripts = '<script>
+document.addEventListener("DOMContentLoaded", function(){
+    var btn = document.getElementById("btnToggleHF");
+    var sheets = document.querySelectorAll(".a4-sheet");
+    if (btn && sheets.length) {
+        btn.addEventListener("click", function(){
+            var hidden = !sheets[0].classList.contains("doc-no-hf");
+            sheets.forEach(function(s){ s.classList.toggle("doc-no-hf", hidden); });
+            btn.classList.toggle("btn-dark", hidden);
+            btn.classList.toggle("btn-outline-secondary", !hidden);
+            btn.innerHTML = hidden
+                ? "<i class=\"bi bi-eye me-1\"></i>Show Header / Footer"
+                : "<i class=\"bi bi-layout-text-window-reverse me-1\"></i>Without Header / Footer";
+        });
+    }
+});
+</script>';
+include __DIR__ . '/../includes/layout_end.php';
+?>
