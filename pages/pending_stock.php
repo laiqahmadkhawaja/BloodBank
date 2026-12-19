@@ -228,72 +228,180 @@ include __DIR__ . '/../includes/layout_start.php';
         <a href="<?= e(url('pages/stock_purchase.php')) ?>" class="btn btn-sm btn-primary"><i class="bi bi-bag-plus me-1"></i>Go to Buy Stock (Bulk In)</a>
         <?php endif; ?>
     </div>
-    <?php else: ?>
+    <?php else:
+        // Group Pending Stock into Time-wise Batch Boxes (same supplier + same time window within 60s or same donation batch)
+        $pendingBatches = [];
+        foreach ($pendingUnits as $pu) {
+            $uSupNorm = strtolower(trim(preg_replace('/\s+/', ' ', (string)($pu['supplier_name'] ?? ''))));
+            $uDonorType = (string)($pu['donor_type'] ?? '');
+            $uDt = (string)($pu['created_at'] ?: $pu['collection_datetime']);
+            $uTs = (int)strtotime($uDt);
+            $uDonId = (int)($pu['donation_id'] ?? 0);
+
+            $placed = false;
+            if (!empty($pendingBatches)) {
+                $lastIdx = count($pendingBatches) - 1;
+                $lastB = $pendingBatches[$lastIdx];
+                $sameSupplier = ($lastB['sup_norm'] === $uSupNorm && $lastB['donor_type'] === $uDonorType);
+                $sameDon = ($uDonId > 0 && $lastB['donation_id'] === $uDonId);
+                $closeTime = (abs($lastB['ref_ts'] - $uTs) <= 60);
+                if ($sameSupplier && ($sameDon || $closeTime)) {
+                    $pendingBatches[$lastIdx]['units'][] = $pu;
+                    $pendingBatches[$lastIdx]['ref_ts'] = min($pendingBatches[$lastIdx]['ref_ts'], $uTs);
+                    $bgKey = (string)($pu['confirmed_blood_group'] ?: $pu['initial_blood_group']);
+                    $pendingBatches[$lastIdx]['groups'][$bgKey] = ($pendingBatches[$lastIdx]['groups'][$bgKey] ?? 0) + 1;
+                    $placed = true;
+                }
+            }
+            if (!$placed) {
+                $bgKey = (string)($pu['confirmed_blood_group'] ?: $pu['initial_blood_group']);
+                $pendingBatches[] = [
+                    'sup_norm' => $uSupNorm,
+                    'supplier_name' => (string)($pu['supplier_name'] ?? 'Supplier'),
+                    'donor_type' => $uDonorType,
+                    'donation_id' => $uDonId,
+                    'dt' => $uDt,
+                    'ref_ts' => $uTs,
+                    'entered_by' => (string)($pu['entered_by'] ?: 'Staff'),
+                    'groups' => [$bgKey => 1],
+                    'units' => [$pu],
+                ];
+            }
+        }
+        $batchThemes = [
+            ['border' => '#2563eb', 'bg' => '#eff6ff', 'badge' => 'bg-primary text-white'],
+            ['border' => '#d97706', 'bg' => '#fffbeb', 'badge' => 'bg-warning text-dark'],
+            ['border' => '#0d9488', 'bg' => '#f0fdfa', 'badge' => 'bg-info text-dark'],
+            ['border' => '#7c3aed', 'bg' => '#f5f3ff', 'badge' => 'bg-secondary text-white'],
+            ['border' => '#dc2626', 'bg' => '#fef2f2', 'badge' => 'bg-danger text-white'],
+            ['border' => '#059669', 'bg' => '#ecfdf5', 'badge' => 'bg-success text-white'],
+        ];
+    ?>
     <form method="post" id="pendingBulkForm">
         <?= csrf_field() ?>
         <input type="hidden" name="action" value="approve_pending_bulk">
-        <?php if ($canVerifyPending): ?>
         <div class="p-2 bg-light border-bottom d-flex justify-content-between align-items-center flex-wrap gap-2">
-            <div class="form-check ms-2 mb-0">
-                <input class="form-check-input" type="checkbox" id="chkAllPending" checked>
-                <label class="form-check-label small fw-semibold" for="chkAllPending">Select All Pending Bags</label>
+            <div class="d-flex align-items-center gap-3 flex-wrap">
+                <?php if ($canVerifyPending): ?>
+                <div class="form-check ms-2 mb-0">
+                    <input class="form-check-input" type="checkbox" id="chkAllPending" checked>
+                    <label class="form-check-label small fw-semibold" for="chkAllPending">Select All Pending Bags</label>
+                </div>
+                <?php endif; ?>
+                <span class="badge bg-dark-subtle text-dark border"><?= count($pendingBatches) ?> Time-Wise Batch(es)</span>
+                <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="btnToggleAllBatches">
+                    <i class="bi bi-arrows-expand me-1"></i>Expand All
+                </button>
             </div>
+            <?php if ($canVerifyPending): ?>
             <button type="submit" class="btn btn-sm btn-success fw-semibold">
                 <i class="bi bi-check2-circle me-1"></i>Approve Selected &rarr; Move to Available Stock
             </button>
+            <?php endif; ?>
         </div>
-        <?php endif; ?>
-        <div class="table-responsive">
-            <table class="table table-sm table-hover align-middle mb-0 small">
-                <thead class="table-light">
-                    <tr>
-                        <?php if ($canVerifyPending): ?><th style="width:30px;">Pick</th><?php endif; ?>
-                        <th>Date</th>
-                        <th>Bag #</th>
-                        <th>Blood Group</th>
-                        <th>Comp</th>
-                        <th>Screening</th>
-                        <th>Source / Supplier</th>
-                        <th>Expiry</th>
-                        <th>Notes</th>
-                        <?php if ($canVerifyPending): ?><th>Actions</th><?php endif; ?>
-                    </tr>
-                </thead>
-                <tbody>
-                    <?php foreach ($pendingUnits as $pu):
-                        $pBag = bbms_display_bag_no($pu['barcode']);
-                        $pBg = $pu['confirmed_blood_group'] ?: $pu['initial_blood_group'];
-                    ?>
-                    <tr>
+
+        <div class="p-2 p-md-3 d-flex flex-column gap-2">
+            <?php foreach ($pendingBatches as $bIdx => $batch):
+                $theme = $batchThemes[$bIdx % count($batchThemes)];
+                $batchCount = count($batch['units']);
+                $batchBodyId = 'psBatchBody' . $bIdx;
+            ?>
+            <div class="rounded overflow-hidden shadow-sm ps-batch-box" style="border: 2px solid <?= e($theme['border']) ?>; background: #fff;">
+                <div class="p-2 px-3 d-flex justify-content-between align-items-center flex-wrap gap-2 ps-batch-header"
+                     data-target="<?= e($batchBodyId) ?>"
+                     style="background: <?= e($theme['bg']) ?>; cursor: pointer;">
+                    <div class="d-flex align-items-center flex-wrap gap-2">
                         <?php if ($canVerifyPending): ?>
-                        <td><input type="checkbox" class="form-check-input pending-chk" name="pending_unit_ids[]" value="<?= (int)$pu['id'] ?>" checked></td>
+                        <input type="checkbox" class="form-check-input m-0 ps-batch-chk" data-batch="<?= $bIdx ?>" checked title="Select / deselect all bags in this batch" onclick="event.stopPropagation();">
                         <?php endif; ?>
-                        <td class="text-nowrap"><?= e(format_date($pu['collection_datetime'])) ?></td>
-                        <td><?= $pBag !== '' ? '<code>' . e($pBag) . '</code>' : '<span class="text-muted">—</span>' ?></td>
-                        <td><?= blood_group_badge($pBg) ?></td>
-                        <td><span class="badge bg-light text-dark border"><?= e($pu['comp_code']) ?></span></td>
-                        <td><span class="badge bg-light text-dark border"><?= e(bbms_unit_screening_method((int)$pu['id'])) ?></span></td>
-                        <td>
-                            <span class="fw-semibold"><?= e($pu['supplier_name']) ?></span>
-                            <span class="text-muted">(<?= e($pu['donor_type'] === 'External Purchase' ? 'Purchased' : 'Donor') ?>)</span>
-                        </td>
-                        <td class="text-nowrap"><?= e(format_date($pu['expiry_date'])) ?></td>
-                        <td class="text-muted"><?= e($pu['notes'] ?: '—') ?></td>
+                        <span class="badge <?= e($theme['badge']) ?>">#<?= $bIdx + 1 ?> &bull; <?= $batchCount ?> Bag(s)</span>
+                        <span class="fw-bold text-dark">
+                            <?= e($batch['supplier_name']) ?>
+                            <span class="fw-normal text-muted small">(<?= e($batch['donor_type'] === 'External Purchase' ? 'Purchased' : 'Donor') ?>)</span>
+                        </span>
+                        <span class="badge bg-white text-dark border">
+                            <i class="bi bi-clock me-1"></i><?= e(format_datetime($batch['dt'])) ?>
+                        </span>
+                        <span class="small text-muted">By: <strong><?= e($batch['entered_by']) ?></strong></span>
+                        <span class="d-inline-flex flex-wrap gap-1 ms-1">
+                            <?php foreach ($batch['groups'] as $gCd => $gQty): ?>
+                            <span class="badge bg-white text-dark border border-secondary-subtle"><?= e(format_blood_group($gCd)) ?> &times;<?= (int)$gQty ?></span>
+                            <?php endforeach; ?>
+                        </span>
+                    </div>
+                    <div class="d-flex align-items-center gap-1" onclick="event.stopPropagation();">
                         <?php if ($canVerifyPending): ?>
-                        <td>
-                            <div class="d-flex gap-1">
-                                <button type="submit" form="approveSingle<?= (int)$pu['id'] ?>" class="btn btn-sm btn-success py-0 px-2 text-nowrap">Approve</button>
-                                <button type="submit" form="discardSingle<?= (int)$pu['id'] ?>" class="btn btn-sm btn-outline-danger py-0 px-2" title="Reject / Discard" onclick="return confirm('Discard this pending bag?');"><i class="bi bi-trash"></i></button>
-                            </div>
-                        </td>
+                        <button type="submit" form="approveBatchForm<?= $bIdx ?>" class="btn btn-sm btn-success fw-semibold py-0 px-2 text-nowrap" title="Approve all <?= $batchCount ?> bag(s) in this batch">
+                            <i class="bi bi-check2-all me-1"></i>Approve Batch (<?= $batchCount ?>)
+                        </button>
                         <?php endif; ?>
-                    </tr>
-                    <?php endforeach; ?>
-                </tbody>
-            </table>
+                        <button type="button" class="btn btn-sm btn-outline-dark py-0 px-2 ps-batch-toggle-btn text-nowrap" data-target="<?= e($batchBodyId) ?>">
+                            <i class="bi bi-chevron-down me-1"></i>Open
+                        </button>
+                    </div>
+                </div>
+
+                <div id="<?= e($batchBodyId) ?>" class="ps-batch-body d-none border-top">
+                    <div class="table-responsive">
+                        <table class="table table-sm table-hover align-middle mb-0 small">
+                            <thead class="table-light">
+                                <tr>
+                                    <?php if ($canVerifyPending): ?><th style="width:30px;">Pick</th><?php endif; ?>
+                                    <th>Date / Time</th>
+                                    <th>Bag #</th>
+                                    <th>Blood Group</th>
+                                    <th>Comp</th>
+                                    <th>Screening</th>
+                                    <th>Expiry</th>
+                                    <th>Notes</th>
+                                    <?php if ($canVerifyPending): ?><th>Actions</th><?php endif; ?>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <?php foreach ($batch['units'] as $pu):
+                                    $pBag = bbms_display_bag_no($pu['barcode']);
+                                    $pBg = $pu['confirmed_blood_group'] ?: $pu['initial_blood_group'];
+                                ?>
+                                <tr>
+                                    <?php if ($canVerifyPending): ?>
+                                    <td><input type="checkbox" class="form-check-input pending-chk ps-unit-chk-<?= $bIdx ?>" data-batch="<?= $bIdx ?>" name="pending_unit_ids[]" value="<?= (int)$pu['id'] ?>" checked></td>
+                                    <?php endif; ?>
+                                    <td class="text-nowrap"><?= e(format_datetime($pu['created_at'] ?: $pu['collection_datetime'])) ?></td>
+                                    <td><?= $pBag !== '' ? '<code>' . e($pBag) . '</code>' : '<span class="text-muted">—</span>' ?></td>
+                                    <td><?= blood_group_badge($pBg) ?></td>
+                                    <td><span class="badge bg-light text-dark border"><?= e($pu['comp_code']) ?></span></td>
+                                    <td><span class="badge bg-light text-dark border"><?= e(bbms_unit_screening_method((int)$pu['id'])) ?></span></td>
+                                    <td class="text-nowrap"><?= e(format_date($pu['expiry_date'])) ?></td>
+                                    <td class="text-muted"><?= e($pu['notes'] ?: '—') ?></td>
+                                    <?php if ($canVerifyPending): ?>
+                                    <td>
+                                        <div class="d-flex gap-1">
+                                            <button type="submit" form="approveSingle<?= (int)$pu['id'] ?>" class="btn btn-sm btn-success py-0 px-2 text-nowrap">Approve</button>
+                                            <button type="submit" form="discardSingle<?= (int)$pu['id'] ?>" class="btn btn-sm btn-outline-danger py-0 px-2" title="Reject / Discard" onclick="return confirm('Discard this pending bag?');"><i class="bi bi-trash"></i></button>
+                                        </div>
+                                    </td>
+                                    <?php endif; ?>
+                                </tr>
+                                <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+            <?php endforeach; ?>
         </div>
     </form>
-    <?php if ($canVerifyPending): foreach ($pendingUnits as $pu): ?>
+    <?php if ($canVerifyPending):
+        foreach ($pendingBatches as $bIdx => $batch): ?>
+    <form method="post" id="approveBatchForm<?= $bIdx ?>" class="d-none">
+        <?= csrf_field() ?>
+        <input type="hidden" name="action" value="approve_pending_bulk">
+        <?php foreach ($batch['units'] as $bPu): ?>
+        <input type="hidden" name="pending_unit_ids[]" value="<?= (int)$bPu['id'] ?>">
+        <?php endforeach; ?>
+    </form>
+        <?php endforeach;
+        foreach ($pendingUnits as $pu): ?>
     <form method="post" id="approveSingle<?= (int)$pu['id'] ?>" class="d-none">
         <?= csrf_field() ?>
         <input type="hidden" name="action" value="approve_pending_unit">
@@ -430,9 +538,46 @@ if ($canVerifyPending && !empty($recentPurchaseBills)):
 $extra_scripts = '<script>
 document.addEventListener("DOMContentLoaded", function() {
     const chkAll = document.getElementById("chkAllPending");
+    const batchChks = document.querySelectorAll(".ps-batch-chk");
     if (chkAll) {
         chkAll.addEventListener("change", function() {
             document.querySelectorAll(".pending-chk").forEach(cb => cb.checked = chkAll.checked);
+            batchChks.forEach(cb => cb.checked = chkAll.checked);
+        });
+    }
+    batchChks.forEach(function(bChk) {
+        bChk.addEventListener("change", function() {
+            const bIdx = this.getAttribute("data-batch");
+            document.querySelectorAll(".ps-unit-chk-" + bIdx).forEach(cb => cb.checked = bChk.checked);
+        });
+    });
+    function setBatchOpen(bodyEl, open) {
+        if (!bodyEl) return;
+        bodyEl.classList.toggle("d-none", !open);
+        const btn = document.querySelector(".ps-batch-toggle-btn[data-target=\"" + bodyEl.id + "\"]");
+        if (btn) {
+            btn.innerHTML = open
+                ? "<i class=\"bi bi-chevron-up me-1\"></i>Close"
+                : "<i class=\"bi bi-chevron-down me-1\"></i>Open";
+        }
+    }
+    document.querySelectorAll(".ps-batch-header, .ps-batch-toggle-btn").forEach(function(el) {
+        el.addEventListener("click", function() {
+            const targetId = this.getAttribute("data-target");
+            const bodyEl = targetId ? document.getElementById(targetId) : null;
+            if (!bodyEl) return;
+            setBatchOpen(bodyEl, bodyEl.classList.contains("d-none"));
+        });
+    });
+    const btnToggleAll = document.getElementById("btnToggleAllBatches");
+    if (btnToggleAll) {
+        let allExpanded = false;
+        btnToggleAll.addEventListener("click", function() {
+            allExpanded = !allExpanded;
+            document.querySelectorAll(".ps-batch-body").forEach(b => setBatchOpen(b, allExpanded));
+            btnToggleAll.innerHTML = allExpanded
+                ? "<i class=\"bi bi-arrows-collapse me-1\"></i>Collapse All"
+                : "<i class=\"bi bi-arrows-expand me-1\"></i>Expand All";
         });
     }
     const btnSearch = document.getElementById("btnTogglePsSearch");

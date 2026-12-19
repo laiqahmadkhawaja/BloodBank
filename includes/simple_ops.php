@@ -1208,14 +1208,18 @@ function bbms_get_pending_stock_units(?string $bloodGroup = null): array
     }
     return db_fetch_all(
         "SELECT bu.id, bu.unit_code, bu.barcode, bu.confirmed_blood_group, bu.initial_blood_group,
-                bu.expiry_date, bu.collection_datetime, bu.volume_ml, bu.notes,
+                bu.expiry_date, bu.collection_datetime, bu.created_at, bu.donation_id, bu.volume_ml, bu.notes,
                 d.full_name AS supplier_name, d.donor_type,
-                bc.short_code AS comp_code, bc.name AS comp_name
+                bc.short_code AS comp_code, bc.name AS comp_name,
+                COALESCE(don.donation_code, '') AS donation_code,
+                COALESCE(u.full_name, 'Staff') AS entered_by
          FROM blood_units bu
          INNER JOIN donors d ON d.id = bu.donor_id
          INNER JOIN blood_components bc ON bc.id = bu.component_id
+         LEFT JOIN donations don ON don.id = bu.donation_id
+         LEFT JOIN users u ON u.id = bu.collection_staff_id
          WHERE {$where}
-         ORDER BY bu.id DESC",
+         ORDER BY COALESCE(bu.created_at, bu.collection_datetime) DESC, bu.id DESC",
         $params
     );
 }
