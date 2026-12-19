@@ -112,6 +112,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!$expRow) {
                 throw new RuntimeException('Daily expense entry not found.');
             }
+            bbms_assert_shift_mutable((int)$activeShift['id'], (string)($expRow['created_at'] ?? ''));
             db_exec(
                 "UPDATE expenses SET status = 'Voided', is_deleted = 1, deleted_at = NOW(), deleted_by = ? WHERE id = ?",
                 [$uid, $expId],
@@ -136,6 +137,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         $retShift = (int)($_POST['ret_shift_id'] ?? 0);
         redirect($retShift > 0 ? ('pages/daily_report.php?scope=shift&shift_id=' . $retShift) : 'pages/daily_report.php');
+    } elseif ($postAction === 'record_owner_deposit') {
+        try {
+            $depAmt = (float)($_POST['deposit_amount'] ?? 0);
+            $depTo = trim((string)($_POST['to_recipient'] ?? 'Doctor Sahib (Owner)'));
+            $depFrom = trim((string)($_POST['from_staff_name'] ?? $currentUserName));
+            $depMode = trim((string)($_POST['payment_mode'] ?? 'Cash'));
+            $depNotes = trim((string)($_POST['deposit_notes'] ?? ''));
+            $depShiftId = (int)($_POST['shift_id'] ?? 0);
+            $rec = bbms_record_owner_cash_handover($depAmt, $depTo, $depMode, $depNotes, $uid, $depShiftId > 0 ? $depShiftId : null, $depFrom);
+            set_flash('success', "Recorded Owner Cash Handover {$rec['handover_code']}: " . format_money($rec['amount']) . " ({$depMode}) handed over to {$rec['to_recipient']} by {$rec['from_staff_name']}.");
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+        }
+        $retShift = (int)($_POST['ret_shift_id'] ?? 0);
+        redirect($retShift > 0 ? ('pages/daily_report.php?scope=shift&shift_id=' . $retShift) : 'pages/daily_report.php');
+    } elseif ($postAction === 'void_owner_deposit') {
+        try {
+            bbms_void_owner_cash_handover((int)($_POST['deposit_id'] ?? 0), $uid);
+            set_flash('info', 'Owner cash handover entry voided.');
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+        }
+        redirect('pages/daily_report.php');
     }
 }
 
@@ -934,10 +958,11 @@ $dueDetailUrl = 'pages/simple_reports.php?tab=due';
         <div class="col-12 col-md-4">
             <label class="form-label small fw-semibold mb-1">Handover To (Next Operator) *</label>
             <select name="handover_to" class="form-select form-select-sm" data-searchable="1" required>
-                <option value="">-- Select Next Employee --</option>
+                <option value="">-- Select Next Employee / Owner --</option>
                 <?php foreach ($handoverChoices as $su): ?>
                 <option value="<?= e($su['full_name']) ?>"><?= e($su['full_name']) ?> (<?= e($su['username']) ?>)</option>
                 <?php endforeach; ?>
+                <option value="Doctor Sahib (Owner)">Doctor Sahib (Owner)</option>
             </select>
         </div>
         <div class="col-12 col-md-5">
@@ -958,6 +983,125 @@ $dueDetailUrl = 'pages/simple_reports.php?tab=due';
     Click <strong>Start Shift</strong> above to open your live Stock Movement, Consumables, Daily Expense, Lab Summary &amp; Cash Handover Sheet.
 </div>
 <?php endif; ?>
+<?php
+$ownerCashInfo = bbms_get_owner_cash_summary($reportDate);
+$liveOpenCashPool = 0.0;
+if ($openShift && $openShift['shift_date'] === $reportDate) {
+    $openSummary = bbms_get_daily_working_summary($reportDate, null, $openShift['started_at'], null, (float)$openShift['opening_cash']);
+    $openLab = bbms_lab_get_summary($reportDate, $openShift['started_at'], null, (int)$openShift['id']);
+    $openScope = (string)($openShift['dept_scope'] ?? 'All');
+    if ($openScope === 'Lab') {
+        $liveOpenCashPool = (float)($openLab['totals']['final_amount'] ?? 0);
+    } elseif ($openScope === 'Blood Bank') {
+        $liveOpenCashPool = (float)($openSummary['totals']['net_cash_hand'] ?? 0);
+    } else {
+        $liveOpenCashPool = (float)($openSummary['totals']['net_cash_hand'] ?? 0) + (float)($openLab['totals']['final_amount'] ?? 0);
+    }
+}
+$totalDayCounterPool = round($ownerCashInfo['closed_shift_cash'] + $liveOpenCashPool, 2);
+$remainingCounterCash = round($totalDayCounterPool - $ownerCashInfo['deposited_cash_day'], 2);
+?>
+<!-- Owner / Doctor Sahib Cash Handover Khata (ڈاکٹر صاحب / مالک کیش کھاتہ) -->
+<div class="bbms-card mb-3 border-success-subtle bbms-no-print" id="drOwnerCashCard">
+    <div class="bbms-card-header bg-light">
+        <span><i class="bi bi-safe2-fill text-success me-2"></i>Staff Handover &rarr; Doctor Sahib (Owner) Cash Khata (ڈاکٹر صاحب کیش کھاتہ)</span>
+        <span class="badge bg-success">All-Time Deposited: <?= format_money($ownerCashInfo['all_time_cash']) ?></span>
+    </div>
+    <div class="p-3">
+        <div class="row g-2 mb-3 text-center small">
+            <div class="col-6 col-md-3">
+                <div class="border rounded p-2 bg-light">
+                    <div class="text-muted">Closed Shifts Cash (<?= e(format_date($reportDate)) ?>)</div>
+                    <div class="fw-bold fs-6 text-dark"><?= format_money($ownerCashInfo['closed_shift_cash']) ?></div>
+                </div>
+            </div>
+            <div class="col-6 col-md-3">
+                <div class="border rounded p-2 bg-light">
+                    <div class="text-muted">Active Shift Live Cash</div>
+                    <div class="fw-bold fs-6 text-primary"><?= format_money($liveOpenCashPool) ?></div>
+                </div>
+            </div>
+            <div class="col-6 col-md-3">
+                <div class="border rounded p-2 bg-success-subtle bg-opacity-25 border-success-subtle">
+                    <div class="text-success fw-semibold">Given to Doctor Sahib</div>
+                    <div class="fw-bold fs-6 text-success"><?= format_money($ownerCashInfo['deposited_cash_day']) ?></div>
+                </div>
+            </div>
+            <div class="col-6 col-md-3">
+                <div class="border rounded p-2 <?= $remainingCounterCash > 0.01 ? 'bg-warning-subtle' : 'bg-light' ?>">
+                    <div class="text-muted fw-semibold">Remaining With Staff</div>
+                    <div class="fw-bold fs-6 <?= $remainingCounterCash > 0.01 ? 'text-dark' : 'text-success' ?>"><?= format_money($remainingCounterCash) ?></div>
+                </div>
+            </div>
+        </div>
+
+        <form method="post" class="row g-2 align-items-end mb-3">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="record_owner_deposit">
+            <input type="hidden" name="ret_shift_id" value="<?= $useShiftMode && $selectedShift ? (int)$selectedShift['id'] : 0 ?>">
+            <input type="hidden" name="shift_id" value="<?= $openShift ? (int)$openShift['id'] : 0 ?>">
+            <div class="col-6 col-md-3">
+                <label class="form-label small fw-semibold mb-1">Handed Over By (Staff) *</label>
+                <input type="text" name="from_staff_name" class="form-control form-control-sm" value="<?= e($currentUserName) ?>" required>
+            </div>
+            <div class="col-6 col-md-3">
+                <label class="form-label small fw-semibold mb-1">Given To (Owner / Receiver) *</label>
+                <input type="text" name="to_recipient" class="form-control form-control-sm" value="Doctor Sahib (Owner)" required>
+            </div>
+            <div class="col-6 col-md-2">
+                <label class="form-label small fw-semibold mb-1">Amount (PKR) *</label>
+                <input type="number" step="0.01" min="1" name="deposit_amount" class="form-control form-control-sm fw-bold" value="<?= $remainingCounterCash > 0 ? e(number_format($remainingCounterCash, 2, '.', '')) : '' ?>" placeholder="0" required>
+            </div>
+            <div class="col-6 col-md-2">
+                <label class="form-label small fw-semibold mb-1">Mode</label>
+                <select name="payment_mode" class="form-select form-select-sm" data-no-search="1">
+                    <option value="Cash">Cash</option>
+                    <option value="Bank Transfer">Bank Transfer</option>
+                </select>
+            </div>
+            <div class="col-12 col-md-2">
+                <button type="submit" class="btn btn-sm btn-success w-100 fw-semibold"><i class="bi bi-check2-circle me-1"></i>Record Handover</button>
+            </div>
+            <div class="col-12">
+                <input type="text" name="deposit_notes" class="form-control form-control-sm" placeholder="Optional note (e.g. Day Blood Bank Fatima + Lab Sneha + Night Samar combined cash handed to Dr Sahib)">
+            </div>
+        </form>
+
+        <?php if (!empty($ownerCashInfo['deposits'])): ?>
+        <div class="table-responsive">
+            <table class="table table-sm table-bordered align-middle mb-0 small">
+                <thead class="table-light">
+                    <tr><th>Slip #</th><th>Date / Time</th><th>From Staff</th><th>Received By</th><th>Mode</th><th>Notes</th><th class="text-end">Amount</th><?php if (is_admin()): ?><th>Action</th><?php endif; ?></tr>
+                </thead>
+                <tbody>
+                    <?php foreach ($ownerCashInfo['deposits'] as $dp): ?>
+                    <tr>
+                        <td><code><?= e($dp['handover_code']) ?></code></td>
+                        <td class="text-nowrap"><?= e(format_datetime($dp['handover_datetime'])) ?></td>
+                        <td class="fw-semibold"><?= e($dp['from_staff_name']) ?></td>
+                        <td><span class="badge bg-success-subtle text-success border"><?= e($dp['to_recipient']) ?></span></td>
+                        <td><?= e($dp['payment_mode']) ?></td>
+                        <td class="text-muted"><?= e($dp['notes'] ?: '—') ?></td>
+                        <td class="text-end fw-bold text-success"><?= format_money($dp['amount']) ?></td>
+                        <?php if (is_admin()): ?>
+                        <td>
+                            <form method="post" onsubmit="return confirm('Void owner deposit <?= e($dp['handover_code']) ?>?');">
+                                <?= csrf_field() ?>
+                                <input type="hidden" name="action" value="void_owner_deposit">
+                                <input type="hidden" name="deposit_id" value="<?= (int)$dp['id'] ?>">
+                                <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-1" title="Void (Admin)"><i class="bi bi-trash"></i></button>
+                            </form>
+                        </td>
+                        <?php endif; ?>
+                    </tr>
+                    <?php endforeach; ?>
+                </tbody>
+            </table>
+        </div>
+        <?php endif; ?>
+    </div>
+</div>
+
 <details class="bbms-card mb-3 bbms-no-print" id="drShiftHistoryAccordion">
     <summary class="bbms-card-header" style="cursor:pointer;list-style:none;">
         <span><i class="bi bi-journal-check text-primary me-2"></i>Staff Attendance &amp; Previous Shift Handover Log (گزشتہ شفٹ ہینڈ اوور ریکارڈ)</span>

@@ -2752,6 +2752,7 @@ function bbms_daily_report_ensure(): void
           `started_by` INT UNSIGNED NOT NULL,
           `ended_by` INT UNSIGNED DEFAULT NULL,
           `staff_name` VARCHAR(120) NOT NULL,
+          `dept_scope` VARCHAR(30) NOT NULL DEFAULT 'All',
           `shift_slot` VARCHAR(60) DEFAULT NULL,
           `attendance_status` VARCHAR(40) NOT NULL DEFAULT 'Present',
           `opening_cash` DECIMAL(14,2) NOT NULL DEFAULT 0.00,
@@ -2779,6 +2780,30 @@ function bbms_daily_report_ensure(): void
     if (!in_array('attendance_status', $cols, true)) {
         db()->query("ALTER TABLE `daily_shift_handovers` ADD COLUMN `attendance_status` VARCHAR(40) NOT NULL DEFAULT 'Present' AFTER `shift_slot`");
     }
+    if (!in_array('dept_scope', $cols, true)) {
+        db()->query("ALTER TABLE `daily_shift_handovers` ADD COLUMN `dept_scope` VARCHAR(30) NOT NULL DEFAULT 'All' AFTER `staff_name`");
+    }
+
+    db()->query(
+        "CREATE TABLE IF NOT EXISTS `owner_cash_handovers` (
+          `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+          `handover_code` VARCHAR(32) NOT NULL,
+          `handover_date` DATE NOT NULL,
+          `handover_datetime` DATETIME NOT NULL,
+          `shift_id` INT UNSIGNED DEFAULT NULL,
+          `from_user_id` INT UNSIGNED DEFAULT NULL,
+          `from_staff_name` VARCHAR(120) NOT NULL,
+          `to_recipient` VARCHAR(120) NOT NULL DEFAULT 'Doctor Sahib (Owner)',
+          `amount` DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+          `payment_mode` VARCHAR(40) NOT NULL DEFAULT 'Cash',
+          `notes` VARCHAR(255) DEFAULT NULL,
+          `status` ENUM('Deposited','Voided') NOT NULL DEFAULT 'Deposited',
+          `created_by` INT UNSIGNED DEFAULT NULL,
+          `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (`id`),
+          KEY `idx_owner_cash_date` (`handover_date`, `status`, `id`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+    );
 }
 
 /**
@@ -2918,25 +2943,75 @@ function bbms_get_current_stock_snapshot(): array
     return $snapshot;
 }
 
+function bbms_detect_user_dept_scope(): string
+{
+    if (!function_exists('current_user') || !current_user()) {
+        return 'All';
+    }
+    if (function_exists('is_admin') && is_admin()) {
+        return 'All';
+    }
+    $hasLab = function_exists('has_perm') && has_perm('laboratory.view');
+    $hasBlood = function_exists('has_any_perm') && has_any_perm(['issues.view', 'inventory.view', 'donations.create']);
+    if ($hasLab && !$hasBlood) {
+        return 'Lab';
+    }
+    if ($hasBlood && !$hasLab) {
+        return 'Blood Bank';
+    }
+    return 'All';
+}
+
 /**
- * Fetch the currently open shift (if any).
+ * Fetch the currently open shift (if any), preferring current user's own open shift or matching dept scope.
  */
-function bbms_get_open_shift(): ?array
+function bbms_get_open_shift(?int $preferUserId = null): ?array
 {
     bbms_daily_report_ensure();
+    $uid = $preferUserId ?? (function_exists('current_user') && current_user() ? (int)(current_user()['id'] ?? 0) : 0);
+    if ($uid > 0) {
+        $own = db_fetch_one("SELECT * FROM daily_shift_handovers WHERE status = 'Open' AND started_by = ? ORDER BY id DESC LIMIT 1", [$uid], 'i');
+        if ($own) {
+            return $own;
+        }
+    }
+    $scope = bbms_detect_user_dept_scope();
+    if ($scope !== 'All') {
+        $scoped = db_fetch_one(
+            "SELECT * FROM daily_shift_handovers WHERE status = 'Open' AND (dept_scope = ? OR dept_scope = 'All') ORDER BY (dept_scope = ?) DESC, id DESC LIMIT 1",
+            [$scope, $scope],
+            'ss'
+        );
+        if ($scoped) {
+            return $scoped;
+        }
+        return null;
+    }
     $row = db_fetch_one("SELECT * FROM daily_shift_handovers WHERE status = 'Open' ORDER BY id DESC LIMIT 1");
     return $row ?: null;
 }
 
 /**
  * Start a new duty shift starting at Zero Cash (or specified float) and snapshotting current stock.
+ * Allows concurrent Lab-only and Blood-Bank-only Day shifts when different operators work separately.
  */
-function bbms_start_daily_shift(int $uid, string $staffName, float $openingCash = 0.0, string $notes = '', string $shiftSlotKey = ''): int
+function bbms_start_daily_shift(int $uid, string $staffName, float $openingCash = 0.0, string $notes = '', string $shiftSlotKey = '', ?string $deptScope = null): int
 {
     bbms_daily_report_ensure();
-    $existingOpen = bbms_get_open_shift();
-    if ($existingOpen) {
-        throw new RuntimeException('An active shift (' . $existingOpen['shift_code'] . ') is already open. Please close & handover it before starting a new shift.');
+    $scope = $deptScope ?: bbms_detect_user_dept_scope();
+    if (!in_array($scope, ['All', 'Blood Bank', 'Lab'], true)) {
+        $scope = 'All';
+    }
+
+    $openRows = db_fetch_all("SELECT * FROM daily_shift_handovers WHERE status = 'Open' ORDER BY id DESC");
+    foreach ($openRows as $or) {
+        $orScope = (string)($or['dept_scope'] ?? 'All');
+        if ((int)$or['started_by'] === $uid) {
+            throw new RuntimeException('You already have an active shift (' . $or['shift_code'] . ') open. Please close & handover it first.');
+        }
+        if ($scope === 'All' || $orScope === 'All' || $orScope === $scope) {
+            throw new RuntimeException('An active ' . ($orScope === 'All' ? '' : ($orScope . ' ')) . 'shift (' . $or['shift_code'] . ' — ' . $or['staff_name'] . ') is already open. Please close & handover it before starting a new ' . $scope . ' shift.');
+        }
     }
 
     $slotKey = $shiftSlotKey !== '' ? $shiftSlotKey : bbms_detect_shift_slot();
@@ -2948,11 +3023,11 @@ function bbms_start_daily_shift(int $uid, string $staffName, float $openingCash 
     $stockSnap = json_encode(bbms_get_current_stock_snapshot());
 
     $id = db_insert(
-        "INSERT INTO daily_shift_handovers (shift_code, shift_date, started_at, started_by, staff_name, shift_slot, attendance_status, opening_cash, opening_stock_json, notes, status)
-         VALUES (?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, 'Open')",
-        [$shiftCode, $today, $uid, trim($staffName) !== '' ? trim($staffName) : 'Counter Staff', $attInfo['slot_label'], $attInfo['attendance'], max(0.0, round($openingCash, 2)), $stockSnap, trim($notes)]
+        "INSERT INTO daily_shift_handovers (shift_code, shift_date, started_at, started_by, staff_name, dept_scope, shift_slot, attendance_status, opening_cash, opening_stock_json, notes, status)
+         VALUES (?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, ?, 'Open')",
+        [$shiftCode, $today, $uid, trim($staffName) !== '' ? trim($staffName) : 'Counter Staff', $scope, $attInfo['slot_label'], $attInfo['attendance'], max(0.0, round($openingCash, 2)), $stockSnap, trim($notes)]
     );
-    audit_log('SHIFT_STARTED', 'reports', $id, $shiftCode, null, ['opening_cash' => $openingCash, 'slot' => $attInfo['slot_label'], 'attendance' => $attInfo['attendance']]);
+    audit_log('SHIFT_STARTED', 'reports', $id, $shiftCode, null, ['opening_cash' => $openingCash, 'slot' => $attInfo['slot_label'], 'attendance' => $attInfo['attendance'], 'dept_scope' => $scope]);
     return $id;
 }
 
@@ -2968,7 +3043,36 @@ function bbms_close_daily_shift(int $shiftId, int $uid, string $handoverTo = '',
     }
 
     $now = date('Y-m-d H:i:s');
+    $deptScope = (string)($shift['dept_scope'] ?? 'All');
     $summary = bbms_get_daily_working_summary($shift['shift_date'], null, $shift['started_at'], $now, (float)$shift['opening_cash']);
+    $labSummary = function_exists('bbms_lab_get_summary')
+        ? bbms_lab_get_summary($shift['shift_date'], $shift['started_at'], $now, $shiftId)
+        : ['totals' => ['cash_received' => 0.0, 'online_received' => 0.0, 'total_lenay_hain' => 0.0, 'total_denay_hain' => 0.0, 'expense_paid' => 0.0, 'share_paid' => 0.0, 'dr_share_paid' => 0.0, 'final_amount' => 0.0]];
+    $lt = $labSummary['totals'];
+
+    if ($deptScope === 'Lab') {
+        $cashIn = round((float)$lt['cash_received'], 2);
+        $bankIn = round((float)$lt['online_received'], 2);
+        $recDue = round((float)$lt['total_lenay_hain'], 2);
+        $cashOut = round((float)$lt['expense_paid'] + (float)$lt['share_paid'] + (float)$lt['dr_share_paid'], 2);
+        $payDue = round((float)$lt['total_denay_hain'], 2);
+        $closingCash = round((float)$shift['opening_cash'] + (float)$lt['final_amount'], 2);
+    } elseif ($deptScope === 'Blood Bank') {
+        $cashIn = (float)$summary['totals']['cash_in'];
+        $bankIn = (float)$summary['totals']['bank_in'];
+        $recDue = (float)$summary['totals']['receivable_due'];
+        $cashOut = (float)$summary['totals']['cash_out'];
+        $payDue = (float)$summary['totals']['payable_due'];
+        $closingCash = (float)$summary['totals']['net_cash_hand'];
+    } else {
+        $cashIn = round((float)$summary['totals']['cash_in'] + (float)$lt['cash_received'], 2);
+        $bankIn = round((float)$summary['totals']['bank_in'] + (float)$lt['online_received'], 2);
+        $recDue = round((float)$summary['totals']['receivable_due'] + (float)$lt['total_lenay_hain'], 2);
+        $cashOut = round((float)$summary['totals']['cash_out'] + (float)$lt['expense_paid'] + (float)$lt['share_paid'] + (float)$lt['dr_share_paid'], 2);
+        $payDue = round((float)$summary['totals']['payable_due'] + (float)$lt['total_denay_hain'], 2);
+        $closingCash = round((float)$summary['totals']['net_cash_hand'] + (float)$lt['final_amount'], 2);
+    }
+
     $closingSnap = json_encode(bbms_get_current_stock_snapshot());
     $mergedNotes = trim($shift['notes'] . ($notes !== '' ? ($shift['notes'] !== '' ? ' | ' : '') . $notes : ''));
 
@@ -2981,12 +3085,12 @@ function bbms_close_daily_shift(int $shiftId, int $uid, string $handoverTo = '',
         [
             $now,
             $uid,
-            $summary['totals']['cash_in'],
-            $summary['totals']['bank_in'],
-            $summary['totals']['receivable_due'],
-            $summary['totals']['cash_out'],
-            $summary['totals']['payable_due'],
-            $summary['totals']['net_cash_hand'],
+            $cashIn,
+            $bankIn,
+            $recDue,
+            $cashOut,
+            $payDue,
+            $closingCash,
             $closingSnap,
             trim($handoverTo),
             $mergedNotes,
@@ -2995,8 +3099,9 @@ function bbms_close_daily_shift(int $shiftId, int $uid, string $handoverTo = '',
         'siddddddsssi'
     );
     audit_log('SHIFT_HANDOVER_CLOSED', 'reports', $shiftId, $shift['shift_code'], null, [
-        'closing_cash' => $summary['totals']['net_cash_hand'],
+        'closing_cash' => $closingCash,
         'handover_to' => $handoverTo,
+        'dept_scope' => $deptScope,
     ]);
 
     return db_fetch_one("SELECT * FROM daily_shift_handovers WHERE id = ?", [$shiftId], 'i') ?: $shift;
@@ -3746,7 +3851,10 @@ function bbms_get_supplier_khatas(): array
     $allPurchaseExpenses = db_fetch_all(
         "SELECT * FROM expenses
          WHERE is_deleted = 0 AND status != 'Voided'
-           AND (category IN ('Blood Stock Purchase', 'Party Khata Payable') OR payment_method LIKE '%Due%')
+           AND (
+               category IN ('Blood Stock Purchase', 'Blood Bags Purchase', 'Consumables Purchase', 'Party Khata Payable')
+               OR payment_method LIKE '%Due%'
+           )
          ORDER BY expense_date DESC, id DESC"
     );
     $supplierGroups = [];
@@ -5394,6 +5502,358 @@ function bbms_describe_unit_source(array $u): array
         'search' => strtolower($name . ' ' . $path . ' ' . $donorCode . ' ' . $donType),
     ];
 }
+
+/**
+ * Prevent non-Admin edits/voids on entries or expenses belonging to a Closed & Locked shift.
+ */
+function bbms_assert_shift_mutable(?int $shiftId, ?string $entryDt = null): void
+{
+    if (function_exists('is_admin') && is_admin()) {
+        return;
+    }
+    bbms_daily_report_ensure();
+    if ($shiftId !== null && $shiftId > 0) {
+        $sh = db_fetch_one("SELECT id, shift_code, status FROM daily_shift_handovers WHERE id = ?", [$shiftId], 'i');
+        if ($sh && ($sh['status'] ?? '') === 'Closed') {
+            throw new RuntimeException("Shift {$sh['shift_code']} is CLOSED & LOCKED against tampering. Only Administrator can modify closed shift records.");
+        }
+    }
+    if ($entryDt !== null && $entryDt !== '') {
+        $dtCheck = strlen($entryDt) === 10 ? ($entryDt . ' 12:00:00') : $entryDt;
+        $closedMatch = db_fetch_one(
+            "SELECT shift_code FROM daily_shift_handovers
+             WHERE status = 'Closed' AND started_at <= ? AND ended_at IS NOT NULL AND ended_at >= ?
+             ORDER BY id DESC LIMIT 1",
+            [$dtCheck, $dtCheck],
+            'ss'
+        );
+        if ($closedMatch) {
+            throw new RuntimeException("This entry belongs to Closed Shift {$closedMatch['shift_code']} (Locked). Only Administrator can edit closed shift records.");
+        }
+    }
+}
+
+/**
+ * Record cash/bank handover to Doctor Sahib (Owner Vault / Account) so staff cash clears cleanly.
+ */
+function bbms_record_owner_cash_handover(
+    float $amount,
+    string $toRecipient,
+    string $paymentMode,
+    string $notes,
+    int $uid,
+    ?int $shiftId = null,
+    string $fromStaffName = ''
+): array {
+    bbms_daily_report_ensure();
+    $amt = round($amount, 2);
+    if ($amt <= 0) {
+        throw new RuntimeException('Please enter a handover amount greater than 0.');
+    }
+    $recipient = trim($toRecipient) !== '' ? mb_substr(trim($toRecipient), 0, 120) : 'Doctor Sahib (Owner)';
+    $mode = in_array($paymentMode, ['Cash', 'Bank Transfer', 'Online'], true) ? $paymentMode : 'Cash';
+    $today = date('Y-m-d');
+    $seq = (int)db_fetch_val("SELECT COUNT(*) FROM owner_cash_handovers WHERE handover_date = ?", [$today]) + 1;
+    $code = 'DRH-' . date('Ymd') . '-' . str_pad((string)$seq, 2, '0', STR_PAD_LEFT);
+    $staff = trim($fromStaffName);
+    if ($staff === '' && function_exists('current_user') && current_user()) {
+        $staff = (string)(current_user()['full_name'] ?? 'Counter Staff');
+    }
+
+    $id = db_insert(
+        "INSERT INTO owner_cash_handovers (handover_code, handover_date, handover_datetime, shift_id, from_user_id, from_staff_name, to_recipient, amount, payment_mode, notes, status, created_by)
+         VALUES (?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, 'Deposited', ?)",
+        [$code, $today, $shiftId ?: null, $uid ?: null, $staff ?: 'Counter Staff', $recipient, $amt, $mode, mb_substr(trim($notes), 0, 250), $uid ?: null]
+    );
+    audit_log('OWNER_CASH_HANDOVER', 'finance', $id, $code, null, [
+        'from' => $staff,
+        'to' => $recipient,
+        'amount' => $amt,
+        'mode' => $mode,
+    ]);
+    return db_fetch_one("SELECT * FROM owner_cash_handovers WHERE id = ?", [$id], 'i') ?: ['id' => $id, 'handover_code' => $code, 'amount' => $amt];
+}
+
+function bbms_void_owner_cash_handover(int $id, int $uid): void
+{
+    bbms_daily_report_ensure();
+    if (!function_exists('is_admin') || !is_admin()) {
+        throw new RuntimeException('Only Administrator can void an Owner Cash Handover entry.');
+    }
+    $row = db_fetch_one("SELECT * FROM owner_cash_handovers WHERE id = ? AND status = 'Deposited'", [$id], 'i');
+    if (!$row) {
+        throw new RuntimeException('Owner cash deposit record not found.');
+    }
+    db_exec("UPDATE owner_cash_handovers SET status = 'Voided' WHERE id = ?", [$id], 'i');
+    audit_log('OWNER_CASH_HANDOVER_VOIDED', 'finance', $id, (string)$row['handover_code'], null, ['amount' => (float)$row['amount']]);
+}
+
+/**
+ * Date-wise & cumulative reconciliation of Staff Shift Handovers vs Deposits to Doctor Sahib (Owner).
+ */
+function bbms_get_owner_cash_summary(string $dateYmd = ''): array
+{
+    bbms_daily_report_ensure();
+    $d = $dateYmd !== '' ? $dateYmd : date('Y-m-d');
+    $shifts = db_fetch_all(
+        "SELECT * FROM daily_shift_handovers WHERE shift_date = ? ORDER BY id ASC",
+        [$d],
+        's'
+    );
+    $deposits = db_fetch_all(
+        "SELECT * FROM owner_cash_handovers WHERE handover_date = ? AND status = 'Deposited' ORDER BY id DESC",
+        [$d],
+        's'
+    );
+    $closedShiftCash = 0.0;
+    foreach ($shifts as $sh) {
+        if (($sh['status'] ?? '') === 'Closed') {
+            $closedShiftCash += (float)$sh['closing_cash'];
+        }
+    }
+    $depositedCashDay = 0.0;
+    $depositedBankDay = 0.0;
+    foreach ($deposits as $dp) {
+        if (($dp['payment_mode'] ?? 'Cash') === 'Cash') {
+            $depositedCashDay += (float)$dp['amount'];
+        } else {
+            $depositedBankDay += (float)$dp['amount'];
+        }
+    }
+    $allTimeOwnerCash = (float)db_fetch_val("SELECT COALESCE(SUM(amount), 0) FROM owner_cash_handovers WHERE status = 'Deposited' AND payment_mode = 'Cash'");
+    $allTimeOwnerTotal = (float)db_fetch_val("SELECT COALESCE(SUM(amount), 0) FROM owner_cash_handovers WHERE status = 'Deposited'");
+
+    return [
+        'date' => $d,
+        'shifts' => $shifts,
+        'deposits' => $deposits,
+        'closed_shift_cash' => round($closedShiftCash, 2),
+        'deposited_cash_day' => round($depositedCashDay, 2),
+        'deposited_bank_day' => round($depositedBankDay, 2),
+        'deposited_total_day' => round($depositedCashDay + $depositedBankDay, 2),
+        'all_time_cash' => round($allTimeOwnerCash, 2),
+        'all_time_total' => round($allTimeOwnerTotal, 2),
+    ];
+}
+
+/**
+ * Fix / switch an existing supplier purchase expense between Cash/Bank (Paid) and Payment Due,
+ * or correct vendor_name / amount cleanly with full audit log.
+ */
+function bbms_update_supplier_expense_payment(
+    int $expenseId,
+    string $newMethod,
+    ?string $newVendorName,
+    ?float $newAmount,
+    int $uid
+): array {
+    $exp = db_fetch_one("SELECT * FROM expenses WHERE id = ? AND is_deleted = 0 AND status != 'Voided'", [$expenseId], 'i');
+    if (!$exp) {
+        throw new RuntimeException('Purchase / Supplier expense record not found.');
+    }
+
+    $cleanMethod = trim($newMethod) !== '' ? trim($newMethod) : (string)$exp['payment_method'];
+    $isDue = stripos($cleanMethod, 'Due') !== false;
+    $vendor = ($newVendorName !== null && trim($newVendorName) !== '')
+        ? mb_substr(trim(preg_replace('/\s+/', ' ', $newVendorName)), 0, 150)
+        : (string)$exp['vendor_name'];
+    $amt = ($newAmount !== null && $newAmount > 0) ? round($newAmount, 2) : round((float)$exp['amount'], 2);
+
+    $desc = (string)$exp['description'];
+    $descNoTag = preg_replace('/^\[PAYMENT DUE\]\s*/i', '', $desc);
+    $newDesc = $isDue ? ('[PAYMENT DUE] ' . $descNoTag) : $descNoTag;
+    $newStatus = $isDue ? 'Pending Approval' : 'Approved';
+    $approvedBy = $isDue ? null : $uid;
+    $approvedAt = $isDue ? null : date('Y-m-d H:i:s');
+
+    db_exec(
+        "UPDATE expenses
+         SET payment_method = ?, vendor_name = ?, amount = ?, description = ?, status = ?, approved_by = ?, approved_at = ?
+         WHERE id = ?",
+        [$cleanMethod, $vendor, $amt, $newDesc, $newStatus, $approvedBy, $approvedAt, $expenseId],
+        'ssdssisi'
+    );
+
+    audit_log('SUPPLIER_EXPENSE_UPDATED', 'finance', $expenseId, (string)$exp['expense_code'], json_encode([
+        'method' => $exp['payment_method'],
+        'vendor' => $exp['vendor_name'],
+        'amount' => $exp['amount'],
+    ]), [
+        'method' => $cleanMethod,
+        'vendor' => $vendor,
+        'amount' => $amt,
+    ]);
+
+    return db_fetch_one("SELECT * FROM expenses WHERE id = ?", [$expenseId], 'i') ?: $exp;
+}
+
+/**
+ * Unified chronological Live Activity History for any Party (Purchases Paid/Due/Pending, Invoices, Payments, Bags, Audit Events).
+ */
+function bbms_get_party_complete_activity_history(string $partyName, int $hospitalId = 0, string $buyerKey = ''): array
+{
+    $cleanName = trim(preg_replace('/\s+/', ' ', $partyName));
+    if ($cleanName === '') {
+        return [];
+    }
+    $events = [];
+
+    // 1. All Supplier / Party Expenses (Cash, Bank, Due, Settled)
+    $expRows = db_fetch_all(
+        "SELECT e.*, u.full_name AS actor_name
+         FROM expenses e
+         LEFT JOIN users u ON u.id = e.created_by
+         WHERE e.is_deleted = 0 AND e.status != 'Voided'
+           AND LOWER(TRIM(COALESCE(e.vendor_name, ''))) = LOWER(?)
+         ORDER BY e.expense_date DESC, e.id DESC
+         LIMIT 80",
+        [$cleanName],
+        's'
+    );
+    foreach ($expRows as $er) {
+        $isDue = stripos((string)$er['payment_method'], 'Due') !== false;
+        $events[] = [
+            'sort_dt' => ($er['created_at'] ?: ($er['expense_date'] . ' 12:00:00')),
+            'type' => $isDue ? 'Purchase / Payable Due' : 'Purchase Paid (' . $er['payment_method'] . ')',
+            'badge_cls' => $isDue ? 'bg-warning-subtle text-dark border border-warning-subtle' : 'bg-success-subtle text-success border border-success-subtle',
+            'ref' => (string)$er['expense_code'],
+            'details' => (string)$er['description'] . ' [' . $er['category'] . ']',
+            'amount' => (float)$er['amount'],
+            'direction' => $isDue ? 'Payable' : 'Paid Out',
+            'staff' => (string)($er['actor_name'] ?: 'Staff'),
+        ];
+    }
+
+    // 2. All Blood Bag Stock Purchases / Pending Stock from this Supplier
+    $bagRows = db_fetch_all(
+        "SELECT bu.id, bu.barcode, bu.confirmed_blood_group, bu.initial_blood_group, bu.inventory_status,
+                bu.collection_datetime, bu.created_at, bu.notes, bc.short_code AS comp_code,
+                d.full_name AS donor_name, u.full_name AS actor_name
+         FROM blood_units bu
+         INNER JOIN donors d ON d.id = bu.donor_id
+         INNER JOIN blood_components bc ON bc.id = bu.component_id
+         LEFT JOIN donations don ON don.id = bu.donation_id
+         LEFT JOIN users u ON u.id = don.created_by
+         WHERE bu.is_deleted = 0 AND d.donor_type = 'External Purchase'
+           AND (LOWER(TRIM(d.full_name)) = LOWER(?) OR LOWER(COALESCE(bu.notes,'')) LIKE LOWER(?))
+         ORDER BY bu.id DESC
+         LIMIT 60",
+        [$cleanName, '%' . $cleanName . '%'],
+        'ss'
+    );
+    foreach ($bagRows as $br) {
+        $bg = $br['confirmed_blood_group'] ?: $br['initial_blood_group'];
+        $bagDisp = bbms_display_bag_no((string)$br['barcode']) ?: 'No Bag #';
+        $isPend = ($br['inventory_status'] === 'Testing Pending');
+        $events[] = [
+            'sort_dt' => (string)($br['created_at'] ?: $br['collection_datetime']),
+            'type' => $isPend ? 'Pending Stock Bag' : 'Purchased Bag (' . $br['inventory_status'] . ')',
+            'badge_cls' => $isPend ? 'bg-warning text-dark' : 'bg-primary-subtle text-primary border border-primary-subtle',
+            'ref' => $bagDisp,
+            'details' => format_blood_group($bg) . ' ' . $br['comp_code'] . ' — ' . (string)($br['notes'] ?: ''),
+            'amount' => 0.0,
+            'direction' => 'Stock In',
+            'staff' => (string)($br['actor_name'] ?: 'Staff'),
+        ];
+    }
+
+    // 3. Invoices & Payments for Hospital / Buyer Party
+    $invConds = [];
+    $invParams = [];
+    $invTypes = '';
+    if ($hospitalId > 0) {
+        $invConds[] = "inv.hospital_id = ?";
+        $invParams[] = $hospitalId;
+        $invTypes .= 'i';
+    }
+    if ($buyerKey !== '' || $hospitalId === 0) {
+        $invConds[] = "LOWER(TRIM(COALESCE(p.full_name, ''))) = LOWER(?)";
+        $invParams[] = $cleanName;
+        $invTypes .= 's';
+    }
+    if (!empty($invConds)) {
+        $invRows = db_fetch_all(
+            "SELECT inv.id, inv.invoice_number, inv.invoice_date, inv.total_amount, inv.paid_amount, inv.balance_amount, inv.status, inv.notes,
+                    inv.created_at, bi.issue_code, u.full_name AS actor_name
+             FROM invoices inv
+             LEFT JOIN patients p ON p.id = inv.patient_id
+             LEFT JOIN blood_issues bi ON bi.id = inv.issue_id
+             LEFT JOIN users u ON u.id = inv.created_by
+             WHERE inv.is_deleted = 0 AND inv.status != 'Cancelled' AND (" . implode(' OR ', $invConds) . ")
+             ORDER BY inv.id DESC LIMIT 60",
+            $invParams,
+            $invTypes
+        );
+        foreach ($invRows as $ir) {
+            $events[] = [
+                'sort_dt' => (string)($ir['created_at'] ?: $ir['invoice_date']),
+                'type' => 'Sale / Issue Bill (' . $ir['status'] . ')',
+                'badge_cls' => ((float)$ir['balance_amount'] > 0.009) ? 'bg-danger-subtle text-danger border border-danger-subtle' : 'bg-info-subtle text-info-emphasis border border-info-subtle',
+                'ref' => (string)($ir['issue_code'] ?: $ir['invoice_number']),
+                'details' => trim((string)$ir['notes'] . ' (Paid: ' . format_money($ir['paid_amount']) . ' | Due: ' . format_money($ir['balance_amount']) . ')'),
+                'amount' => (float)$ir['total_amount'],
+                'direction' => 'Sale / Bill',
+                'staff' => (string)($ir['actor_name'] ?: 'Staff'),
+            ];
+        }
+
+        $payRows = db_fetch_all(
+            "SELECT py.receipt_number, py.payment_date, py.payment_method, py.amount, py.notes, py.created_at, inv.invoice_number, u.full_name AS actor_name
+             FROM payments py
+             INNER JOIN invoices inv ON inv.id = py.invoice_id
+             LEFT JOIN patients p ON p.id = inv.patient_id
+             LEFT JOIN users u ON u.id = py.received_by
+             WHERE py.status != 'Voided' AND inv.is_deleted = 0 AND (" . implode(' OR ', $invConds) . ")
+             ORDER BY py.id DESC LIMIT 60",
+            $invParams,
+            $invTypes
+        );
+        foreach ($payRows as $pr) {
+            $events[] = [
+                'sort_dt' => (string)($pr['created_at'] ?: $pr['payment_date']),
+                'type' => 'Payment Received (' . $pr['payment_method'] . ')',
+                'badge_cls' => 'bg-success text-white',
+                'ref' => (string)$pr['receipt_number'],
+                'details' => 'Against ' . $pr['invoice_number'] . ($pr['notes'] ? ' — ' . $pr['notes'] : ''),
+                'amount' => (float)$pr['amount'],
+                'direction' => 'Cash In',
+                'staff' => (string)($pr['actor_name'] ?: 'Staff'),
+            ];
+        }
+    }
+
+    // 4. Recent Audit events mentioning this party (switches, manual entries, returns)
+    $audRows = db_fetch_all(
+        "SELECT al.action, al.record_ref, al.new_values, al.reason, al.created_at, COALESCE(NULLIF(u.full_name, ''), al.username, 'System') AS actor_name
+         FROM audit_logs al
+         LEFT JOIN users u ON u.id = al.user_id
+         WHERE (LOWER(COALESCE(al.record_ref,'')) LIKE LOWER(?) OR LOWER(COALESCE(al.new_values,'')) LIKE LOWER(?) OR LOWER(COALESCE(al.reason,'')) LIKE LOWER(?))
+           AND al.action IN ('SUPPLIER_EXPENSE_UPDATED','DUE_PURCHASE_SETTLED','SUPPLIER_KHATA_SETTLED','MANUAL_PARTY_KHATA_ADDED','KHATA_PAYMENT_COLLECTED','BULK_STOCK_PURCHASE','PENDING_STOCK_APPROVED','PENDING_STOCK_DISCARDED')
+         ORDER BY al.id DESC LIMIT 40",
+        ['%' . $cleanName . '%', '%' . $cleanName . '%', '%' . $cleanName . '%'],
+        'sss'
+    );
+    foreach ($audRows as $ar) {
+        $det = trim((string)($ar['record_ref'] ?: ''));
+        if (!empty($ar['reason'])) {
+            $det .= ($det !== '' ? ' — ' : '') . $ar['reason'];
+        }
+        $events[] = [
+            'sort_dt' => (string)$ar['created_at'],
+            'type' => 'Audit: ' . str_replace('_', ' ', ucwords(strtolower((string)$ar['action']), '_')),
+            'badge_cls' => 'bg-light text-dark border',
+            'ref' => (string)($ar['record_ref'] ?: 'LOG'),
+            'details' => $det !== '' ? $det : (string)$ar['action'],
+            'amount' => 0.0,
+            'direction' => 'Audit',
+            'staff' => (string)$ar['actor_name'],
+        ];
+    }
+
+    usort($events, fn($a, $b) => strcmp((string)$b['sort_dt'], (string)$a['sort_dt']));
+    return array_slice($events, 0, 120);
+}
+
 
 
 

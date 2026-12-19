@@ -190,12 +190,27 @@ include __DIR__ . '/../includes/layout_start.php';
             <?php if (!empty($matchedShifts)): ?>
             <div class="text-muted">
                 <?php foreach ($matchedShifts as $idx => $ms): ?>
-                    <?= $idx > 0 ? ' | ' : '' ?><code><?= e($ms['shift_code']) ?></code> (<?= e($ms['status']) ?><?= $ms['handover_to'] ? ' &rarr; ' . e($ms['handover_to']) : '' ?>)
+                    <?= $idx > 0 ? ' | ' : '' ?><code><?= e($ms['shift_code']) ?></code> (<?= e($ms['status']) ?><?= !empty($ms['dept_scope']) && $ms['dept_scope'] !== 'All' ? ' · ' . e($ms['dept_scope']) : '' ?><?= $ms['handover_to'] ? ' &rarr; ' . e($ms['handover_to']) : '' ?>)
                 <?php endforeach; ?>
             </div>
             <?php endif; ?>
         </div>
     </div>
+    <?php
+    $frozenClosedShift = ($explicitShiftId > 0 && count($matchedShifts) === 1 && ($matchedShifts[0]['status'] ?? '') === 'Closed') ? $matchedShifts[0] : null;
+    if ($frozenClosedShift):
+    ?>
+    <div class="mt-2 pt-2 border-top d-flex flex-wrap justify-content-between align-items-center gap-2 small">
+        <span class="fw-bold"><i class="bi bi-lock-fill me-1"></i>LOCKED FINAL HANDOVER RECEIPT (FIXED):</span>
+        <span>
+            Cash In: <strong><?= format_money($frozenClosedShift['cash_in_total']) ?></strong> &bull;
+            Cash Out: <strong><?= format_money($frozenClosedShift['cash_out_total']) ?></strong> &bull;
+            Final Handed Over Cash: <strong><?= format_money($frozenClosedShift['closing_cash']) ?></strong> &bull;
+            Handed Over To: <strong><?= e($frozenClosedShift['handover_to'] ?: '—') ?></strong> &bull;
+            Closed: <strong><?= e(format_datetime($frozenClosedShift['ended_at'])) ?></strong>
+        </span>
+    </div>
+    <?php endif; ?>
 </div>
 
 <!-- Section 1: Opening -> In -> Out -> Closing Blood Stock & Consumables Balance -->

@@ -24,7 +24,9 @@ if ($shiftIdParam > 0) {
 }
 
 $useShiftScope = ($selectedShift !== null && $scopeParam !== 'day');
-$isClosedShiftReadOnly = ($useShiftScope && ($selectedShift['status'] ?? '') === 'Closed');
+$isShiftClosed = ($useShiftScope && ($selectedShift['status'] ?? '') === 'Closed');
+$adminUnlocked = ($isShiftClosed && is_admin() && (($_GET['admin_unlock'] ?? '') === '1'));
+$isClosedShiftReadOnly = ($isShiftClosed && !$adminUnlocked);
 $sinceDt = $useShiftScope ? (string)$selectedShift['started_at'] : null;
 $untilDt = ($useShiftScope && !empty($selectedShift['ended_at'])) ? (string)$selectedShift['ended_at'] : null;
 $scopeShiftId = $useShiftScope ? (int)$selectedShift['id'] : null;
@@ -38,7 +40,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $backUrl = 'pages/lab_register.php?date=' . urlencode($retDate) . '&scope=' . urlencode($retScope) . ($retShiftId > 0 ? '&shift_id=' . $retShiftId : '');
 
     try {
-        if ($action === 'add_lab_entry') {
+        if ($action === 'start_lab_shift') {
+            $opName = (string)(current_user()['full_name'] ?? 'Lab Operator');
+            $openAmt = max(0.0, (float)($_POST['opening_cash'] ?? 0));
+            $newShiftId = bbms_start_daily_shift($uid, $opName, $openAmt, 'Started from Lab Register', '');
+            set_flash('success', 'Your Lab shift has started. Opening Cash: ' . format_money($openAmt));
+            redirect('pages/lab_register.php?scope=shift&shift_id=' . $newShiftId);
+        } elseif ($action === 'close_lab_shift') {
+            $sid = (int)($_POST['shift_id'] ?? 0);
+            $handoverTo = trim((string)($_POST['handover_to'] ?? ''));
+            $notes = trim((string)($_POST['handover_notes'] ?? ''));
+            if ($handoverTo === '') {
+                throw new RuntimeException('Please select who you are handing over cash & shift to (e.g. Samar / Doctor Sahib).');
+            }
+            $closed = bbms_close_daily_shift($sid, $uid, $handoverTo, $notes);
+            logout_user();
+            session_start();
+            set_flash(
+                'success',
+                "Lab Shift {$closed['shift_code']} closed & handed over to {$handoverTo} (Closing Cash: " . format_money($closed['closing_cash']) . "). You have been signed out."
+            );
+            redirect('login.php');
+        } elseif ($action === 'add_lab_entry') {
+            if ($retShiftId > 0) {
+                bbms_assert_shift_mutable($retShiftId);
+            }
             $slipNo = trim((string)($_POST['slip_no'] ?? ''));
             $ptName = trim((string)($_POST['patient_name'] ?? ''));
             $ptAge = trim((string)($_POST['patient_age'] ?? ''));
@@ -196,6 +222,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!$old) {
                 throw new RuntimeException('Lab entry not found.');
             }
+            bbms_assert_shift_mutable(!empty($old['shift_id']) ? (int)$old['shift_id'] : null, (string)$old['entry_datetime']);
             $slipNo = trim((string)($_POST['slip_no'] ?? $old['slip_no']));
             $ptName = trim((string)($_POST['patient_name'] ?? ''));
             $ageSex = trim((string)($_POST['age_sex'] ?? ''));
@@ -306,10 +333,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             );
         } elseif ($action === 'void_lab_entry') {
             $eid = (int)($_POST['entry_id'] ?? 0);
+            $oldVoid = db_fetch_one("SELECT shift_id, entry_datetime FROM lab_test_entries WHERE id = ? AND is_deleted = 0", [$eid], 'i');
+            if ($oldVoid) {
+                bbms_assert_shift_mutable(!empty($oldVoid['shift_id']) ? (int)$oldVoid['shift_id'] : null, (string)$oldVoid['entry_datetime']);
+            }
             db_exec("UPDATE lab_test_entries SET is_deleted = 1 WHERE id = ?", [$eid], 'i');
             audit_log('LAB_ENTRY_VOIDED', 'laboratory', $eid, '');
             set_flash('info', 'Lab entry removed from register.');
         } elseif ($action === 'add_lab_expense') {
+            if ($retShiftId > 0) {
+                bbms_assert_shift_mutable($retShiftId);
+            }
             $desc = trim((string)($_POST['expense_desc'] ?? ''));
             $amt = round((float)($_POST['expense_amount'] ?? 0), 2);
             $expStatusRaw = (string)($_POST['expense_status'] ?? 'Paid');
@@ -336,6 +370,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!$oldExp) {
                 throw new RuntimeException('Lab expense not found.');
             }
+            bbms_assert_shift_mutable(!empty($oldExp['shift_id']) ? (int)$oldExp['shift_id'] : null, (string)$oldExp['expense_datetime']);
             $desc = trim((string)($_POST['expense_desc'] ?? ''));
             $amt = round((float)($_POST['expense_amount'] ?? 0), 2);
             $expStatusRaw = (string)($_POST['expense_status'] ?? $oldExp['payment_status']);
@@ -398,7 +433,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             );
         } elseif ($action === 'void_lab_expense') {
             $expId = (int)($_POST['expense_id'] ?? 0);
-            $oldExp = db_fetch_one("SELECT description, amount FROM lab_expenses WHERE id = ? AND is_deleted = 0", [$expId], 'i');
+            $oldExp = db_fetch_one("SELECT shift_id, expense_datetime, description, amount FROM lab_expenses WHERE id = ? AND is_deleted = 0", [$expId], 'i');
+            if ($oldExp) {
+                bbms_assert_shift_mutable(!empty($oldExp['shift_id']) ? (int)$oldExp['shift_id'] : null, (string)$oldExp['expense_datetime']);
+            }
             db_exec("UPDATE lab_expenses SET is_deleted = 1 WHERE id = ?", [$expId], 'i');
             audit_log('LAB_EXPENSE_VOIDED', 'laboratory', $expId, (string)($oldExp['description'] ?? ''));
             set_flash('info', 'Lab Expense removed.');
@@ -510,8 +548,19 @@ include __DIR__ . '/../includes/layout_start.php';
     <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
         <div class="d-flex align-items-center flex-wrap gap-2">
             <?php if ($useShiftScope): ?>
-                <span class="badge bg-primary"><?= $isClosedShiftReadOnly ? 'CLOSED SHIFT' : 'ACTIVE SHIFT' ?>: <?= e($selectedShift['shift_code']) ?></span>
+                <span class="badge <?= $isShiftClosed ? 'bg-secondary' : 'bg-primary' ?>">
+                    <?= $isShiftClosed ? 'CLOSED &amp; LOCKED SHIFT' : 'ACTIVE SHIFT' ?>: <?= e($selectedShift['shift_code']) ?>
+                    (<?= e($selectedShift['dept_scope'] ?? 'All') ?>)
+                </span>
                 <span class="small fw-semibold"><?= e($selectedShift['staff_name']) ?> (<?= e(format_datetime($selectedShift['started_at'])) ?>)</span>
+                <?php if ($isShiftClosed): ?>
+                    <span class="badge bg-success-subtle text-success border">Closing Cash: <?= format_money($selectedShift['closing_cash']) ?> &rarr; <?= e($selectedShift['handover_to'] ?: 'Handed Over') ?></span>
+                    <?php if (is_admin() && !$adminUnlocked): ?>
+                        <a href="<?= e(url('pages/lab_register.php?scope=shift&shift_id=' . (int)$selectedShift['id'] . '&admin_unlock=1')) ?>" class="btn btn-sm btn-outline-warning text-dark py-0 px-2">Admin Edit Mode</a>
+                    <?php elseif ($adminUnlocked): ?>
+                        <a href="<?= e(url('pages/lab_register.php?scope=shift&shift_id=' . (int)$selectedShift['id'])) ?>" class="btn btn-sm btn-dark py-0 px-2">Lock View Back</a>
+                    <?php endif; ?>
+                <?php endif; ?>
                 <a href="<?= e(url('pages/lab_register.php?scope=day&date=' . urlencode($viewDate))) ?>" class="btn btn-sm btn-outline-secondary py-0 px-2">View Full Day</a>
             <?php else: ?>
                 <span class="badge bg-dark">DATE VIEW: <?= e(format_date($viewDate)) ?></span>
@@ -520,12 +569,44 @@ include __DIR__ . '/../includes/layout_start.php';
                 <?php endif; ?>
             <?php endif; ?>
         </div>
-        <form method="get" class="d-flex gap-2 align-items-center">
-            <input type="hidden" name="scope" value="day">
-            <input type="text" name="date" data-pk-date="1" class="form-control form-control-sm" style="width:130px;" value="<?= e(date('d/m/Y', strtotime($viewDate))) ?>" placeholder="DD/MM/YYYY">
-            <button type="submit" class="btn btn-sm btn-blood">Go</button>
-        </form>
+        <div class="d-flex gap-2 align-items-center flex-wrap">
+            <?php if (!$openShift): ?>
+            <form method="post" class="d-flex gap-1 align-items-center">
+                <?= csrf_field() ?>
+                <input type="hidden" name="action" value="start_lab_shift">
+                <input type="number" step="0.01" min="0" name="opening_cash" value="0" class="form-control form-control-sm" style="width:95px;" title="Opening Float (0)" placeholder="Float">
+                <button type="submit" class="btn btn-sm btn-success fw-semibold text-nowrap"><i class="bi bi-play-circle me-1"></i>Start My Shift</button>
+            </form>
+            <?php elseif ($useShiftScope && !$isShiftClosed && ((int)$selectedShift['started_by'] === $uid || is_admin())):
+                $labHandoverUsers = db_fetch_all("SELECT id, full_name, username FROM users WHERE is_deleted = 0 AND status = 'active' AND id != ? ORDER BY full_name ASC", [$uid], 'i');
+            ?>
+            <form method="post" class="d-flex gap-1 align-items-center" onsubmit="window.print(); return confirm('Print Lab Sheet & close/handover your shift?');">
+                <?= csrf_field() ?>
+                <input type="hidden" name="action" value="close_lab_shift">
+                <input type="hidden" name="shift_id" value="<?= (int)$selectedShift['id'] ?>">
+                <select name="handover_to" class="form-select form-select-sm" style="width:165px;" required>
+                    <option value="">Handover To...</option>
+                    <?php foreach ($labHandoverUsers as $lhu): ?>
+                    <option value="<?= e($lhu['full_name']) ?>"><?= e($lhu['full_name']) ?></option>
+                    <?php endforeach; ?>
+                    <option value="Doctor Sahib (Owner)">Doctor Sahib (Owner)</option>
+                </select>
+                <button type="submit" class="btn btn-sm btn-dark fw-semibold text-nowrap"><i class="bi bi-lock-fill me-1"></i>Print &amp; Close Shift</button>
+            </form>
+            <?php endif; ?>
+            <form method="get" class="d-flex gap-2 align-items-center">
+                <input type="hidden" name="scope" value="day">
+                <input type="text" name="date" data-pk-date="1" class="form-control form-control-sm" style="width:125px;" value="<?= e(date('d/m/Y', strtotime($viewDate))) ?>" placeholder="DD/MM/YYYY">
+                <button type="submit" class="btn btn-sm btn-blood">Go</button>
+            </form>
+        </div>
     </div>
+    <?php if ($isClosedShiftReadOnly): ?>
+    <div class="alert alert-secondary small py-1 px-2 mt-2 mb-0">
+        <i class="bi bi-shield-lock-fill me-1"></i>
+        <strong>Locked Handover Sheet:</strong> This shift is closed and locked (cannot be altered by staff). Only Administrator can unlock for audited adjustment.
+    </div>
+    <?php endif; ?>
 </div>
 
 <!-- Print Header -->
@@ -912,6 +993,15 @@ include __DIR__ . '/../includes/layout_start.php';
                             <tr><td colspan="<?= $isClosedShiftReadOnly ? 3 : 4 ?>" class="text-center text-muted py-3">No lab expenses recorded.</td></tr>
                             <?php endif; ?>
                         </tbody>
+                        <?php if (!empty($labExpenses)): ?>
+                        <tfoot class="table-light fw-bold">
+                            <tr>
+                                <td colspan="2" class="text-end">Total Expense:</td>
+                                <td class="text-end text-danger"><?= format_money($lt['expense_total']) ?></td>
+                                <?php if (!$isClosedShiftReadOnly): ?><td class="bbms-no-print"></td><?php endif; ?>
+                            </tr>
+                        </tfoot>
+                        <?php endif; ?>
                     </table>
                 </div>
             </div>

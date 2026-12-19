@@ -39,6 +39,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             set_flash('danger', $e->getMessage());
         }
         redirect('pages/pending_stock.php');
+    } elseif ($postAction === 'switch_pending_expense_payment') {
+        try {
+            $expId = (int)($_POST['expense_id'] ?? 0);
+            $newMethod = trim((string)($_POST['new_method'] ?? 'Payment Due'));
+            $res = bbms_update_supplier_expense_payment($expId, $newMethod, null, null, $uid);
+            set_flash('success', "Updated Purchase Bill {$res['expense_code']} ({$res['vendor_name']}): Payment method switched to '{$res['payment_method']}' (" . format_money($res['amount']) . ").");
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+        }
+        redirect('pages/pending_stock.php');
     }
 }
 
@@ -297,6 +307,59 @@ include __DIR__ . '/../includes/layout_start.php';
     <?php endforeach; endif; ?>
     <?php endif; ?>
 </div>
+
+<?php
+$recentPurchaseBills = db_fetch_all(
+    "SELECT id, expense_code, expense_date, vendor_name, amount, payment_method, description
+     FROM expenses
+     WHERE is_deleted = 0 AND status != 'Voided'
+       AND category IN ('Blood Bags Purchase', 'Blood Stock Purchase')
+       AND expense_date >= DATE_SUB(CURDATE(), INTERVAL 7 DAY)
+     ORDER BY id DESC LIMIT 12"
+);
+if ($canVerifyPending && !empty($recentPurchaseBills)):
+?>
+<div class="bbms-card mt-3">
+    <div class="bbms-card-header bg-light">
+        <span><i class="bi bi-cash-coin text-warning me-2"></i>Recent Purchase Bills (Last 7 Days) &mdash; Switch Paid Cash &harr; Payment Due</span>
+        <span class="text-muted small">Galti se Paid / Cash lag jaye to yahan se ya Party Khata se Due karein</span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-0 small">
+            <thead class="table-light">
+                <tr><th>Bill Code</th><th>Date</th><th>Supplier (Party Khata)</th><th>Description</th><th>Method</th><th class="text-end">Amount</th><th>Switch Payment</th></tr>
+            </thead>
+            <tbody>
+                <?php foreach ($recentPurchaseBills as $pb): $isDuePb = stripos((string)$pb['payment_method'], 'Due') !== false; ?>
+                <tr>
+                    <td><code><?= e($pb['expense_code']) ?></code></td>
+                    <td class="text-nowrap"><?= e(format_date($pb['expense_date'])) ?></td>
+                    <td>
+                        <a href="<?= e(url('pages/party_ledger.php?mode=party&party=' . urlencode((string)$pb['vendor_name']))) ?>" class="fw-semibold text-decoration-none">
+                            <?= e($pb['vendor_name'] ?: 'General Supplier') ?>
+                        </a>
+                    </td>
+                    <td class="text-muted"><?= e($pb['description']) ?></td>
+                    <td><span class="badge <?= $isDuePb ? 'bg-warning text-dark' : 'bg-success-subtle text-success' ?>"><?= e($pb['payment_method']) ?></span></td>
+                    <td class="text-end fw-bold"><?= format_money($pb['amount']) ?></td>
+                    <td>
+                        <form method="post" class="d-inline" onsubmit="return confirm('Switch <?= e($pb['expense_code']) ?> payment method?');">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="action" value="switch_pending_expense_payment">
+                            <input type="hidden" name="expense_id" value="<?= (int)$pb['id'] ?>">
+                            <input type="hidden" name="new_method" value="<?= $isDuePb ? 'Cash' : 'Payment Due' ?>">
+                            <button type="submit" class="btn btn-sm <?= $isDuePb ? 'btn-outline-success' : 'btn-outline-warning text-dark' ?> py-0 px-2 text-nowrap">
+                                <?= $isDuePb ? 'Switch &rarr; Cash Paid' : 'Switch &rarr; Payment Due' ?>
+                            </button>
+                        </form>
+                    </td>
+                </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+    </div>
+</div>
+<?php endif; ?>
 
 <?php
 ?>
