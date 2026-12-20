@@ -184,6 +184,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             redirect($retUrl);
         }
         redirect('pages/party_ledger.php?mode=' . urlencode($returnMode) . ($returnParty !== '' ? '&party=' . urlencode($returnParty) : ''));
+    } elseif ($action === 'delete_party_khata') {
+        require_any_perm(['issues.issue', 'hospitals.create', 'finance.create', 'finance.approve']);
+        $delName = trim((string)($_POST['party_name'] ?? ''));
+        $delHospId = (int)($_POST['hospital_id'] ?? 0);
+        try {
+            $removed = bbms_delete_zero_balance_party_khata($delName, $delHospId, $uid);
+            set_flash('success', "Party Khata '{$removed}' removed safely (all historical bills/receipts & shift cash remain intact).");
+            redirect('pages/party_ledger.php?mode=' . urlencode($returnMode));
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+            redirect('pages/party_ledger.php?mode=' . urlencode($returnMode) . ($delName !== '' ? '&party=' . urlencode($delName) : ''));
+        }
     }
 }
 
@@ -409,9 +421,19 @@ if (!$isDetailView):
 ?>
 <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2 bbms-no-print">
     <a href="<?= e(url('pages/party_ledger.php?mode=' . urlencode($backUnifiedMode))) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Back to Party List</a>
-    <div class="d-flex gap-2">
+    <div class="d-flex gap-2 flex-wrap">
         <?php if ($selectedUnified['hospital_id'] > 0): ?>
         <a href="<?= e(url('pages/bulk_sale.php?mode=existing&party=' . urlencode('H:' . (int)$selectedUnified['hospital_id']))) ?>" class="btn btn-sm btn-blood"><i class="bi bi-truck me-1"></i>Supply / Sale to Party</a>
+        <?php endif; ?>
+        <?php if ($selectedUnified['receivable_due'] <= 0.009 && $selectedUnified['payable_due'] <= 0.009 && has_any_perm(['issues.issue', 'hospitals.create', 'finance.create', 'finance.approve'])): ?>
+        <form method="post" class="d-inline" onsubmit="return confirm('Delete zero-balance Party Khata for <?= e(addslashes($selectedUnified['name'])) ?>? Historical bills, patient records & shift cash will stay safe.');">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="delete_party_khata">
+            <input type="hidden" name="party_name" value="<?= e($selectedUnified['name']) ?>">
+            <input type="hidden" name="hospital_id" value="<?= (int)$selectedUnified['hospital_id'] ?>">
+            <input type="hidden" name="return_mode" value="<?= e($backUnifiedMode) ?>">
+            <button type="submit" class="btn btn-sm btn-outline-danger"><i class="bi bi-trash me-1"></i>Delete Khata (PKR 0)</button>
+        </form>
         <?php endif; ?>
         <button type="button" onclick="window.print()" class="btn btn-sm btn-outline-dark"><i class="bi bi-printer me-1"></i>Print Combined Khata</button>
     </div>
@@ -598,6 +620,7 @@ if (!$isDetailView):
                     <th>Date</th>
                     <th>Ref / Invoice / Receipt</th>
                     <th>Particulars (بل اور وصولی کی تاریخ وائز تفصیل)</th>
+                    <th class="text-center bbms-no-print">Return</th>
                     <th class="text-end">Bill / Debit (+)</th>
                     <th class="text-end text-success">Received (-)</th>
                     <th class="text-end khata-rec">Running Balance (لینے ہیں)</th>
@@ -631,15 +654,6 @@ if (!$isDetailView):
                         <div class="d-flex gap-2 align-items-center bbms-no-print" style="font-size:0.72rem;">
                             <a href="<?= e(url('pages/issue_bill.php?id=' . (int)$tRow['issue_id'])) ?>" class="text-decoration-none"><i class="bi bi-receipt"></i> Bill</a>
                             <a href="<?= e(url('pages/issue_report.php?id=' . (int)$tRow['issue_id'])) ?>" class="text-decoration-none khata-rec"><?= e($tRow['voucher']) ?></a>
-                            <?php if (has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
-                            <?= bbms_render_return_issue_form(
-                                (int)$tRow['issue_id'],
-                                (string)$selectedUnified['name'],
-                                '<input type="hidden" name="return_party" value="' . e($selectedUnified['name']) . '"><input type="hidden" name="return_mode" value="' . e($backUnifiedMode) . '">',
-                                'btn btn-link text-danger p-0 border-0 text-decoration-none small',
-                                'Return'
-                            ) ?>
-                            <?php endif; ?>
                         </div>
                         <?php elseif ($tRow['voucher'] !== ''): ?>
                         <div class="text-muted" style="font-size:0.7rem;">
@@ -658,12 +672,25 @@ if (!$isDetailView):
                         <?php endif; ?>
                         <span class="ms-1"><?= e($tRow['particulars']) ?></span>
                     </td>
+                    <td class="text-center bbms-no-print">
+                        <?php if (!$isRecPayRow && $tRow['voucher'] !== '' && $tRow['issue_id'] > 0 && has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
+                        <?= bbms_render_return_issue_form(
+                            (int)$tRow['issue_id'],
+                            (string)$selectedUnified['name'],
+                            '<input type="hidden" name="return_party" value="' . e($selectedUnified['name']) . '"><input type="hidden" name="return_mode" value="' . e($backUnifiedMode) . '">',
+                            'btn btn-sm btn-outline-danger py-0 px-2 text-nowrap',
+                            'Return'
+                        ) ?>
+                        <?php else: ?>
+                        <span class="text-muted">—</span>
+                        <?php endif; ?>
+                    </td>
                     <td class="text-end fw-semibold"><?= $tRow['debit'] > 0 ? format_money($tRow['debit']) : '—' ?></td>
                     <td class="text-end fw-bold text-success"><?= $tRow['credit'] > 0 ? format_money($tRow['credit']) : '—' ?></td>
                     <td class="text-end fw-bold <?= $uRunning > 0.009 ? 'khata-rec' : 'text-success' ?>"><?= format_money($uRunning) ?></td>
                 </tr>
                 <?php endforeach; ?>
-                <?php if (empty($ledgerTimeline)): ?><tr><td colspan="6" class="text-center text-muted py-3">No receivable entries for this party.</td></tr><?php endif; ?>
+                <?php if (empty($ledgerTimeline)): ?><tr><td colspan="7" class="text-center text-muted py-3">No receivable entries for this party.</td></tr><?php endif; ?>
             </tbody>
         </table>
     </div>
@@ -890,6 +917,7 @@ if (!$isDetailView):
                     <th>Date</th>
                     <th>Ref / Receipt #</th>
                     <th>Particulars (تفصیل)</th>
+                    <th class="text-center bbms-no-print">Return</th>
                     <th class="text-end">Bill / Debit (+)</th>
                     <th class="text-end text-success">Paid / Credit (-)</th>
                     <th class="text-end khata-rec">Running Balance (بقایا)</th>
@@ -923,15 +951,6 @@ if (!$isDetailView):
                             <div class="d-flex gap-2 align-items-center bbms-no-print" style="font-size:0.72rem;">
                                 <a href="<?= e(url('pages/issue_bill.php?id=' . $row['issue_id'])) ?>" class="text-decoration-none"><i class="bi bi-receipt"></i> Bill</a>
                                 <a href="<?= e(url('pages/issue_report.php?id=' . $row['issue_id'])) ?>" class="text-decoration-none text-danger"><?= e($row['voucher']) ?></a>
-                                <?php if (has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
-                                <?= bbms_render_return_issue_form(
-                                    (int)$row['issue_id'],
-                                    (string)$selectedKhata['name'],
-                                    '<input type="hidden" name="return_to" value="' . e('pages/party_ledger.php?mode=' . $mode . '&show=all&key=' . urlencode($selectedKey)) . '">',
-                                    'btn btn-link text-danger p-0 border-0 text-decoration-none small',
-                                    'Return'
-                                ) ?>
-                                <?php endif; ?>
                             </div>
                         <?php elseif ($row['voucher'] !== ''): ?>
                             <div class="text-muted" style="font-size:0.7rem;">
@@ -943,12 +962,25 @@ if (!$isDetailView):
                         <?php endif; ?>
                     </td>
                     <td><?= e($row['particulars']) ?></td>
+                    <td class="text-center bbms-no-print">
+                        <?php if (!$isPatPayRow && $row['voucher'] !== '' && $row['issue_id'] > 0 && has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
+                        <?= bbms_render_return_issue_form(
+                            (int)$row['issue_id'],
+                            (string)$selectedKhata['name'],
+                            '<input type="hidden" name="return_to" value="' . e('pages/party_ledger.php?mode=' . $mode . '&show=all&key=' . urlencode($selectedKey)) . '">',
+                            'btn btn-sm btn-outline-danger py-0 px-2 text-nowrap',
+                            'Return'
+                        ) ?>
+                        <?php else: ?>
+                        <span class="text-muted">—</span>
+                        <?php endif; ?>
+                    </td>
                     <td class="text-end fw-semibold"><?= $row['debit'] > 0 ? format_money($row['debit']) : '—' ?></td>
                     <td class="text-end fw-semibold text-success"><?= $row['credit'] > 0 ? format_money($row['credit']) : '—' ?></td>
                     <td class="text-end fw-bold <?= $running > 0.009 ? 'khata-rec' : 'text-success' ?>"><?= format_money($running) ?></td>
                 </tr>
                 <?php endforeach; ?>
-                <?php if (empty($ledgerTimeline)): ?><tr><td colspan="6" class="text-center text-muted py-4">No transactions recorded yet.</td></tr><?php endif; ?>
+                <?php if (empty($ledgerTimeline)): ?><tr><td colspan="7" class="text-center text-muted py-4">No transactions recorded yet.</td></tr><?php endif; ?>
             </tbody>
         </table>
     </div>
@@ -1183,7 +1215,19 @@ if (!$isDetailView):
                         <?= abs($up['net_balance']) > 0.009 ? format_money(abs($up['net_balance'])) . ($up['net_balance'] > 0 ? ' (Rec)' : ' (Pay)') : 'Clear' ?>
                     </td>
                     <td>
-                        <a href="<?= e(url('pages/party_ledger.php?mode=' . urlencode($mode) . '&party=' . urlencode($up['name']))) ?>" class="btn btn-sm btn-outline-primary py-0 px-2 text-nowrap">Open Khata</a>
+                        <div class="d-flex gap-1 align-items-center">
+                            <a href="<?= e(url('pages/party_ledger.php?mode=' . urlencode($mode) . '&party=' . urlencode($up['name']))) ?>" class="btn btn-sm btn-outline-primary py-0 px-2 text-nowrap">Open Khata</a>
+                            <?php if ($up['receivable_due'] <= 0.009 && $up['payable_due'] <= 0.009 && has_any_perm(['issues.issue', 'hospitals.create', 'finance.create', 'finance.approve'])): ?>
+                            <form method="post" class="d-inline" onsubmit="return confirm('Delete zero-balance Party Khata for <?= e(addslashes($up['name'])) ?>? Historical bills & shift cash remain safe.');">
+                                <?= csrf_field() ?>
+                                <input type="hidden" name="action" value="delete_party_khata">
+                                <input type="hidden" name="party_name" value="<?= e($up['name']) ?>">
+                                <input type="hidden" name="hospital_id" value="<?= (int)$up['hospital_id'] ?>">
+                                <input type="hidden" name="return_mode" value="<?= e($mode) ?>">
+                                <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-1" title="Delete Zero-Balance Party Khata"><i class="bi bi-trash"></i></button>
+                            </form>
+                            <?php endif; ?>
+                        </div>
                     </td>
                 </tr>
                 <?php endforeach; ?>

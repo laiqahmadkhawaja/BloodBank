@@ -8,6 +8,7 @@ $bloodGroups = get_blood_groups();
 $components = db_fetch_all("SELECT * FROM blood_components WHERE is_deleted = 0 AND is_active = 1 ORDER BY id ASC");
 $methods = bbms_get_screening_methods();
 $paymentMethods = get_lookups('payment_method');
+$existingSuppliers = bbms_get_unified_party_directory(false);
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verify_csrf();
@@ -244,11 +245,26 @@ include __DIR__ . '/../includes/layout_start.php';
 
                 <div class="row g-2 mb-3">
                     <div class="col-md-9">
-                        <label class="form-label small fw-semibold">Supplier / External Blood Bank *</label>
-                        <input type="text" name="supplier_name" class="form-control form-control-sm" value="" placeholder="Enter supplier / blood bank name..." required>
+                        <label class="form-label small fw-semibold mb-1">Supplier / External Blood Bank * (سپلائر منتخب کریں یا نیا لکھیں)</label>
+                        <div class="row g-2">
+                            <div class="col-md-6" id="spSupplierSelWrap">
+                                <select id="spSupplierSelect" class="form-select form-select-sm">
+                                    <option value="">-- Select Existing Supplier / Party --</option>
+                                    <option value="__new__">+ Add New Supplier / External Blood Bank</option>
+                                    <?php foreach ($existingSuppliers as $spParty):
+                                        $spDue = (float)($spParty['payable_due'] ?? 0);
+                                    ?>
+                                    <option value="<?= e($spParty['name']) ?>"><?= e($spParty['name']) ?><?= $spDue > 0.009 ? ' [Payable Due: ' . number_format($spDue, 0) . ']' : '' ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                            <div class="col-md-6" id="spSupplierCustomWrap">
+                                <input type="text" name="supplier_name" id="spSupplierNameIn" class="form-control form-control-sm" value="" placeholder="Or type new supplier / blood bank name..." required>
+                            </div>
+                        </div>
                     </div>
                     <div class="col-md-3">
-                        <label class="form-label small fw-semibold">Purchase Date</label>
+                        <label class="form-label small fw-semibold mb-1">Purchase Date</label>
                         <input type="text" name="purchase_date" id="spPurchaseDate" data-pk-date="1" class="form-control form-control-sm" value="<?= e(date('d/m/Y')) ?>" required>
                     </div>
                 </div>
@@ -330,6 +346,7 @@ include __DIR__ . '/../includes/layout_start.php';
                             <input class="form-check-input" type="checkbox" name="record_expense" id="recExp" value="1" checked>
                             <label class="form-check-label small fw-semibold" for="recExp">Record Purchase Expense</label>
                         </div>
+                        <div class="text-muted" style="font-size:0.68rem;">Uncheck = Stock In only (no Cash deduction or Supplier Khata entry).</div>
                     </div>
                     <div class="col-md-4">
                         <select name="payment_method" id="spPayMethod" class="form-select form-select-sm">
@@ -529,10 +546,32 @@ document.addEventListener("DOMContentLoaded", function(){
         if (window.initPkDates) window.initPkDates(clone);
         recalc();
     });
+    const supSel = document.getElementById("spSupplierSelect");
+    const supInp = document.getElementById("spSupplierNameIn");
+    if (supSel && supInp) {
+        supSel.addEventListener("change", function(){
+            if (this.value === "__new__") {
+                supInp.value = "";
+                supInp.focus();
+            } else if (this.value !== "") {
+                supInp.value = this.value;
+            }
+        });
+        supInp.addEventListener("input", function(){
+            if (supSel.value && supSel.value !== "__new__" && supSel.value !== this.value) {
+                supSel.value = "__new__";
+            }
+        });
+    }
     const paySel = document.getElementById("spPayMethod");
+    const recExpChk = document.getElementById("recExp");
     const dueHint = document.getElementById("spDueHint");
     if (paySel && dueHint) {
-        const syncDueHint = () => dueHint.classList.toggle("d-none", paySel.value.toLowerCase().indexOf("due") === -1);
+        const syncDueHint = () => {
+            const isDue = paySel.value.toLowerCase().indexOf("due") !== -1;
+            dueHint.classList.toggle("d-none", !isDue);
+            if (isDue && recExpChk) recExpChk.checked = true;
+        };
         paySel.addEventListener("change", syncDueHint);
         syncDueHint();
     }

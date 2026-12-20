@@ -597,10 +597,18 @@ function bbms_create_or_update_quick_hospital(string $name, string $phone, int $
         [$name]
     );
     if ($existing) {
+        if ((string)($existing['status'] ?? '') !== 'Active' || !empty($existing['hide_from_khata'])) {
+            db_exec("UPDATE hospitals SET status = 'Active', hide_from_khata = 0 WHERE id = ?", [(int)$existing['id']], 'i');
+        }
         $curPhone = trim((string)($existing['contact_phone'] ?? ''));
         if ($phone !== '' && ($curPhone === '' || $curPhone === '—' || $curPhone === '0000-0000000')) {
             db_exec("UPDATE hospitals SET contact_phone = ? WHERE id = ?", [$phone, (int)$existing['id']], 'si');
             $existing['contact_phone'] = $phone;
+        }
+        $hiddenList = bbms_get_hidden_khata_parties();
+        $nkName = strtolower(trim(preg_replace('/\s+/', ' ', $name)));
+        if (in_array($nkName, $hiddenList, true)) {
+            bbms_set_hidden_khata_parties(array_values(array_diff($hiddenList, [$nkName])));
         }
         $existing['_created'] = false;
         return $existing;
@@ -766,15 +774,116 @@ function bbms_party_key_from_row(string $name, ?string $phone, int $hospitalId):
 }
 
 /**
+ * Ensure hospitals.hide_from_khata exists (zero manual migration) for safe zero-balance Party Khata removal.
+ */
+function bbms_ensure_khata_hide_support(): void
+{
+    static $done = false;
+    if ($done) {
+        return;
+    }
+    $done = true;
+    try {
+        if (!db_fetch_one("SHOW COLUMNS FROM `hospitals` LIKE 'hide_from_khata'")) {
+            db_exec("ALTER TABLE `hospitals` ADD COLUMN `hide_from_khata` TINYINT(1) NOT NULL DEFAULT 0 AFTER `status`");
+        }
+    } catch (Throwable $e) {
+    }
+}
+
+function bbms_get_hidden_khata_parties(): array
+{
+    $raw = (string)setting('hidden_khata_parties', '[]');
+    $arr = json_decode($raw, true);
+    if (!is_array($arr)) {
+        return [];
+    }
+    return array_values(array_unique(array_filter(array_map(
+        fn($s) => strtolower(trim(preg_replace('/\s+/', ' ', (string)$s))),
+        $arr
+    ), fn($s) => $s !== '')));
+}
+
+function bbms_set_hidden_khata_parties(array $names): void
+{
+    $clean = array_values(array_unique(array_filter(array_map(
+        fn($s) => strtolower(trim(preg_replace('/\s+/', ' ', (string)$s))),
+        $names
+    ), fn($s) => $s !== '')));
+    $json = json_encode($clean, JSON_UNESCAPED_UNICODE);
+    $exists = db_fetch_one("SELECT id FROM settings WHERE setting_key = 'hidden_khata_parties' LIMIT 1");
+    if ($exists) {
+        db_exec("UPDATE settings SET setting_value = ?, updated_at = NOW() WHERE setting_key = 'hidden_khata_parties'", [$json], 's');
+    } else {
+        db_insert(
+            "INSERT INTO settings (setting_key, setting_value, setting_group, description) VALUES ('hidden_khata_parties', ?, 'general', 'Zero-balance parties removed from Party Khata list')",
+            [$json]
+        );
+    }
+}
+
+/**
+ * Safely delete/remove a zero-balance Party Khata without breaking historical bills, patient khatas, or shift cash totals.
+ */
+function bbms_delete_zero_balance_party_khata(string $partyName, int $hospitalId, int $uid): string
+{
+    bbms_ensure_khata_hide_support();
+    $clean = trim(preg_replace('/\s+/', ' ', $partyName));
+    if ($clean === '') {
+        throw new RuntimeException('Invalid party name.');
+    }
+    $normTarget = strtolower($clean);
+    $matched = null;
+    foreach (bbms_get_unified_party_directory(true) as $up) {
+        if ($up['norm_key'] === $normTarget || strcasecmp($up['name'], $clean) === 0) {
+            $matched = $up;
+            break;
+        }
+    }
+    if (!$matched) {
+        throw new RuntimeException("Party '{$clean}' was not found in active Party Khata.");
+    }
+    if ((float)$matched['receivable_due'] > 0.009 || (float)$matched['payable_due'] > 0.009) {
+        throw new RuntimeException(
+            "Safety Block: Cannot delete '{$matched['name']}' while Receivable (" . format_money($matched['receivable_due']) . ") or Payable (" . format_money($matched['payable_due']) . ") balance is still open. Collect or settle to PKR 0.00 first."
+        );
+    }
+
+    $hid = $hospitalId > 0 ? $hospitalId : (int)($matched['hospital_id'] ?? 0);
+    if ($hid > 0) {
+        $refCnt = (int)db_fetch_val("SELECT COUNT(*) FROM invoices WHERE hospital_id = ? AND is_deleted = 0", [$hid], 'i')
+            + (int)db_fetch_val("SELECT COUNT(*) FROM blood_issues WHERE hospital_id = ?", [$hid], 'i')
+            + (int)db_fetch_val("SELECT COUNT(*) FROM blood_requests WHERE hospital_id = ? AND is_deleted = 0", [$hid], 'i')
+            + (int)db_fetch_val("SELECT COUNT(*) FROM patients WHERE hospital_id = ? AND is_deleted = 0 AND COALESCE(diagnosis,'') != 'Hospital Account'", [$hid], 'i');
+        if ($refCnt === 0) {
+            db_exec("UPDATE hospitals SET is_deleted = 1, status = 'Inactive', hide_from_khata = 1 WHERE id = ?", [$hid], 'i');
+        } else {
+            // Keep is_deleted=0 so settled historical invoices & patient records remain intact, while removing from Party Khata & dropdowns
+            db_exec("UPDATE hospitals SET status = 'Inactive', hide_from_khata = 1 WHERE id = ?", [$hid], 'i');
+        }
+    }
+
+    $hidden = bbms_get_hidden_khata_parties();
+    if (!in_array($normTarget, $hidden, true)) {
+        $hidden[] = $normTarget;
+        bbms_set_hidden_khata_parties($hidden);
+    }
+
+    audit_log('PARTY_KHATA_DELETED', 'finance', $hid > 0 ? $hid : null, $matched['name'], ['receivable_due' => 0, 'payable_due' => 0], ['removed_from_khata' => true], 'Zero-balance Party Khata removed');
+    return (string)$matched['name'];
+}
+
+/**
  * Fetch all active sales invoices with patient, hospital, and bag summaries (ONLY_FULL_GROUP_BY safe).
  */
 function bbms_fetch_all_sales_invoices(): array
 {
+    bbms_ensure_khata_hide_support();
     return db_fetch_all(
         "SELECT inv.id AS invoice_id, inv.invoice_number, inv.invoice_date, inv.hospital_id, inv.patient_id,
                 inv.issue_id, inv.subtotal, inv.discount_amount, inv.total_amount, inv.paid_amount, inv.balance_amount,
                 inv.status, inv.notes,
-                h.hospital_code, h.hospital_name,
+                h.hospital_code, h.hospital_name, COALESCE(h.hide_from_khata, 0) AS hospital_khata_hidden,
                 p.patient_code, p.full_name AS patient_name, p.contact_phone, p.blood_group AS patient_bg,
                 COALESCE(p.diagnosis, '') AS patient_diagnosis,
                 bi.issue_code, bi.voucher_number, bi.issue_datetime, bi.received_by,
@@ -804,6 +913,9 @@ function bbms_get_receivable_khatas(string $mode = 'buyer', bool $onlyWithDue = 
             continue;
         }
         if ($mode === 'hospital') {
+            if (!empty($r['hospital_khata_hidden']) && (float)$r['balance_amount'] <= 0.009) {
+                continue;
+            }
             $key = (string)$hospId;
             $displayName = (string)$r['hospital_name'];
             $subLabel = (string)$r['hospital_code'];
@@ -870,7 +982,7 @@ function bbms_get_receivable_khatas(string $mode = 'buyer', bool $onlyWithDue = 
         $allHosp = db_fetch_all(
             "SELECT id, hospital_code, hospital_name, contact_phone
              FROM hospitals
-             WHERE is_deleted = 0 AND status = 'Active' AND hospital_name != 'Walk-In / Direct Counter'
+             WHERE is_deleted = 0 AND status = 'Active' AND COALESCE(hide_from_khata, 0) = 0 AND hospital_name != 'Walk-In / Direct Counter'
              ORDER BY hospital_name ASC"
         );
         foreach ($allHosp as $hp) {
@@ -4193,8 +4305,12 @@ function bbms_get_unified_party_directory(bool $includeBuyers = true): array
         }
     }
 
-    foreach ($dir as &$p) {
+    $hiddenSet = array_flip(bbms_get_hidden_khata_parties());
+    foreach ($dir as $nk => &$p) {
         $p['net_balance'] = round($p['receivable_due'] - $p['payable_due'], 2);
+        if (isset($hiddenSet[$nk]) && $p['receivable_due'] <= 0.009 && $p['payable_due'] <= 0.009) {
+            unset($dir[$nk]);
+        }
     }
     unset($p);
 
