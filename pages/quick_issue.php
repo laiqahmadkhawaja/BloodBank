@@ -338,11 +338,11 @@ include __DIR__ . '/../includes/layout_start.php';
                         <label class="form-label small fw-semibold" id="lblPatName">Patient Full Name *</label>
                         <input type="text" name="new_patient_name" id="qiNewPatName" class="form-control form-control-sm" value="<?= e($prePatName) ?>" placeholder="Patient full name">
                     </div>
-                    <div class="col-6 col-md-4" id="newPatAgeWrap">
+                    <div class="col-6 col-md-2" id="newPatAgeWrap">
                         <label class="form-label small fw-semibold">Age</label>
                         <input type="number" name="new_patient_age" id="qiNewPatAge" class="form-control form-control-sm" value="<?= e($prePatAge) ?>" placeholder="Optional" min="0" max="120">
                     </div>
-                    <div class="col-6 col-md-4" id="newPatGenderWrap">
+                    <div class="col-6 col-md-3" id="newPatGenderWrap">
                         <label class="form-label small fw-semibold">Gender</label>
                         <select name="new_patient_gender" id="qiNewPatGender" class="form-select form-select-sm" data-no-search="1">
                             <?php foreach (['Male', 'Female', 'Other'] as $gd): ?>
@@ -350,11 +350,19 @@ include __DIR__ . '/../includes/layout_start.php';
                             <?php endforeach; ?>
                         </select>
                     </div>
-                    <div class="col-12 col-md-4" id="newPatBgWrap">
+                    <div class="col-6 col-md-3" id="newPatBgWrap">
                         <label class="form-label small fw-semibold">Blood Group</label>
                         <select name="new_patient_blood_group" id="newPatBg" class="form-select form-select-sm" data-no-search="1">
                             <option value="">Auto from Bag</option>
                             <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>" <?= $prePatBg === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-4" id="qiNeedCompWrap">
+                        <label class="form-label small fw-semibold">Required Product (بلڈ / ایف ایف پی)</label>
+                        <select id="qiNeedComp" class="form-select form-select-sm fw-semibold" data-no-search="1">
+                            <option value="blood">Whole Blood / RBC / PLT</option>
+                            <option value="ffp">FFP (Fresh Frozen Plasma)</option>
+                            <option value="all">All (Blood Group + FFP)</option>
                         </select>
                     </div>
                 </div>
@@ -423,18 +431,32 @@ include __DIR__ . '/../includes/layout_start.php';
 
                 <!-- Selected Bag Cards (Auto-populated for every checked bag; editable for Cross Match Report) -->
                 <div id="selectedBagsDetailWrap" class="mb-2 <?= $preCheckedUnitsCount > 0 ? '' : 'd-none' ?>">
+                    <div class="d-flex justify-content-end mb-1 d-none" id="qiCopyDonorBar">
+                        <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2" id="btnQiCopyDonorAll" title="Copy Bag #1 Donor Name, Age & Sex to remaining selected bags">
+                            <i class="bi bi-files me-1"></i>Copy #1 Donor Info &rarr; All Bags
+                        </button>
+                    </div>
                     <div id="selectedBagsDetailList" class="d-flex flex-column gap-2"></div>
                 </div>
 
                 <!-- Available Bags Picker Table (Auto-collapsed when bags came preselected from Inventory) -->
                 <div id="qiStockPickerWrap" class="<?= $preCheckedUnitsCount > 0 ? 'd-none border-top pt-2 mt-2' : '' ?>">
-                    <div class="d-flex gap-1 flex-wrap justify-content-end mb-2">
-                        <select id="filterBagBg" class="form-select form-select-sm" style="width:125px;" data-no-search="1">
+                    <div class="d-flex gap-1 flex-wrap justify-content-end align-items-center mb-2">
+                        <select id="filterBagBg" class="form-select form-select-sm" style="width:120px;" data-no-search="1">
                             <option value="">All Groups</option>
                             <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>" <?= ($preCheckedUnitsCount === 0 && $prePatBg === $bg) ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
                             <option value="FFP">FFP</option>
                         </select>
-                        <input type="text" id="filterBagTxt" class="form-control form-control-sm" style="width:185px;" placeholder="Search Bag #, Comp, Supplier...">
+                        <select id="filterBagComp" class="form-select form-select-sm" style="width:140px;" data-no-search="1">
+                            <option value="all">All Products</option>
+                            <option value="blood">Blood (WB/RBC/PLT)</option>
+                            <option value="ffp">FFP (Plasma)</option>
+                        </select>
+                        <input type="text" id="filterBagTxt" class="form-control form-control-sm" style="width:170px;" placeholder="Search Bag #, Comp, Supplier...">
+                        <div class="input-group input-group-sm" style="width:128px;" title="Quick-pick N visible bags from stock">
+                            <input type="number" id="qiQuickQty" class="form-control bg-white" value="1" min="1" max="50">
+                            <button type="button" class="btn btn-outline-primary fw-semibold" id="btnQiPickQty">Pick N</button>
+                        </div>
                     </div>
                     <div class="table-responsive" style="max-height: 320px; overflow-y: auto;">
                         <table class="table table-sm table-hover align-middle mb-0 small" id="availBagsTable" data-sortable="1" data-init-sort-col="6" data-init-sort-dir="asc">
@@ -456,8 +478,9 @@ include __DIR__ . '/../includes/layout_start.php';
                                     $dispBag = bbms_display_bag_no($au['barcode']);
                                     $isPreUnit = (!empty($preselectUnitIds) && in_array((int)$au['id'], $preselectUnitIds, true));
                                     $auSrc = $au['_source'] ?? bbms_describe_unit_source($au);
+                                    $isFfpRow = (strcasecmp(trim((string)$au['_bg']), 'FFP') === 0 || strcasecmp(trim((string)($au['comp_code'] ?? '')), 'FFP') === 0);
                                 ?>
-                                <tr class="bag-row<?= $isPreUnit ? ' table-primary' : '' ?>" data-bg="<?= e($au['_bg']) ?>" data-search="<?= e(strtolower(($dispBag !== '' ? $dispBag : 'no bag') . ' ' . $au['_bg'] . ' ' . format_blood_group($au['_bg']) . ' ' . $au['comp_code'] . ' ' . $au['_method'] . ' ' . ($auSrc['search'] ?? ''))) ?>">
+                                <tr class="bag-row<?= $isPreUnit ? ' table-primary' : '' ?>" data-bg="<?= e($au['_bg']) ?>" data-is-ffp="<?= $isFfpRow ? '1' : '0' ?>" data-search="<?= e(strtolower(($dispBag !== '' ? $dispBag : 'no bag') . ' ' . $au['_bg'] . ' ' . format_blood_group($au['_bg']) . ' ' . $au['comp_code'] . ' ' . $au['_method'] . ($isFfpRow ? ' ffp plasma' : '') . ' ' . ($auSrc['search'] ?? ''))) ?>">
                                     <td>
                                         <input type="checkbox" class="form-check-input bag-chk" name="unit_ids[]" value="<?= (int)$au['id'] ?>" <?= $isPreUnit ? 'checked' : '' ?>
                                                data-price="<?= e($au['_price']) ?>"
@@ -628,21 +651,68 @@ include __DIR__ . '/../includes/layout_start.php';
                     <button type="button" class="btn btn-xs btn-outline-danger py-0 px-2 qi-act-cat" data-cat="edits_deletes" style="font-size:0.7rem;">Edit/Del</button>
                     <button type="button" class="btn btn-xs btn-outline-warning text-dark py-0 px-2 qi-act-cat" data-cat="returns" style="font-size:0.7rem;">Returns</button>
                 </div>
-                <div id="qiActScrollList" style="max-height: 390px; overflow-y: auto; border-top: 1px solid #e5e7eb;">
+                <div id="qiActScrollList" style="max-height: 430px; overflow-y: auto; border-top: 1px solid #e5e7eb;">
                     <?php foreach ($liveActivityFeed as $act):
-                        $actSearchText = strtolower($act['action_title'] . ' ' . $act['ref'] . ' ' . $act['summary'] . ' ' . $act['actor'] . ' ' . $act['badge_label']);
+                        $actSearchParts = [
+                            $act['action_title'], $act['ref'], $act['summary'], $act['actor'], $act['badge_label'],
+                            $act['party_name'] ?? '', $act['party_sub'] ?? '', $act['pay_label'] ?? '',
+                        ];
+                        foreach ($act['unit_badges'] ?? [] as $ub) {
+                            $actSearchParts[] = $ub['bg'] . ' ' . format_blood_group($ub['bg']);
+                        }
+                        foreach ($act['comp_badges'] ?? [] as $cb) {
+                            $actSearchParts[] = $cb['label'];
+                        }
+                        $actSearchText = strtolower(implode(' ', $actSearchParts));
                     ?>
                     <div class="qi-act-row border-bottom py-2 px-1" data-cat="<?= e($act['category']) ?>" data-search="<?= e($actSearchText) ?>">
                         <div class="d-flex justify-content-between align-items-start gap-1">
-                            <div>
-                                <span class="badge <?= e($act['badge_cls']) ?>" style="font-size:0.65rem;"><?= e($act['badge_label']) ?></span>
-                                <span class="fw-semibold small ms-1"><?= e($act['action_title']) ?></span>
+                            <div class="d-flex flex-wrap align-items-center gap-1">
+                                <span class="badge <?= e($act['badge_cls']) ?>" style="font-size:0.66rem;"><?= e($act['badge_label']) ?></span>
+                                <?php if (!empty($act['party_name'])): ?>
+                                    <span class="fw-bold text-dark" style="font-size:0.84rem;"><?= e($act['party_name']) ?></span>
+                                    <?php if (!empty($act['party_sub'])): ?>
+                                        <span class="text-muted" style="font-size:0.7rem;">(<?= e($act['party_sub']) ?>)</span>
+                                    <?php endif; ?>
+                                <?php else: ?>
+                                    <span class="fw-bold text-dark" style="font-size:0.8rem;"><?= e($act['action_title']) ?></span>
+                                <?php endif; ?>
                             </div>
                             <span class="text-muted text-nowrap" style="font-size:0.68rem;"><?= e(date('d/m h:i A', strtotime($act['created_at']))) ?></span>
                         </div>
-                        <div class="text-dark mt-1" style="font-size:0.76rem; line-height:1.3;">
+
+                        <?php if (!empty($act['unit_badges']) || !empty($act['comp_badges']) || $act['amount_total'] !== null): ?>
+                        <div class="d-flex justify-content-between align-items-center flex-wrap gap-1 mt-1">
+                            <div class="d-flex flex-wrap align-items-center gap-1">
+                                <?php if ((int)($act['qty'] ?? 0) > 0): ?>
+                                    <span class="badge bg-light text-dark border fw-bold" style="font-size:0.68rem;"><?= (int)$act['qty'] ?> Unit<?= (int)$act['qty'] > 1 ? 's' : '' ?></span>
+                                <?php endif; ?>
+                                <?php foreach ($act['unit_badges'] ?? [] as $ub): ?>
+                                    <?= blood_group_badge($ub['bg']) ?>
+                                <?php endforeach; ?>
+                                <?php foreach ($act['comp_badges'] ?? [] as $cb): ?>
+                                    <span class="badge <?= e($cb['cls']) ?> fw-bold" style="font-size:0.68rem;"><?= e($cb['label']) ?></span>
+                                <?php endforeach; ?>
+                            </div>
+                            <?php if ($act['amount_total'] !== null): ?>
+                            <div class="d-flex align-items-center gap-1">
+                                <span class="fw-bold text-dark" style="font-size:0.78rem;"><?= format_money($act['amount_total']) ?></span>
+                                <?php if ((float)($act['amount_due'] ?? 0) > 0.009): ?>
+                                    <span class="badge bg-warning text-dark" style="font-size:0.65rem;">Due <?= number_format((float)$act['amount_due'], 0) ?></span>
+                                <?php elseif (!empty($act['pay_label'])): ?>
+                                    <span class="badge bg-success-subtle text-success border border-success-subtle" style="font-size:0.65rem;"><?= e($act['pay_label']) ?></span>
+                                <?php endif; ?>
+                            </div>
+                            <?php endif; ?>
+                        </div>
+                        <?php endif; ?>
+
+                        <?php if (empty($act['unit_badges']) && empty($act['comp_badges']) && !empty($act['summary'])): ?>
+                        <div class="text-dark mt-1" style="font-size:0.74rem; line-height:1.3;">
                             <?= e($act['summary']) ?>
                         </div>
+                        <?php endif; ?>
+
                         <div class="d-flex justify-content-between align-items-center mt-1" style="font-size:0.68rem;">
                             <span class="text-muted">
                                 <?php if (!empty($act['ref'])): ?><code><?= e($act['ref']) ?></code> &bull; <?php endif; ?>
@@ -650,9 +720,8 @@ include __DIR__ . '/../includes/layout_start.php';
                             </span>
                             <?php if (!empty($act['is_issue_link']) && (int)$act['record_id'] > 0): ?>
                             <span class="d-inline-flex gap-1">
-                                <a href="<?= e(url('pages/issue_bill.php?id=' . (int)$act['record_id'])) ?>" class="text-decoration-none fw-semibold text-dark">Bill</a>
-                                &bull;
-                                <a href="<?= e(url('pages/issue_report.php?id=' . (int)$act['record_id'])) ?>" class="text-decoration-none fw-semibold text-danger">Report</a>
+                                <a href="<?= e(url('pages/issue_bill.php?id=' . (int)$act['record_id'])) ?>" class="btn btn-sm btn-outline-dark py-0 px-1" style="font-size:0.66rem;" title="Open Bill"><i class="bi bi-receipt"></i> Bill</a>
+                                <a href="<?= e(url('pages/issue_report.php?id=' . (int)$act['record_id'])) ?>" class="btn btn-sm btn-outline-danger py-0 px-1" style="font-size:0.66rem;" title="Open Report"><i class="bi bi-printer"></i> Report</a>
                             </span>
                             <?php endif; ?>
                         </div>
@@ -748,7 +817,9 @@ document.addEventListener("DOMContentLoaded", function(){
     const btnQuickHosp = document.getElementById("btnQuickSaveHosp");
     const btnQuickPat = document.getElementById("btnQuickSavePatient");
     const bgFilter = document.getElementById("filterBagBg");
+    const compFilter = document.getElementById("filterBagComp");
     const txtFilter = document.getElementById("filterBagTxt");
+    const needCompSel = document.getElementById("qiNeedComp");
     let wasAutoFilled = false;
 
     function setHospitalByIdOrName(hospIdStr, hospNameStr) {
@@ -773,12 +844,45 @@ document.addEventListener("DOMContentLoaded", function(){
     function filterBags() {
         if (!bgFilter || !txtFilter) return;
         const bg = bgFilter.value;
+        const compMode = compFilter ? compFilter.value : "all";
         const q = txtFilter.value.trim().toLowerCase();
         document.querySelectorAll("#availBagsTable tr.bag-row").forEach(function(tr){
-            const okBg = !bg || tr.getAttribute("data-bg") === bg;
-            const okTxt = !q || tr.getAttribute("data-search").indexOf(q) !== -1;
-            tr.style.display = (okBg && okTxt) ? "" : "none";
+            const rowBg = tr.getAttribute("data-bg") || "";
+            const isFfp = tr.getAttribute("data-is-ffp") === "1";
+            let okBg = true;
+            if (bg === "FFP") {
+                okBg = isFfp || rowBg === "FFP";
+            } else if (bg !== "") {
+                if (compMode === "ffp") {
+                    okBg = isFfp || rowBg === "FFP";
+                } else if (compMode === "all") {
+                    okBg = (rowBg === bg || isFfp || rowBg === "FFP");
+                } else {
+                    okBg = (!isFfp && rowBg === bg);
+                }
+            }
+            let okComp = true;
+            if (compMode === "ffp") okComp = isFfp || rowBg === "FFP";
+            else if (compMode === "blood") okComp = !isFfp && rowBg !== "FFP";
+            const okTxt = !q || (tr.getAttribute("data-search") || "").indexOf(q) !== -1;
+            tr.style.display = (okBg && okComp && okTxt) ? "" : "none";
         });
+    }
+
+    function syncNeedProductFilter() {
+        const mode = needCompSel ? needCompSel.value : "blood";
+        const curPatBg = patBg ? patBg.value : "";
+        if (mode === "ffp") {
+            if (bgFilter) bgFilter.value = "FFP";
+            if (compFilter) compFilter.value = "ffp";
+        } else if (mode === "all") {
+            if (bgFilter) bgFilter.value = curPatBg;
+            if (compFilter) compFilter.value = "all";
+        } else {
+            if (bgFilter) bgFilter.value = curPatBg;
+            if (compFilter) compFilter.value = curPatBg ? "blood" : "all";
+        }
+        filterBags();
     }
 
     function fillExistingPatientPreview() {
@@ -798,9 +902,13 @@ document.addEventListener("DOMContentLoaded", function(){
         const pType = opt.getAttribute("data-type") || "";
         const bg = opt.getAttribute("data-bg") || "";
         if (pType === "hospital") {
-            if (bgFilter) { bgFilter.value = ""; filterBags(); }
+            if (needCompSel) needCompSel.value = "all";
+            if (bgFilter) bgFilter.value = "";
+            if (compFilter) compFilter.value = "all";
+            filterBags();
         } else if (bg && document.querySelectorAll(".bag-chk:checked").length === 0) {
-            if (bgFilter) { bgFilter.value = bg; filterBags(); }
+            if (patBg) patBg.value = bg;
+            syncNeedProductFilter();
         }
         if (banner) {
             document.getElementById("qiPreviewTitle").textContent = opt.getAttribute("data-name") || "";
@@ -1029,20 +1137,43 @@ document.addEventListener("DOMContentLoaded", function(){
     }
 
     if (bgFilter) bgFilter.addEventListener("change", filterBags);
+    if (compFilter) compFilter.addEventListener("change", filterBags);
     if (txtFilter) txtFilter.addEventListener("input", filterBags);
+    if (needCompSel) needCompSel.addEventListener("change", syncNeedProductFilter);
+    const btnQiPickQty = document.getElementById("btnQiPickQty");
+    if (btnQiPickQty) {
+        btnQiPickQty.addEventListener("click", function(){
+            const n = Math.max(1, parseInt((document.getElementById("qiQuickQty") || {}).value || "1", 10));
+            let picked = 0;
+            document.querySelectorAll("#availBagsTable tr.bag-row").forEach(function(tr){
+                const cb = tr.querySelector(".bag-chk");
+                if (!cb) return;
+                if (tr.style.display !== "none" && !cb.checked && picked < n) {
+                    cb.checked = true;
+                    tr.classList.add("table-primary");
+                    picked++;
+                }
+            });
+            if (picked > 0) {
+                netEdited = false;
+                recalcTotals();
+                syncSelectedBagsDetails();
+            }
+        });
+    }
     if (bgFilter && bgFilter.value) {
         const hasMatch = Array.from(document.querySelectorAll("#availBagsTable tr.bag-row")).some(tr => tr.getAttribute("data-bg") === bgFilter.value);
-        if (hasMatch) filterBags();
+        if (hasMatch) syncNeedProductFilter();
         else bgFilter.value = "";
     }
     if (patBg) {
         patBg.addEventListener("change", function(){
             if (this.value) {
                 this.dataset.manual = "1";
-                if (bgFilter) { bgFilter.value = this.value; filterBags(); }
             } else {
                 delete this.dataset.manual;
             }
+            syncNeedProductFilter();
         });
     }
 
@@ -1151,6 +1282,8 @@ document.addEventListener("DOMContentLoaded", function(){
             }
             patBg.value = firstBg;
         }
+        const copyDonorBar = document.getElementById("qiCopyDonorBar");
+        if (copyDonorBar) copyDonorBar.classList.toggle("d-none", checked.length < 2);
         detailWrap.classList.toggle("d-none", checked.length === 0);
         detailList.innerHTML = "";
         checked.forEach(function(cb, idx){
@@ -1264,6 +1397,25 @@ document.addEventListener("DOMContentLoaded", function(){
         });
     }
 
+    const btnCopyDonorAll = document.getElementById("btnQiCopyDonorAll");
+    if (btnCopyDonorAll && detailList) {
+        btnCopyDonorAll.addEventListener("click", function(){
+            const cards = detailList.querySelectorAll("[data-unit-card]");
+            if (cards.length < 2) return;
+            const first = cards[0];
+            const dName = (first.querySelector(".ov-donor-name") || {}).value || "";
+            const dAge = (first.querySelector(".ov-donor-age") || {}).value || "";
+            const dSex = (first.querySelector(".ov-donor-sex") || {}).value || "Male";
+            for (let i = 1; i < cards.length; i++) {
+                const nIn = cards[i].querySelector(".ov-donor-name");
+                const aIn = cards[i].querySelector(".ov-donor-age");
+                const sIn = cards[i].querySelector(".ov-donor-sex");
+                if (nIn && !nIn.value.trim()) nIn.value = dName;
+                if (aIn && !aIn.value.trim()) aIn.value = dAge;
+                if (sIn) sIn.value = dSex;
+            }
+        });
+    }
     payMethodEl.addEventListener("change", function(){
         paidEdited = false;
         recalcTotals();

@@ -5541,6 +5541,51 @@ function bbms_get_live_activity_feed(array $filters = [], int $limit = 60): arra
             LIMIT {$fetchLimit}";
     $rawRows = db_fetch_all($sql, $params);
 
+    // Enrich blood_issues records in 1 batch query so Live Activity shows bold Patient/Party, Blood Group, Product (FFP/WB/PCV), and Bill/Paid/Due
+    $issueIds = [];
+    foreach ($rawRows as $rr) {
+        if (($rr['module'] ?? '') === 'blood_issues' && (int)($rr['record_id'] ?? 0) > 0) {
+            $issueIds[] = (int)$rr['record_id'];
+        }
+    }
+    $issueIds = array_values(array_unique($issueIds));
+    $issueMetaMap = [];
+    if (!empty($issueIds)) {
+        $phIss = implode(',', array_fill(0, count($issueIds), '?'));
+        $issRows = db_fetch_all(
+            "SELECT bi.id, bi.issue_code, bi.voucher_number,
+                    p.full_name AS patient_name, h.hospital_name,
+                    inv.total_amount, inv.paid_amount, inv.balance_amount, inv.status AS inv_status
+             FROM blood_issues bi
+             LEFT JOIN patients p ON p.id = bi.patient_id
+             LEFT JOIN hospitals h ON h.id = bi.hospital_id
+             LEFT JOIN invoices inv ON inv.issue_id = bi.id AND inv.is_deleted = 0
+             WHERE bi.id IN ({$phIss})",
+            $issueIds
+        );
+        foreach ($issRows as $ir) {
+            $ir['items'] = [];
+            $issueMetaMap[(int)$ir['id']] = $ir;
+        }
+        $issItemRows = db_fetch_all(
+            "SELECT bii.issue_id, bii.blood_group, bii.unit_barcode, bc.short_code AS comp_code,
+                    bu.volume_ml, ido.component_label AS ov_comp, ido.donor_blood_group AS ov_bg
+             FROM blood_issue_items bii
+             INNER JOIN blood_components bc ON bc.id = bii.component_id
+             LEFT JOIN blood_units bu ON bu.id = bii.blood_unit_id
+             LEFT JOIN issue_donor_overrides ido ON ido.issue_id = bii.issue_id AND ido.blood_unit_id = bii.blood_unit_id
+             WHERE bii.issue_id IN ({$phIss})
+             ORDER BY bii.id ASC",
+            $issueIds
+        );
+        foreach ($issItemRows as $ii) {
+            $iidKey = (int)$ii['issue_id'];
+            if (isset($issueMetaMap[$iidKey])) {
+                $issueMetaMap[$iidKey]['items'][] = $ii;
+            }
+        }
+    }
+
     $classify = static function (string $action, string $module): array {
         $a = strtoupper($action);
         if (str_contains($a, 'RETURN') || $a === 'ISSUE_RETURNED') {
@@ -5592,6 +5637,114 @@ function bbms_get_live_activity_feed(array $filters = [], int $limit = 60): arra
         $ref = trim((string)($r['record_ref'] ?? ''));
         $recId = (int)($r['record_id'] ?? 0);
         $isIssueLink = ($r['module'] === 'blood_issues' && $recId > 0 && in_array($r['action'], ['QUICK_ISSUE_COMPLETED', 'DIRECT_DONOR_ISSUE_COMPLETED', 'REPORT_PARTY_DETAILS_SAVED'], true));
+
+        $partyName = '';
+        $partySub = '';
+        $qtyCount = 0;
+        $unitBadges = [];
+        $compBadges = [];
+        $amtTotal = null;
+        $amtDue = 0.0;
+        $payLabel = '';
+
+        if ($isIssueLink && isset($issueMetaMap[$recId])) {
+            $im = $issueMetaMap[$recId];
+            $partyName = trim((string)($im['patient_name'] ?: ($im['hospital_name'] ?: '')));
+            if (!empty($im['hospital_name']) && strcasecmp($partyName, (string)$im['hospital_name']) !== 0) {
+                $partySub = (string)$im['hospital_name'];
+            }
+            $amtTotal = isset($im['total_amount']) ? (float)$im['total_amount'] : null;
+            $amtDue = isset($im['balance_amount']) ? (float)$im['balance_amount'] : 0.0;
+            $payLabel = (string)($im['inv_status'] ?? '');
+            $issItems = $im['items'] ?? [];
+            $qtyCount = count($issItems);
+            $bgGrouped = [];
+            $compGrouped = [];
+            foreach ($issItems as $it) {
+                $uBg = trim((string)(!empty($it['ov_bg']) ? $it['ov_bg'] : $it['blood_group']));
+                $uComp = trim((string)(!empty($it['ov_comp']) ? $it['ov_comp'] : $it['comp_code']));
+                if ($uBg !== '') {
+                    $bgGrouped[$uBg] = ($bgGrouped[$uBg] ?? 0) + 1;
+                }
+                if ($uComp !== '') {
+                    $compGrouped[$uComp] = ($compGrouped[$uComp] ?? 0) + 1;
+                }
+            }
+            foreach ($bgGrouped as $gCd => $gC) {
+                $unitBadges[] = ['bg' => $gCd, 'count' => $gC];
+            }
+            foreach ($compGrouped as $cCd => $cC) {
+                $isFfpComp = (strcasecmp($cCd, 'FFP') === 0);
+                $compBadges[] = [
+                    'label' => ($cC > 1 ? $cC . 'x ' : '') . 'Iss: ' . $cCd,
+                    'cls' => $isFfpComp
+                        ? 'bbms-bg-ffp'
+                        : 'bg-danger-subtle text-danger border border-danger-subtle',
+                ];
+            }
+            if (!empty($im['items'])) {
+                $prodWords = [];
+                foreach ($compGrouped as $cCd => $cC) {
+                    $prodWords[] = $cC . 'x ' . $cCd;
+                }
+                $bgWords = [];
+                foreach ($bgGrouped as $gCd => $gC) {
+                    $bgWords[] = format_blood_group($gCd);
+                }
+                $summaryParts = array_filter([
+                    $partyName !== '' ? $partyName . ($partySub !== '' ? ' (' . $partySub . ')' : '') : '',
+                    !empty($prodWords) ? implode(', ', $prodWords) : '',
+                    !empty($bgWords) ? implode(', ', $bgWords) : '',
+                    $amtTotal !== null ? 'Total: ' . format_money($amtTotal) : '',
+                    $amtDue > 0.009 ? 'Due: ' . format_money($amtDue) : ($amtTotal !== null ? 'Paid' : ''),
+                ]);
+            }
+        } elseif ($r['action'] === 'SEPARATION_ONLY_RECORDED' && is_array($newArr)) {
+            $partyName = trim((string)($newArr['hospital'] ?? 'Separation Service'));
+            $qtyCount = (int)($newArr['qty'] ?? 1);
+            $sepBg = trim((string)($newArr['blood_group'] ?? ($newArr['bg'] ?? '')));
+            if ($sepBg !== '') {
+                $unitBadges[] = ['bg' => $sepBg, 'count' => $qtyCount ?: 1];
+            }
+            $issList = trim((string)($newArr['issued'] ?? ''));
+            $resList = trim((string)($newArr['reserved'] ?? ''));
+            if ($issList !== '' && strcasecmp($issList, 'None') !== 0) {
+                $compBadges[] = ['label' => 'Iss: ' . $issList, 'cls' => 'bg-danger-subtle text-danger border border-danger-subtle'];
+            }
+            if ($resList !== '' && strcasecmp($resList, 'None') !== 0) {
+                $compBadges[] = ['label' => 'Res: ' . $resList, 'cls' => 'bg-success-subtle text-success border border-success-subtle'];
+            }
+            if (isset($newArr['fee'])) {
+                $amtTotal = (float)$newArr['fee'];
+            }
+            $payLabel = (string)($newArr['payment'] ?? '');
+            if (stripos($payLabel, 'Due') !== false && $amtTotal !== null) {
+                $amtDue = $amtTotal;
+            }
+        } elseif (is_array($newArr)) {
+            foreach (['supplier', 'vendor', 'party', 'patient', 'patient_name', 'hospital', 'donor'] as $pk) {
+                if (!empty($newArr[$pk]) && is_scalar($newArr[$pk])) {
+                    $partyName = trim((string)$newArr[$pk]);
+                    break;
+                }
+            }
+            foreach (['blood_group', 'bg'] as $bk) {
+                if (!empty($newArr[$bk]) && is_scalar($newArr[$bk])) {
+                    $unitBadges[] = ['bg' => trim((string)$newArr[$bk]), 'count' => 1];
+                    break;
+                }
+            }
+            foreach (['amount', 'cost', 'total', 'fee'] as $ak) {
+                if (isset($newArr[$ak]) && is_numeric($newArr[$ak])) {
+                    $amtTotal = (float)$newArr[$ak];
+                    break;
+                }
+            }
+            if (!empty($newArr['method']) && is_scalar($newArr['method'])) {
+                $payLabel = (string)$newArr['method'];
+            }
+        }
+
         $items[] = [
             'id' => (int)$r['id'],
             'created_at' => (string)$r['created_at'],
@@ -5605,6 +5758,14 @@ function bbms_get_live_activity_feed(array $filters = [], int $limit = 60): arra
             'ref' => $ref !== '' ? $ref : ($recId > 0 ? '#' . $recId : '—'),
             'record_id' => $recId,
             'is_issue_link' => $isIssueLink,
+            'party_name' => $partyName,
+            'party_sub' => $partySub,
+            'qty' => $qtyCount,
+            'unit_badges' => $unitBadges,
+            'comp_badges' => $compBadges,
+            'amount_total' => $amtTotal,
+            'amount_due' => $amtDue,
+            'pay_label' => $payLabel,
             'summary' => implode(' • ', array_slice($summaryParts, 0, 5)),
         ];
         if (count($items) >= $limit) {

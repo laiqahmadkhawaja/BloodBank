@@ -105,10 +105,33 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td class="text-nowrap" data-sort-val="<?= (int)strtotime($ev['created_at']) ?>"><?= e(format_datetime($ev['created_at'])) ?></td>
                     <td><span class="badge <?= e($ev['badge_cls']) ?>"><?= e($ev['badge_label']) ?></span></td>
                     <td>
-                        <strong><?= e($ev['action_title']) ?></strong>
+                        <?php if (!empty($ev['party_name'])): ?>
+                            <div class="fw-bold text-dark"><?= e($ev['party_name']) ?></div>
+                            <?php if (!empty($ev['party_sub'])): ?><div class="text-muted" style="font-size:0.72rem;"><?= e($ev['party_sub']) ?></div><?php endif; ?>
+                        <?php else: ?>
+                            <strong><?= e($ev['action_title']) ?></strong>
+                        <?php endif; ?>
                         <?php if ($ev['ref'] !== '—'): ?><div><code><?= e($ev['ref']) ?></code></div><?php endif; ?>
                     </td>
-                    <td><?= e($ev['summary'] ?: '—') ?></td>
+                    <td>
+                        <?php if (!empty($ev['unit_badges']) || !empty($ev['comp_badges']) || $ev['amount_total'] !== null): ?>
+                        <div class="d-flex flex-wrap align-items-center gap-1">
+                            <?php if ((int)($ev['qty'] ?? 0) > 0): ?><span class="badge bg-light text-dark border"><?= (int)$ev['qty'] ?> Unit</span><?php endif; ?>
+                            <?php foreach ($ev['unit_badges'] ?? [] as $ub): ?><?= blood_group_badge($ub['bg']) ?><?php endforeach; ?>
+                            <?php foreach ($ev['comp_badges'] ?? [] as $cb): ?><span class="badge <?= e($cb['cls']) ?> fw-bold"><?= e($cb['label']) ?></span><?php endforeach; ?>
+                            <?php if ($ev['amount_total'] !== null): ?>
+                                <strong class="ms-1"><?= format_money($ev['amount_total']) ?></strong>
+                                <?php if ((float)($ev['amount_due'] ?? 0) > 0.009): ?>
+                                    <span class="badge bg-warning text-dark">Due <?= number_format((float)$ev['amount_due'], 0) ?></span>
+                                <?php elseif (!empty($ev['pay_label'])): ?>
+                                    <span class="badge bg-success-subtle text-success border border-success-subtle"><?= e($ev['pay_label']) ?></span>
+                                <?php endif; ?>
+                            <?php endif; ?>
+                        </div>
+                        <?php else: ?>
+                            <?= e($ev['summary'] ?: '—') ?>
+                        <?php endif; ?>
+                    </td>
                     <td><?= e($ev['actor']) ?></td>
                     <td class="bbms-no-print">
                         <?php if ($ev['is_issue_link']): ?>
