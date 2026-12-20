@@ -2417,6 +2417,7 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
     try {
         $hospitalId = bbms_resolve_direct_donor_hospital($post);
 
+        $unitRateOv = is_array($post['unit_rate_override'] ?? null) ? $post['unit_rate_override'] : [];
         $selectedUnits = [];
         $subtotal = 0.0;
         foreach ($unitIds as $unitId) {
@@ -2438,6 +2439,9 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
                 throw new RuntimeException("Bag #{$u['barcode']} is not Available for issue (Status: {$u['inventory_status']}).");
             }
             $price = bbms_calculate_unit_sale_price($u);
+            if (isset($unitRateOv[$unitId]) && $unitRateOv[$unitId] !== '' && is_numeric($unitRateOv[$unitId])) {
+                $price = max(0.0, round((float)$unitRateOv[$unitId], 2));
+            }
             $u['_sale_price'] = $price;
             $subtotal += $price;
             $selectedUnits[] = $u;

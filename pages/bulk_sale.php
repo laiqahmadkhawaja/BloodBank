@@ -280,9 +280,15 @@ include __DIR__ . '/../includes/layout_start.php';
                     </div>
                 </div>
                 <div id="bsSelectedStrip" class="border border-primary-subtle bg-primary-subtle rounded p-2 mb-2 d-none">
-                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-1 mb-1">
+                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-1">
                         <span class="small fw-bold text-primary"><i class="bi bi-check2-square me-1"></i>Selected Bag(s): <span id="bsStripCount">0</span></span>
-                        <button type="button" class="btn btn-link btn-sm text-danger p-0 text-decoration-none" id="bsClearSelection" style="font-size:0.75rem;">Clear All</button>
+                        <div class="d-flex align-items-center gap-2 flex-wrap">
+                            <div class="input-group input-group-sm" style="width:205px;" title="Apply custom per-bag rate to all currently selected bags">
+                                <input type="number" step="1" min="0" id="bsBulkRateInput" class="form-control bg-white" placeholder="Rate / Bag (e.g. 1000)">
+                                <button type="button" class="btn btn-primary fw-semibold" id="bsBtnApplyBulkRate">Apply</button>
+                            </div>
+                            <button type="button" class="btn btn-link btn-sm text-danger p-0 text-decoration-none" id="bsClearSelection" style="font-size:0.75rem;">Clear All</button>
+                        </div>
                     </div>
                     <div id="bsSelectedChips" class="d-flex flex-wrap gap-1"></div>
                 </div>
@@ -291,13 +297,13 @@ include __DIR__ . '/../includes/layout_start.php';
                 <div class="text-center text-muted py-4 border rounded bg-light-subtle small">No available blood bags in stock.</div>
                 <?php else: ?>
                 <div id="bsGroupBoxesWrap" class="d-flex flex-column gap-2">
-                    <?php foreach ($bagGroupBoxes as $gKey => $box):
+                    <?php $boxLoopIdx = 0; foreach ($bagGroupBoxes as $gKey => $box):
                         $isFfpBox = ($gKey === 'FFP');
                         $isNegBox = (!$isFfpBox && str_ends_with($gKey, '-'));
                         $boxBorder = $isFfpBox ? '#0284c7' : ($isNegBox ? '#dc2626' : '#15803d');
                         $boxBg = $isFfpBox ? '#eff6ff' : ($isNegBox ? '#fef2f2' : '#f0fdf4');
-                        $boxSlug = preg_replace('/[^A-Za-z0-9]+/', '_', $gKey);
-                        $boxBodyId = 'bsGroupBody_' . $boxSlug;
+                        $boxSlug = str_replace(['+', '-'], ['_pos', '_neg'], preg_replace('/\s+/', '_', $gKey));
+                        $boxBodyId = 'bsGroupBody_' . $boxSlug . '_' . ($boxLoopIdx++);
                         $openInit = !empty($box['has_pre']);
                     ?>
                     <div class="rounded overflow-hidden shadow-sm bs-group-box" data-group-key="<?= e($gKey) ?>" style="border: 2px solid <?= e($boxBorder) ?>; background: #fff;">
@@ -356,7 +362,14 @@ include __DIR__ . '/../includes/layout_start.php';
                                             <td><span class="badge bg-light text-dark border"><?= e($au['_method']) ?></span></td>
                                             <td data-sort-val="<?= (int)strtotime((string)($au['collection_datetime'] ?? '')) ?>"><?= !empty($au['collection_datetime']) ? e(format_date($au['collection_datetime'])) : '<span class="text-muted">—</span>' ?></td>
                                             <td data-sort-val="<?= (int)strtotime((string)$au['expiry_date']) ?>"><?= e(format_date($au['expiry_date'])) ?></td>
-                                            <td class="text-end fw-semibold" data-sort-val="<?= e(number_format((float)$au['_price'], 2, '.', '')) ?>"><?= number_format($au['_price'], 0) ?></td>
+                                            <td class="text-end" style="width:92px;" data-sort-val="<?= e(number_format((float)$au['_price'], 2, '.', '')) ?>" onclick="event.stopPropagation();">
+                                                <input type="number" step="1" min="0"
+                                                       name="unit_rate_override[<?= (int)$au['id'] ?>]"
+                                                       class="form-control form-control-sm text-end fw-semibold bs-rate-in py-0 px-1"
+                                                       style="width:82px; margin-left:auto;"
+                                                       value="<?= e(number_format((float)$au['_price'], 0, '.', '')) ?>"
+                                                       title="Adjust sale rate for this bag">
+                                            </td>
                                         </tr>
                                         <?php endforeach; ?>
                                     </tbody>
@@ -522,7 +535,8 @@ document.addEventListener("DOMContentLoaded", function(){
     function setBoxOpen(bodyEl, open) {
         if (!bodyEl) return;
         bodyEl.classList.toggle("d-none", !open);
-        const btn = document.querySelector(".bs-group-toggle-btn[data-target=\"" + bodyEl.id + "\"]");
+        const box = bodyEl.closest(".bs-group-box");
+        const btn = box ? box.querySelector(".bs-group-toggle-btn") : null;
         if (btn) {
             btn.innerHTML = open
                 ? "<i class=\"bi bi-chevron-up me-1\"></i>Close"
@@ -530,9 +544,10 @@ document.addEventListener("DOMContentLoaded", function(){
         }
     }
     document.querySelectorAll(".bs-group-header, .bs-group-toggle-btn").forEach(function(el){
-        el.addEventListener("click", function(){
-            const tid = this.getAttribute("data-target");
-            const bodyEl = tid ? document.getElementById(tid) : null;
+        el.addEventListener("click", function(e){
+            if (e.target && e.target.closest(".bs-group-chk")) return;
+            const box = this.closest(".bs-group-box");
+            const bodyEl = box ? box.querySelector(".bs-group-body") : null;
             if (bodyEl) setBoxOpen(bodyEl, bodyEl.classList.contains("d-none"));
         });
     });
@@ -667,6 +682,24 @@ document.addEventListener("DOMContentLoaded", function(){
         const paid = Math.max(0, Math.min(net, parseFloat(paidEl.value || "0")));
         dueEl.value = Math.max(0, net - paid).toFixed(2);
     }
+    const btnApplyBulkRate = document.getElementById("bsBtnApplyBulkRate");
+    const bulkRateIn = document.getElementById("bsBulkRateInput");
+    if (btnApplyBulkRate && bulkRateIn) {
+        btnApplyBulkRate.addEventListener("click", function(){
+            const val = parseFloat(bulkRateIn.value);
+            if (isNaN(val) || val < 0) return;
+            document.querySelectorAll("#bsGroupBoxesWrap tr.bag-row").forEach(function(tr){
+                const cb = tr.querySelector(".bag-chk");
+                const rateEl = tr.querySelector(".bs-rate-in");
+                if (cb && cb.checked && rateEl) {
+                    rateEl.value = val;
+                    cb.setAttribute("data-price", val);
+                }
+            });
+            netEdited = false;
+            recalc();
+        });
+    }
     function recalc() {
         let count = 0, sub = 0;
         const groupCounts = {};
@@ -675,13 +708,15 @@ document.addEventListener("DOMContentLoaded", function(){
         document.querySelectorAll("#bsGroupBoxesWrap tr.bag-row").forEach(function(tr){
             const cb = tr.querySelector(".bag-chk");
             if (!cb) return;
+            const rateEl = tr.querySelector(".bs-rate-in");
+            const rowRate = rateEl ? Math.max(0, parseFloat(rateEl.value || "0")) : parseFloat(cb.getAttribute("data-price") || "0");
             const gKey = tr.getAttribute("data-group-key") || "";
             groupTotals[gKey] = (groupTotals[gKey] || 0) + 1;
             tr.classList.toggle("table-primary", cb.checked);
             if (cb.checked) {
                 count++;
                 groupCounts[gKey] = (groupCounts[gKey] || 0) + 1;
-                sub += parseFloat(cb.getAttribute("data-price") || "0");
+                sub += rowRate;
                 chipsFrag.appendChild(makeChip(
                     tr.getAttribute("data-unit-id") || cb.value,
                     tr.getAttribute("data-bg") || "",
@@ -738,9 +773,19 @@ document.addEventListener("DOMContentLoaded", function(){
         boxesWrap.addEventListener("change", function(e){
             if (e.target.classList.contains("bag-chk")) { netEdited = false; recalc(); }
         });
+        boxesWrap.addEventListener("input", function(e){
+            if (e.target.classList.contains("bs-rate-in")) {
+                const tr = e.target.closest("tr.bag-row");
+                const cb = tr ? tr.querySelector(".bag-chk") : null;
+                if (cb && cb.checked) {
+                    netEdited = false;
+                    recalc();
+                }
+            }
+        });
         boxesWrap.addEventListener("click", function(e){
             const tr = e.target.closest("tr.bag-row");
-            if (!tr || e.target.tagName === "INPUT") return;
+            if (!tr || e.target.tagName === "INPUT" || e.target.closest(".bs-rate-in")) return;
             const cb = tr.querySelector(".bag-chk");
             if (cb) { cb.checked = !cb.checked; netEdited = false; recalc(); }
         });
