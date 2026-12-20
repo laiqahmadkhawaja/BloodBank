@@ -188,10 +188,10 @@ function blood_group_badge(?string $bg): string
         return '<span class="badge bg-secondary-subtle text-secondary border">Unknown</span>';
     }
     if (strcasecmp(trim($bg), 'FFP') === 0) {
-        return '<span class="badge bg-info-subtle text-info-emphasis border border-info-subtle fw-bold px-2 py-1 text-nowrap">FFP</span>';
+        return '<span class="badge bbms-bg-ffp fw-bold px-2 py-1 text-nowrap">FFP</span>';
     }
     $isNeg = str_ends_with($bg, '-');
-    $cls = $isNeg ? 'bg-danger text-white' : 'bg-danger-subtle text-danger border border-danger-subtle';
+    $cls = $isNeg ? 'bbms-bg-neg' : 'bbms-bg-pos';
     return '<span class="badge ' . $cls . ' fw-bold px-2 py-1 text-nowrap">' . e(format_blood_group($bg)) . '</span>';
 }
 

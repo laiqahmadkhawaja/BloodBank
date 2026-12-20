@@ -204,15 +204,55 @@ include __DIR__ . '/../includes/layout_start.php';
                 </div>
             </div>
 
-            <!-- 2. MULTI-BAG STOCK PICKER -->
+            <!-- 2. MULTI-BAG STOCK PICKER (GROUPED BY BLOOD GROUP BOXES + DATE-WISE INSIDE EACH BOX) -->
             <?php
-            $orderedAvailableUnits = $availableUnits;
-            if (!empty($preselectUnitIds)) {
-                usort($orderedAvailableUnits, function ($a, $b) use ($preselectUnitIds) {
-                    $aPre = in_array((int)$a['id'], $preselectUnitIds, true) ? 0 : 1;
-                    $bPre = in_array((int)$b['id'], $preselectUnitIds, true) ? 0 : 1;
-                    return $aPre <=> $bPre;
+            $groupOrder = array_merge($bloodGroups, ['FFP']);
+            $bagBuckets = [];
+            foreach ($groupOrder as $gk) {
+                $bagBuckets[$gk] = [];
+            }
+            foreach ($availableUnits as $au) {
+                $isFfpUnit = (strcasecmp(trim((string)$au['_bg']), 'FFP') === 0 || strcasecmp(trim((string)($au['comp_code'] ?? '')), 'FFP') === 0);
+                $bucketKey = $isFfpUnit ? 'FFP' : (string)$au['_bg'];
+                if (!isset($bagBuckets[$bucketKey])) {
+                    $bagBuckets[$bucketKey] = [];
+                }
+                $bagBuckets[$bucketKey][] = $au;
+            }
+            $bagGroupBoxes = [];
+            foreach ($bagBuckets as $gKey => $bUnits) {
+                if (empty($bUnits)) {
+                    continue;
+                }
+                // Keep strict Date-wise ascending (oldest first) inside each group, preselected first only if same date
+                usort($bUnits, function ($a, $b) use ($preselectUnitIds) {
+                    $dA = (int)strtotime((string)($a['collection_datetime'] ?? ''));
+                    $dB = (int)strtotime((string)($b['collection_datetime'] ?? ''));
+                    if ($dA !== $dB) {
+                        return $dA <=> $dB;
+                    }
+                    $aPre = (!empty($preselectUnitIds) && in_array((int)$a['id'], $preselectUnitIds, true)) ? 0 : 1;
+                    $bPre = (!empty($preselectUnitIds) && in_array((int)$b['id'], $preselectUnitIds, true)) ? 0 : 1;
+                    return ($aPre <=> $bPre) ?: ((int)$a['id'] <=> (int)$b['id']);
                 });
+                $hasPreInGroup = false;
+                $datesArr = [];
+                foreach ($bUnits as $buItem) {
+                    if (!empty($preselectUnitIds) && in_array((int)$buItem['id'], $preselectUnitIds, true)) {
+                        $hasPreInGroup = true;
+                    }
+                    if (!empty($buItem['collection_datetime'])) {
+                        $datesArr[] = format_date($buItem['collection_datetime']);
+                    }
+                }
+                $datesArr = array_values(array_unique($datesArr));
+                $dateSpan = empty($datesArr) ? '' : (count($datesArr) === 1 ? $datesArr[0] : ($datesArr[0] . ' → ' . end($datesArr)));
+                $bagGroupBoxes[$gKey] = [
+                    'key' => $gKey,
+                    'units' => $bUnits,
+                    'has_pre' => $hasPreInGroup || ($preselectBg === $gKey),
+                    'date_span' => $dateSpan,
+                ];
             }
             ?>
             <div class="bbms-card p-3 mb-3">
@@ -224,7 +264,10 @@ include __DIR__ . '/../includes/layout_start.php';
                         </span>
                     </div>
                     <div class="d-flex gap-1 align-items-center flex-wrap">
-                        <select id="bsFilterBg" class="form-select form-select-sm" style="width:110px;">
+                        <button type="button" class="btn btn-sm btn-outline-secondary" id="bsBtnToggleAll">
+                            <i class="bi bi-arrows-expand me-1"></i>Expand All
+                        </button>
+                        <select id="bsFilterBg" class="form-select form-select-sm" style="width:115px;">
                             <option value="">All Groups</option>
                             <?php foreach ($bloodGroups as $bg): ?><option value="<?= e($bg) ?>" <?= $preselectBg === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option><?php endforeach; ?>
                             <option value="FFP" <?= $preselectBg === 'FFP' ? 'selected' : '' ?>>FFP</option>
@@ -243,41 +286,87 @@ include __DIR__ . '/../includes/layout_start.php';
                     </div>
                     <div id="bsSelectedChips" class="d-flex flex-wrap gap-1"></div>
                 </div>
-                <div class="table-responsive" style="max-height: 360px; overflow-y: auto;">
-                    <table class="table table-sm table-hover align-middle mb-0 small" id="bsBagsTable" data-sortable="1" data-init-sort-col="5" data-init-sort-dir="asc">
-                        <thead class="table-light sticky-top">
-                            <tr>
-                                <th style="width:32px;" data-no-sort="1">Pick</th>
-                                <th>Bag #</th>
-                                <th>Group</th>
-                                <th>Component</th>
-                                <th>Screening</th>
-                                <th>Collected</th>
-                                <th>Expiry</th>
-                                <th class="text-end">Rate</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <?php foreach ($orderedAvailableUnits as $au): $dispBag = $au['_bag_no']; $isPreUnit = (!empty($preselectUnitIds) && in_array((int)$au['id'], $preselectUnitIds, true)); ?>
-                            <tr class="bag-row<?= $isPreUnit ? ' table-primary' : '' ?>" data-unit-id="<?= (int)$au['id'] ?>" data-bg="<?= e($au['_bg']) ?>" data-comp="<?= e($au['comp_code']) ?>" data-bag="<?= e($dispBag !== '' ? $dispBag : ('Unit #' . (int)$au['id'])) ?>" data-search="<?= e(strtolower(($dispBag !== '' ? $dispBag : 'no bag') . ' ' . $au['_bg'] . ' ' . format_blood_group($au['_bg']) . ' ' . $au['comp_code'] . ' ' . $au['_method'])) ?>">
-                                <td>
-                                    <input type="checkbox" class="form-check-input bag-chk" name="unit_ids[]" value="<?= (int)$au['id'] ?>" data-price="<?= e($au['_price']) ?>" <?= $isPreUnit ? 'checked' : '' ?>>
-                                </td>
-                                <td><?= $dispBag !== '' ? '<code>' . e($dispBag) . '</code>' : '<span class="text-muted">—</span>' ?></td>
-                                <td><?= blood_group_badge($au['_bg']) ?></td>
-                                <td data-sort-val="<?= e($au['comp_code'] . ' ' . sprintf('%05d', (int)$au['volume_ml'])) ?>"><?= e($au['comp_code']) ?> <span class="text-muted">(<?= (int)$au['volume_ml'] ?>mL)</span></td>
-                                <td><span class="badge bg-light text-dark border"><?= e($au['_method']) ?></span></td>
-                                <td data-sort-val="<?= (int)strtotime((string)($au['collection_datetime'] ?? '')) ?>"><?= !empty($au['collection_datetime']) ? e(format_date($au['collection_datetime'])) : '<span class="text-muted">—</span>' ?></td>
-                                <td data-sort-val="<?= (int)strtotime((string)$au['expiry_date']) ?>"><?= e(format_date($au['expiry_date'])) ?></td>
-                                <td class="text-end fw-semibold" data-sort-val="<?= e(number_format((float)$au['_price'], 2, '.', '')) ?>"><?= number_format($au['_price'], 0) ?></td>
-                            </tr>
-                            <?php endforeach; ?>
-                            <?php if (empty($availableUnits)): ?>
-                            <tr><td colspan="8" class="text-center text-muted py-4">No available blood bags in stock.</td></tr>
-                            <?php endif; ?>
-                        </tbody>
-                    </table>
+
+                <?php if (empty($bagGroupBoxes)): ?>
+                <div class="text-center text-muted py-4 border rounded bg-light-subtle small">No available blood bags in stock.</div>
+                <?php else: ?>
+                <div id="bsGroupBoxesWrap" class="d-flex flex-column gap-2">
+                    <?php foreach ($bagGroupBoxes as $gKey => $box):
+                        $isFfpBox = ($gKey === 'FFP');
+                        $isNegBox = (!$isFfpBox && str_ends_with($gKey, '-'));
+                        $boxBorder = $isFfpBox ? '#0284c7' : ($isNegBox ? '#dc2626' : '#15803d');
+                        $boxBg = $isFfpBox ? '#eff6ff' : ($isNegBox ? '#fef2f2' : '#f0fdf4');
+                        $boxSlug = preg_replace('/[^A-Za-z0-9]+/', '_', $gKey);
+                        $boxBodyId = 'bsGroupBody_' . $boxSlug;
+                        $openInit = !empty($box['has_pre']);
+                    ?>
+                    <div class="rounded overflow-hidden shadow-sm bs-group-box" data-group-key="<?= e($gKey) ?>" style="border: 2px solid <?= e($boxBorder) ?>; background: #fff;">
+                        <div class="p-2 px-3 d-flex justify-content-between align-items-center flex-wrap gap-2 bs-group-header"
+                             data-target="<?= e($boxBodyId) ?>"
+                             style="background: <?= e($boxBg) ?>; cursor: pointer;">
+                            <div class="d-flex align-items-center flex-wrap gap-2">
+                                <input type="checkbox" class="form-check-input m-0 bs-group-chk" data-group-key="<?= e($gKey) ?>" title="Select / deselect all bags in <?= e($isFfpBox ? 'FFP' : format_blood_group($gKey)) ?>" onclick="event.stopPropagation();">
+                                <?= blood_group_badge($gKey) ?>
+                                <span class="badge bg-white text-dark border"><?= count($box['units']) ?> Ready</span>
+                                <span class="badge bg-white text-dark border bs-group-sel-badge" data-group-badge="<?= e($gKey) ?>">0 Selected</span>
+                                <?php if ($box['date_span'] !== ''): ?>
+                                <span class="small text-muted"><i class="bi bi-calendar3 me-1"></i><?= e($box['date_span']) ?></span>
+                                <?php endif; ?>
+                            </div>
+                            <div class="d-flex align-items-center gap-1" onclick="event.stopPropagation();">
+                                <button type="button" class="btn btn-sm btn-outline-dark py-0 px-2 bs-group-toggle-btn text-nowrap" data-target="<?= e($boxBodyId) ?>">
+                                    <i class="bi <?= $openInit ? 'bi-chevron-up' : 'bi-chevron-down' ?> me-1"></i><?= $openInit ? 'Close' : 'Open' ?>
+                                </button>
+                            </div>
+                        </div>
+                        <div id="<?= e($boxBodyId) ?>" class="bs-group-body <?= $openInit ? '' : 'd-none' ?> border-top">
+                            <div class="table-responsive" style="max-height: 290px; overflow-y: auto;">
+                                <table class="table table-sm table-hover align-middle mb-0 small bs-group-table" data-sortable="1" data-init-sort-col="5" data-init-sort-dir="asc">
+                                    <thead class="table-light sticky-top">
+                                        <tr>
+                                            <th style="width:32px;" data-no-sort="1">Pick</th>
+                                            <th>Bag #</th>
+                                            <th>Group</th>
+                                            <th>Component</th>
+                                            <th>Screening</th>
+                                            <th>Collected</th>
+                                            <th>Expiry</th>
+                                            <th class="text-end">Rate</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <?php foreach ($box['units'] as $au):
+                                            $dispBag = $au['_bag_no'];
+                                            $isPreUnit = (!empty($preselectUnitIds) && in_array((int)$au['id'], $preselectUnitIds, true));
+                                            $rowBgAttr = $isFfpBox ? 'FFP' : (string)$au['_bg'];
+                                        ?>
+                                        <tr class="bag-row<?= $isPreUnit ? ' table-primary' : '' ?>"
+                                            data-unit-id="<?= (int)$au['id'] ?>"
+                                            data-group-key="<?= e($gKey) ?>"
+                                            data-bg="<?= e($rowBgAttr) ?>"
+                                            data-comp="<?= e($au['comp_code']) ?>"
+                                            data-bag="<?= e($dispBag !== '' ? $dispBag : ('Unit #' . (int)$au['id'])) ?>"
+                                            data-search="<?= e(strtolower(($dispBag !== '' ? $dispBag : 'no bag') . ' ' . $au['_bg'] . ' ' . format_blood_group($au['_bg']) . ' ' . $au['comp_code'] . ' ' . $au['_method'] . ($isFfpBox ? ' ffp plasma' : ''))) ?>">
+                                            <td>
+                                                <input type="checkbox" class="form-check-input bag-chk" name="unit_ids[]" value="<?= (int)$au['id'] ?>" data-group-key="<?= e($gKey) ?>" data-price="<?= e($au['_price']) ?>" <?= $isPreUnit ? 'checked' : '' ?>>
+                                            </td>
+                                            <td><?= $dispBag !== '' ? '<code>' . e($dispBag) . '</code>' : '<span class="text-muted">—</span>' ?></td>
+                                            <td><?= blood_group_badge($isFfpBox ? 'FFP' : $au['_bg']) ?><?= ($isFfpBox && strcasecmp((string)$au['_bg'], 'FFP') !== 0) ? ' <span class="text-muted" style="font-size:0.7rem;">(' . e(format_blood_group($au['_bg'])) . ')</span>' : '' ?></td>
+                                            <td data-sort-val="<?= e($au['comp_code'] . ' ' . sprintf('%05d', (int)$au['volume_ml'])) ?>"><?= e($au['comp_code']) ?> <span class="text-muted">(<?= (int)$au['volume_ml'] ?>mL)</span></td>
+                                            <td><span class="badge bg-light text-dark border"><?= e($au['_method']) ?></span></td>
+                                            <td data-sort-val="<?= (int)strtotime((string)($au['collection_datetime'] ?? '')) ?>"><?= !empty($au['collection_datetime']) ? e(format_date($au['collection_datetime'])) : '<span class="text-muted">—</span>' ?></td>
+                                            <td data-sort-val="<?= (int)strtotime((string)$au['expiry_date']) ?>"><?= e(format_date($au['expiry_date'])) ?></td>
+                                            <td class="text-end fw-semibold" data-sort-val="<?= e(number_format((float)$au['_price'], 2, '.', '')) ?>"><?= number_format($au['_price'], 0) ?></td>
+                                        </tr>
+                                        <?php endforeach; ?>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                    <?php endforeach; ?>
                 </div>
+                <?php endif; ?>
             </div>
 
             <!-- 3. CROSS MATCH & RECEIVER DETAILS -->
@@ -429,15 +518,70 @@ document.addEventListener("DOMContentLoaded", function(){
     });
     if (partySel.value) partySel.dispatchEvent(new Event("change"));
 
+    const boxesWrap = document.getElementById("bsGroupBoxesWrap");
+    function setBoxOpen(bodyEl, open) {
+        if (!bodyEl) return;
+        bodyEl.classList.toggle("d-none", !open);
+        const btn = document.querySelector(".bs-group-toggle-btn[data-target=\"" + bodyEl.id + "\"]");
+        if (btn) {
+            btn.innerHTML = open
+                ? "<i class=\"bi bi-chevron-up me-1\"></i>Close"
+                : "<i class=\"bi bi-chevron-down me-1\"></i>Open";
+        }
+    }
+    document.querySelectorAll(".bs-group-header, .bs-group-toggle-btn").forEach(function(el){
+        el.addEventListener("click", function(){
+            const tid = this.getAttribute("data-target");
+            const bodyEl = tid ? document.getElementById(tid) : null;
+            if (bodyEl) setBoxOpen(bodyEl, bodyEl.classList.contains("d-none"));
+        });
+    });
+    const btnToggleAll = document.getElementById("bsBtnToggleAll");
+    if (btnToggleAll) {
+        let allOpen = false;
+        btnToggleAll.addEventListener("click", function(){
+            allOpen = !allOpen;
+            document.querySelectorAll(".bs-group-body").forEach(function(b){ setBoxOpen(b, allOpen); });
+            btnToggleAll.innerHTML = allOpen
+                ? "<i class=\"bi bi-arrows-collapse me-1\"></i>Collapse All"
+                : "<i class=\"bi bi-arrows-expand me-1\"></i>Expand All";
+        });
+    }
+    document.querySelectorAll(".bs-group-chk").forEach(function(gChk){
+        gChk.addEventListener("change", function(){
+            const gKey = this.getAttribute("data-group-key");
+            const box = this.closest(".bs-group-box");
+            if (!box) return;
+            box.querySelectorAll("tr.bag-row").forEach(function(tr){
+                if (tr.style.display === "none") return;
+                const cb = tr.querySelector(".bag-chk");
+                if (cb) cb.checked = gChk.checked;
+            });
+            netEdited = false;
+            recalc();
+        });
+    });
+
     const bgF = document.getElementById("bsFilterBg");
     const txtF = document.getElementById("bsFilterTxt");
     function filterBags() {
         const bg = bgF.value;
         const q = txtF.value.trim().toLowerCase();
-        document.querySelectorAll("#bsBagsTable tr.bag-row").forEach(function(tr){
-            const okBg = !bg || tr.getAttribute("data-bg") === bg;
-            const okTxt = !q || tr.getAttribute("data-search").indexOf(q) !== -1;
-            tr.style.display = (okBg && okTxt) ? "" : "none";
+        const isFiltering = (bg !== "" || q !== "");
+        document.querySelectorAll(".bs-group-box").forEach(function(box){
+            const gKey = box.getAttribute("data-group-key") || "";
+            let visibleInBox = 0;
+            box.querySelectorAll("tr.bag-row").forEach(function(tr){
+                const okBg = !bg || tr.getAttribute("data-bg") === bg || gKey === bg;
+                const okTxt = !q || (tr.getAttribute("data-search") || "").indexOf(q) !== -1;
+                const show = (okBg && okTxt);
+                tr.style.display = show ? "" : "none";
+                if (show) visibleInBox++;
+            });
+            box.classList.toggle("d-none", isFiltering && visibleInBox === 0);
+            if (isFiltering && visibleInBox > 0) {
+                setBoxOpen(box.querySelector(".bs-group-body"), true);
+            }
         });
     }
     bgF.addEventListener("change", filterBags);
@@ -447,12 +591,14 @@ document.addEventListener("DOMContentLoaded", function(){
     document.getElementById("bsBtnPickQty").addEventListener("click", function(){
         const n = Math.max(1, parseInt(document.getElementById("bsQuickQty").value || "1", 10));
         let picked = 0;
-        document.querySelectorAll("#bsBagsTable tr.bag-row").forEach(function(tr){
+        document.querySelectorAll(".bs-group-box:not(.d-none) tr.bag-row").forEach(function(tr){
             const cb = tr.querySelector(".bag-chk");
             if (!cb) return;
             if (tr.style.display !== "none" && picked < n) {
                 cb.checked = true;
                 picked++;
+                const box = tr.closest(".bs-group-box");
+                if (box) setBoxOpen(box.querySelector(".bs-group-body"), true);
             }
         });
         netEdited = false;
@@ -473,7 +619,7 @@ document.addEventListener("DOMContentLoaded", function(){
     const clearBtn = document.getElementById("bsClearSelection");
     if (clearBtn) {
         clearBtn.addEventListener("click", function(){
-            document.querySelectorAll("#bsBagsTable .bag-chk:checked").forEach(function(cb){ cb.checked = false; });
+            document.querySelectorAll("#bsGroupBoxesWrap .bag-chk:checked").forEach(function(cb){ cb.checked = false; });
             netEdited = false;
             recalc();
         });
@@ -483,7 +629,7 @@ document.addEventListener("DOMContentLoaded", function(){
             const rm = e.target.closest("[data-uncheck-id]");
             if (!rm) return;
             const uid = rm.getAttribute("data-uncheck-id");
-            const cb = document.querySelector("#bsBagsTable .bag-chk[value=\"" + uid + "\"]");
+            const cb = document.querySelector("#bsGroupBoxesWrap .bag-chk[value=\"" + uid + "\"]");
             if (cb) { cb.checked = false; netEdited = false; recalc(); }
         });
     }
@@ -492,7 +638,9 @@ document.addEventListener("DOMContentLoaded", function(){
         const badge = document.createElement("span");
         badge.className = "badge bg-white text-dark border border-primary-subtle d-inline-flex align-items-center gap-1 py-1 px-2";
         const bgEl = document.createElement("span");
-        bgEl.className = "text-danger fw-bold";
+        const isFfpChip = bg.toUpperCase() === "FFP";
+        const isNegChip = bg.endsWith("-") || bg.indexOf("-ve") !== -1;
+        bgEl.className = "fw-bold " + (isFfpChip ? "text-primary" : (isNegChip ? "text-danger" : "text-success"));
         bgEl.textContent = bg;
         const compEl = document.createElement("span");
         compEl.textContent = comp;
@@ -521,13 +669,18 @@ document.addEventListener("DOMContentLoaded", function(){
     }
     function recalc() {
         let count = 0, sub = 0;
+        const groupCounts = {};
+        const groupTotals = {};
         const chipsFrag = document.createDocumentFragment();
-        document.querySelectorAll("#bsBagsTable tr.bag-row").forEach(function(tr){
+        document.querySelectorAll("#bsGroupBoxesWrap tr.bag-row").forEach(function(tr){
             const cb = tr.querySelector(".bag-chk");
             if (!cb) return;
+            const gKey = tr.getAttribute("data-group-key") || "";
+            groupTotals[gKey] = (groupTotals[gKey] || 0) + 1;
             tr.classList.toggle("table-primary", cb.checked);
             if (cb.checked) {
                 count++;
+                groupCounts[gKey] = (groupCounts[gKey] || 0) + 1;
                 sub += parseFloat(cb.getAttribute("data-price") || "0");
                 chipsFrag.appendChild(makeChip(
                     tr.getAttribute("data-unit-id") || cb.value,
@@ -536,6 +689,19 @@ document.addEventListener("DOMContentLoaded", function(){
                     tr.getAttribute("data-bag") || ""
                 ));
             }
+        });
+        document.querySelectorAll(".bs-group-sel-badge").forEach(function(bEl){
+            const gk = bEl.getAttribute("data-group-badge") || "";
+            const selC = groupCounts[gk] || 0;
+            bEl.textContent = selC + " Selected";
+            bEl.className = "badge bs-group-sel-badge " + (selC > 0 ? "bg-primary text-white" : "bg-white text-dark border");
+        });
+        document.querySelectorAll(".bs-group-chk").forEach(function(gChk){
+            const gk = gChk.getAttribute("data-group-key") || "";
+            const selC = groupCounts[gk] || 0;
+            const totC = groupTotals[gk] || 0;
+            gChk.checked = (totC > 0 && selC === totC);
+            gChk.indeterminate = (selC > 0 && selC < totC);
         });
         document.getElementById("bsCount").textContent = count;
         if (topPickedEl) topPickedEl.textContent = count;
@@ -568,15 +734,17 @@ document.addEventListener("DOMContentLoaded", function(){
     });
     payEl.addEventListener("change", function(){ paidEdited = false; recalc(); });
     discEl.addEventListener("input", syncPayableFromInputs);
-    document.getElementById("bsBagsTable").addEventListener("change", function(e){
-        if (e.target.classList.contains("bag-chk")) { netEdited = false; recalc(); }
-    });
-    document.getElementById("bsBagsTable").addEventListener("click", function(e){
-        const tr = e.target.closest("tr.bag-row");
-        if (!tr || e.target.tagName === "INPUT") return;
-        const cb = tr.querySelector(".bag-chk");
-        if (cb) { cb.checked = !cb.checked; netEdited = false; recalc(); }
-    });
+    if (boxesWrap) {
+        boxesWrap.addEventListener("change", function(e){
+            if (e.target.classList.contains("bag-chk")) { netEdited = false; recalc(); }
+        });
+        boxesWrap.addEventListener("click", function(e){
+            const tr = e.target.closest("tr.bag-row");
+            if (!tr || e.target.tagName === "INPUT") return;
+            const cb = tr.querySelector(".bag-chk");
+            if (cb) { cb.checked = !cb.checked; netEdited = false; recalc(); }
+        });
+    }
     if (document.querySelector(".bag-chk:checked")) {
         recalc();
         const firstCheckedRow = document.querySelector(".bag-chk:checked").closest("tr");
