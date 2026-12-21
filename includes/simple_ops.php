@@ -5616,6 +5616,7 @@ function bbms_get_consumables_window_summary(array $consumableItems, array $cons
  */
 function bbms_get_live_activity_feed(array $filters = [], int $limit = 60): array
 {
+    bbms_ensure_issue_donor_overrides_table();
     $limit = max(1, min(500, $limit));
     $ignoredActions = ['LOGIN_SUCCESS', 'LOGIN_FAILED', 'LOGIN_BLOCKED', 'LOGOUT', 'EXPORT_CSV', 'ACCESS_DENIED'];
     $phIgnore = implode(',', array_fill(0, count($ignoredActions), '?'));
@@ -5689,7 +5690,7 @@ function bbms_get_live_activity_feed(array $filters = [], int $limit = 60): arra
              FROM blood_issue_items bii
              INNER JOIN blood_components bc ON bc.id = bii.component_id
              LEFT JOIN blood_units bu ON bu.id = bii.blood_unit_id
-             LEFT JOIN issue_donor_overrides ido ON ido.issue_id = bii.issue_id AND ido.blood_unit_id = bii.blood_unit_id
+             LEFT JOIN issue_unit_donor_overrides ido ON ido.issue_id = bii.issue_id AND ido.blood_unit_id = bii.blood_unit_id
              WHERE bii.issue_id IN ({$phIss})
              ORDER BY bii.id ASC",
             $issueIds
