@@ -427,66 +427,33 @@ include __DIR__ . '/../includes/layout_start.php';
             </span>
         </div>
 
+        <?php
+            $bPendBatches = (int)($bTot['bags_in_pending_window'] ?? 0) > 0
+                ? bbms_group_pending_by_supplier($blk['summary']['pending_in_rows'] ?? [])
+                : [];
+        ?>
+        <!-- TOP: Single-line Opening Stock + Conditional Pending/Side Stock -->
         <div class="table-responsive">
             <table class="table table-sm table-bordered text-center align-middle mb-0 small" data-no-sort="1">
                 <thead class="table-light">
                     <tr>
-                        <th class="text-start" style="width:155px;">Stock Status</th>
+                        <th class="text-start" style="width:155px;">Stock</th>
                         <?php foreach (get_blood_groups() as $bg): ?><th class="text-danger"><?= e(format_blood_group($bg)) ?></th><?php endforeach; ?>
                         <th class="text-info-emphasis">FFP</th>
                         <th>Total</th>
                     </tr>
                 </thead>
                 <tbody>
-                    <tr>
-                        <td class="fw-semibold text-start">Opening</td>
+                    <tr class="fw-bold">
+                        <td class="text-start bg-light">Opening Stock</td>
                         <?php foreach (get_blood_groups() as $bg): ?><td><?= (int)($bOpen['groups'][$bg] ?? 0) ?></td><?php endforeach; ?>
                         <td><?= (int)($bOpen['ffp'] ?? 0) ?></td>
-                        <td class="fw-bold"><?= (int)($bOpen['total_ready'] ?? 0) ?></td>
-                    </tr>
-                    <tr class="text-primary">
-                        <td class="fw-semibold text-start">In (+) Ready</td>
-                        <?php foreach (get_blood_groups() as $bg): $iv = (int)($bGm[$bg]['in'] ?? 0); ?><td><?= $iv > 0 ? '+' . $iv : '0' ?></td><?php endforeach; ?>
-                        <?php $fIn = (int)($bGm['FFP']['in'] ?? 0); ?>
-                        <td><?= $fIn > 0 ? '+' . $fIn : '0' ?></td>
-                        <td class="fw-bold"><?= (int)$bTot['bags_in'] > 0 ? '+' . (int)$bTot['bags_in'] : '0' ?></td>
-                    </tr>
-                    <tr class="text-danger">
-                        <td class="fw-semibold text-start">Out (-)</td>
-                        <?php foreach (get_blood_groups() as $bg): $ov = (int)($bGm[$bg]['out'] ?? 0); ?><td><?= $ov > 0 ? '-' . $ov : '0' ?></td><?php endforeach; ?>
-                        <?php $fOut = (int)($bGm['FFP']['out'] ?? 0); ?>
-                        <td><?= $fOut > 0 ? '-' . $fOut : '0' ?></td>
-                        <td class="fw-bold"><?= (int)$bTot['bags_out'] > 0 ? '-' . (int)$bTot['bags_out'] : '0' ?></td>
-                    </tr>
-                    <?php if ((int)$bTot['bags_discarded'] > 0): ?>
-                    <tr class="text-secondary">
-                        <td class="fw-semibold text-start">Discard (-)</td>
-                        <?php foreach (get_blood_groups() as $bg): $dv = (int)($bGm[$bg]['discard'] ?? 0); ?><td><?= $dv > 0 ? '-' . $dv : '0' ?></td><?php endforeach; ?>
-                        <?php $fDisc = (int)($bGm['FFP']['discard'] ?? 0); ?>
-                        <td><?= $fDisc > 0 ? '-' . $fDisc : '0' ?></td>
-                        <td class="fw-bold">-<?= (int)$bTot['bags_discarded'] ?></td>
-                    </tr>
-                    <?php endif; ?>
-                    <tr class="table-success fw-bold">
-                        <td class="text-start">Ready / Close</td>
-                        <?php foreach (get_blood_groups() as $bg): ?><td><?= (int)($bClose['groups'][$bg] ?? 0) ?></td><?php endforeach; ?>
-                        <td><?= (int)($bClose['ffp'] ?? 0) ?></td>
-                        <td><?= (int)($bClose['total_ready'] ?? 0) ?></td>
-                    </tr>
-                    <?php if ((int)($bTot['bags_in_pending_window'] ?? 0) > 0):
-                        $bPendBatches = bbms_group_pending_by_supplier($blk['summary']['pending_in_rows'] ?? []);
-                    ?>
-                    <tr class="table-warning fst-italic" style="font-size:0.76rem;">
-                        <td class="text-start fw-semibold">Side / Pending <span class="text-muted fw-normal">(Not in Ready)</span></td>
-                        <?php foreach (get_blood_groups() as $bg): $pv = (int)($bGm[$bg]['pending'] ?? 0); ?><td><?= $pv > 0 ? $pv : '—' ?></td><?php endforeach; ?>
-                        <?php $fPend = (int)($bGm['FFP']['pending'] ?? 0); ?>
-                        <td><?= $fPend > 0 ? $fPend : '—' ?></td>
-                        <td class="fw-bold"><?= (int)$bTot['bags_in_pending_window'] ?></td>
+                        <td class="table-secondary"><?= (int)($bOpen['total_ready'] ?? 0) ?></td>
                     </tr>
                     <?php if (!empty($bPendBatches)): ?>
                     <tr class="table-warning" style="font-size:0.9rem;">
                         <td colspan="<?= count(get_blood_groups()) + 3 ?>" class="text-start py-2 px-3">
-                            <strong class="me-2"><i class="bi bi-layers me-1"></i>Pending Batches (Supplier-wise):</strong>
+                            <strong class="me-2"><i class="bi bi-layers me-1"></i>Pending / Side Stock (Not in Ready):</strong>
                             <?php foreach ($bPendBatches as $pb):
                                 $gParts = [];
                                 foreach ($pb['groups'] as $gLbl => $gCnt) {
@@ -500,11 +467,11 @@ include __DIR__ . '/../includes/layout_start.php';
                         </td>
                     </tr>
                     <?php endif; ?>
-                    <?php endif; ?>
                 </tbody>
             </table>
         </div>
 
+        <!-- MIDDLE: Entries in this Block -->
         <?php if (!empty($bLog)): ?>
         <div class="table-responsive">
             <table class="table table-sm table-bordered table-hover align-middle mb-0 small" data-no-sort="1" style="font-size:0.8rem;">
@@ -543,6 +510,37 @@ include __DIR__ . '/../includes/layout_start.php';
         <?php else: ?>
         <div class="px-2 py-1 text-muted small fst-italic border-top">No entries in this block — stock carried forward unchanged.</div>
         <?php endif; ?>
+
+        <!-- BOTTOM: Single-line Closing Stock + Conditional Pending/Side Stock -->
+        <div class="table-responsive border-top">
+            <table class="table table-sm table-bordered text-center align-middle mb-0 small" data-no-sort="1">
+                <tbody>
+                    <tr class="table-success fw-bold">
+                        <td class="text-start" style="width:155px;">Closing Stock</td>
+                        <?php foreach (get_blood_groups() as $bg): ?><td><?= (int)($bClose['groups'][$bg] ?? 0) ?></td><?php endforeach; ?>
+                        <td><?= (int)($bClose['ffp'] ?? 0) ?></td>
+                        <td><?= (int)($bClose['total_ready'] ?? 0) ?></td>
+                    </tr>
+                    <?php if (!empty($bPendBatches)): ?>
+                    <tr class="table-warning" style="font-size:0.86rem;">
+                        <td colspan="<?= count(get_blood_groups()) + 3 ?>" class="text-start py-1 px-3">
+                            <strong class="me-2"><i class="bi bi-layers me-1"></i>Pending / Side Stock:</strong>
+                            <?php foreach ($bPendBatches as $pb):
+                                $gParts = [];
+                                foreach ($pb['groups'] as $gLbl => $gCnt) {
+                                    $gParts[] = $gCnt . ' ' . $gLbl;
+                                }
+                            ?>
+                            <span class="badge bg-white text-dark border border-warning border-2 me-2 px-2 py-1 fw-semibold" style="font-size:0.82rem;">
+                                <strong><?= e($pb['supplier']) ?> (<?= (int)$pb['total'] ?>):</strong> <?= e(implode(', ', $gParts)) ?>
+                            </span>
+                            <?php endforeach; ?>
+                        </td>
+                    </tr>
+                    <?php endif; ?>
+                </tbody>
+            </table>
+        </div>
 
         <div class="px-2 py-1 bg-light border-top d-flex flex-wrap justify-content-between align-items-center gap-2 small">
             <span><strong>Block Summary:</strong> Ready Close <strong><?= (int)($bClose['total_ready'] ?? 0) ?></strong></span>

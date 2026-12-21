@@ -617,7 +617,7 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
         <div class="table-responsive bbms-scroll-table">
             <table id="dashActivityTable" class="table table-sm table-hover align-middle mb-0 small" data-sortable="1" data-init-sort-col="0" data-init-sort-dir="asc">
                 <thead class="table-light sticky-top">
-                    <tr><th>Time</th><th>Type</th><th>Patient / Donor / Source</th><th>Blood / Bags</th><th class="text-end">Amount / Status &amp; Action</th></tr>
+                    <tr><th>Time</th><th>Type</th><th>Patient / Donor / Source</th><th>Blood / Bags</th><th class="text-end">Amount / Status &amp; Action</th><th class="text-center bbms-no-print" style="width:128px;">Return / Cancel</th></tr>
                 </thead>
                 <tbody>
                     <?php foreach ($activityTimeline as $act):
@@ -636,10 +636,10 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                         <td class="text-nowrap" data-sort-val="<?= $ts ?>"><?= e(date('h:i A', $ts)) ?></td>
                         <td data-sort-val="<?= e($typeLabel) ?>">
                             <?php if ($isDirectBleed): ?>
-                            <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">Direct Bleed</span>
+                            <span class="badge bg-info text-dark fw-bold px-2 py-2" style="font-size:0.82rem;">Direct Bleed</span>
                             <?php else: ?>
-                            <span class="badge bg-danger-subtle text-danger">Stock Out</span>
-                            <?php if ($act['is_sep']): ?><span class="badge bg-warning text-dark ms-1">Separation</span><?php endif; ?>
+                            <span class="badge bg-danger text-white fw-bold px-3 py-2" style="font-size:0.86rem;">Stock Out</span>
+                            <?php if ($act['is_sep']): ?><span class="badge bg-warning text-dark ms-1 px-2 py-1">Separation</span><?php endif; ?>
                             <?php endif; ?>
                         </td>
                         <td data-sort-val="<?= e(strtolower($po['patient_name'] ?: $po['hospital_name'])) ?>">
@@ -673,15 +673,19 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                                 <a href="<?= e(url('pages/issue_report.php?id=' . $issId)) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" title="Open Cross Match Report & Consent"><i class="bi bi-file-earmark-medical me-1"></i>Report</a>
                                 <?php endif; ?>
                                 <a href="<?= e(url('pages/issue_bill.php?id=' . $issId)) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" title="Open Bill"><i class="bi bi-receipt me-1"></i>Bill</a>
-                                <?php if (!$isDirectBleed && has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
-                                <?= bbms_render_return_issue_form(
-                                    $issId,
-                                    (string)($po['patient_name'] ?: $po['hospital_name']),
-                                    '<input type="hidden" name="progress_date" value="' . e($progressDate) . '">',
-                                    'btn btn-sm btn-outline-danger py-0 px-2'
-                                ) ?>
-                                <?php endif; ?>
                             </div>
+                        </td>
+                        <td class="text-center border-start bbms-no-print">
+                            <?php if (!$isDirectBleed && has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
+                            <?= bbms_render_return_issue_form(
+                                $issId,
+                                (string)($po['patient_name'] ?: $po['hospital_name']),
+                                '<input type="hidden" name="progress_date" value="' . e($progressDate) . '">',
+                                'btn btn-sm btn-outline-danger py-0 px-2'
+                            ) ?>
+                            <?php else: ?>
+                            <span class="text-muted small">—</span>
+                            <?php endif; ?>
                         </td>
                     </tr>
                     <?php elseif ($act['kind'] === 'in' || $act['kind'] === 'sep_in'):
@@ -699,8 +703,8 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                     <tr class="dash-act-row" data-act-cat="<?= e($filterCat) ?>" data-search="<?= e($searchStr) ?>">
                         <td class="text-nowrap" data-sort-val="<?= $ts ?>"><?= e(date('h:i A', $ts)) ?></td>
                         <td data-sort-val="<?= e($typeLabel) ?>">
-                            <span class="badge bg-primary-subtle text-primary">Stock In</span>
-                            <?php if ($act['is_sep']): ?><span class="badge bg-warning text-dark ms-1">Separation</span><?php endif; ?>
+                            <span class="badge bg-primary text-white fw-bold px-3 py-2" style="font-size:0.86rem;">Stock In</span>
+                            <?php if ($act['is_sep']): ?><span class="badge bg-warning text-dark ms-1 px-2 py-1">Separation</span><?php endif; ?>
                         </td>
                         <td data-sort-val="<?= e(strtolower($linkedPat !== '' ? $linkedPat : $pi['source_name'])) ?>">
                             <?php if ($linkedPat !== ''): ?>
@@ -732,6 +736,7 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                                 <?php endif; ?>
                             </div>
                         </td>
+                        <td class="text-center border-start text-muted small bbms-no-print">—</td>
                     </tr>
                     <?php else:
                             $sp = $act['row'];
@@ -749,7 +754,7 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                     ?>
                     <tr class="dash-act-row" data-act-cat="sep" data-search="<?= e($searchStr) ?>">
                         <td class="text-nowrap" data-sort-val="<?= $ts ?>"><?= e(date('h:i A', $ts)) ?></td>
-                        <td data-sort-val="Separation Only"><span class="badge bg-warning text-dark">Separation Only</span></td>
+                        <td data-sort-val="Separation Only"><span class="badge bg-warning text-dark fw-bold px-2 py-2" style="font-size:0.82rem;">Separation Only</span></td>
                         <td data-sort-val="<?= e(strtolower($sp['hospital_name'])) ?>">
                             <div class="fw-semibold"><?= e($sp['hospital_name']) ?></div>
                             <small class="text-muted"><?= e($sp['sep_code']) ?><?= !empty($spMeta['voucher_number']) ? ' &bull; ' . e($spMeta['voucher_number']) : '' ?></small>
@@ -764,10 +769,11 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                                 <a href="<?= e(url('pages/separation_only.php')) ?>" class="btn btn-sm btn-outline-dark py-0 px-2"><i class="bi bi-layers-half me-1"></i>Open</a>
                             </div>
                         </td>
+                        <td class="text-center border-start text-muted small bbms-no-print">—</td>
                     </tr>
                     <?php endif; endforeach;
                     if (empty($activityTimeline)): ?>
-                    <tr><td colspan="5" class="text-center text-muted py-3">No Stock In, Stock Out, or Separation recorded on <?= e(format_date($progressDate)) ?>.</td></tr>
+                    <tr><td colspan="6" class="text-center text-muted py-3">No Stock In, Stock Out, or Separation recorded on <?= e(format_date($progressDate)) ?>.</td></tr>
                     <?php endif; ?>
                 </tbody>
             </table>

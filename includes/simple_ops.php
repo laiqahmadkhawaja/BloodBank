@@ -793,8 +793,8 @@ function bbms_ensure_khata_hide_support(): void
 
 function bbms_get_hidden_khata_parties(): array
 {
-    $raw = (string)setting('hidden_khata_parties', '[]');
-    $arr = json_decode($raw, true);
+    $raw = setting('hidden_khata_parties', []);
+    $arr = is_array($raw) ? $raw : json_decode((string)$raw, true);
     if (!is_array($arr)) {
         return [];
     }
@@ -811,15 +811,17 @@ function bbms_set_hidden_khata_parties(array $names): void
         $names
     ), fn($s) => $s !== '')));
     $json = json_encode($clean, JSON_UNESCAPED_UNICODE);
-    $exists = db_fetch_one("SELECT id FROM settings WHERE setting_key = 'hidden_khata_parties' LIMIT 1");
+    $exists = db_fetch_val("SELECT id FROM system_settings WHERE setting_key = 'hidden_khata_parties' LIMIT 1");
     if ($exists) {
-        db_exec("UPDATE settings SET setting_value = ?, updated_at = NOW() WHERE setting_key = 'hidden_khata_parties'", [$json], 's');
+        db_exec("UPDATE system_settings SET setting_value = ?, value_type = 'json', is_deleted = 0 WHERE setting_key = 'hidden_khata_parties'", [$json], 's');
     } else {
-        db_insert(
-            "INSERT INTO settings (setting_key, setting_value, setting_group, description) VALUES ('hidden_khata_parties', ?, 'general', 'Zero-balance parties removed from Party Khata list')",
+        db_exec(
+            "INSERT INTO system_settings (setting_group, setting_key, setting_value, value_type, label, description)
+             VALUES ('general', 'hidden_khata_parties', ?, 'json', 'Hidden Khata Parties', 'Zero-balance parties removed from Party Khata list')",
             [$json]
         );
     }
+    load_settings(true);
 }
 
 /**
