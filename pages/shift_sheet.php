@@ -460,9 +460,9 @@ include __DIR__ . '/../includes/layout_start.php';
                                     $gParts[] = $gCnt . ' ' . $gLbl;
                                 }
                             ?>
-                            <span class="badge bg-white text-dark border border-warning border-2 me-2 mb-1 px-2 py-1 fw-semibold" style="font-size:0.86rem;">
-                                <strong><?= e($pb['supplier']) ?> (<?= (int)$pb['total'] ?>):</strong> <?= e(implode(', ', $gParts)) ?>
-                            </span>
+                            <a href="<?= e(url('pages/pending_stock.php')) ?>" class="badge bg-white text-dark border border-warning border-2 me-2 mb-1 px-2 py-1 fw-semibold text-decoration-none" style="font-size:0.86rem;" title="Open Pending Stock Batches">
+                                <strong><?= e($pb['supplier']) ?> (<?= (int)$pb['total'] ?>):</strong> <?= e(implode(', ', $gParts)) ?> <i class="bi bi-box-arrow-up-right ms-1 small text-muted"></i>
+                            </a>
                             <?php endforeach; ?>
                         </td>
                     </tr>
@@ -471,8 +471,11 @@ include __DIR__ . '/../includes/layout_start.php';
             </table>
         </div>
 
-        <!-- MIDDLE: Entries in this Block -->
-        <?php if (!empty($bLog)): ?>
+        <?php
+            $bLogClean = array_values(array_filter($bLog, fn($r) => ($r['type'] ?? '') !== 'PEND'));
+        ?>
+        <!-- MIDDLE: Entries in this Block (Pending rows already summarized in yellow banner above/below) -->
+        <?php if (!empty($bLogClean)): ?>
         <div class="table-responsive">
             <table class="table table-sm table-bordered table-hover align-middle mb-0 small" data-no-sort="1" style="font-size:0.8rem;">
                 <thead class="table-light">
@@ -490,7 +493,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     </tr>
                 </thead>
                 <tbody>
-                    <?php foreach ($bLog as $li => $row): ?>
+                    <?php foreach ($bLogClean as $li => $row): ?>
                     <tr>
                         <td class="text-muted"><?= $li + 1 ?></td>
                         <td class="text-nowrap"><?= e(date('h:i A', strtotime($row['sort_dt']))) ?></td>
@@ -531,9 +534,9 @@ include __DIR__ . '/../includes/layout_start.php';
                                     $gParts[] = $gCnt . ' ' . $gLbl;
                                 }
                             ?>
-                            <span class="badge bg-white text-dark border border-warning border-2 me-2 px-2 py-1 fw-semibold" style="font-size:0.82rem;">
-                                <strong><?= e($pb['supplier']) ?> (<?= (int)$pb['total'] ?>):</strong> <?= e(implode(', ', $gParts)) ?>
-                            </span>
+                            <a href="<?= e(url('pages/pending_stock.php')) ?>" class="badge bg-white text-dark border border-warning border-2 me-2 px-2 py-1 fw-semibold text-decoration-none" style="font-size:0.82rem;" title="Open Pending Stock Batches">
+                                <strong><?= e($pb['supplier']) ?> (<?= (int)$pb['total'] ?>):</strong> <?= e(implode(', ', $gParts)) ?> <i class="bi bi-box-arrow-up-right ms-1 small text-muted"></i>
+                            </a>
                             <?php endforeach; ?>
                         </td>
                     </tr>
