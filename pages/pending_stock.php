@@ -62,11 +62,12 @@ $toInput = trim((string)($_GET['to'] ?? ''));
 $fromDate = $fromInput !== '' ? (bbms_parse_date($fromInput) ?? '') : '';
 $toDate = $toInput !== '' ? (bbms_parse_date($toInput) ?? '') : '';
 $qFilter = trim((string)($_GET['q'] ?? ''));
+$supplierFilter = trim((string)($_GET['supplier'] ?? ''));
 $outcomeFilter = trim((string)($_GET['outcome'] ?? ''));
 if (!in_array($outcomeFilter, ['', 'pending', 'approved', 'rejected'], true)) {
     $outcomeFilter = '';
 }
-$hasSearchFilter = ($fromDate !== '' || $toDate !== '' || $qFilter !== '' || $outcomeFilter !== '');
+$hasSearchFilter = ($fromDate !== '' || $toDate !== '' || $qFilter !== '' || $supplierFilter !== '' || $outcomeFilter !== '');
 
 $allPendingUnits = bbms_get_pending_stock_units();
 $groupCounts = [];
@@ -79,9 +80,12 @@ foreach ($allPendingUnits as $pu) {
 }
 $groupCounts = array_filter($groupCounts, fn($cnt) => $cnt > 0);
 
-$pendingUnits = array_values(array_filter($allPendingUnits, function ($u) use ($bgFilter, $fromDate, $toDate, $qFilter) {
+$pendingUnits = array_values(array_filter($allPendingUnits, function ($u) use ($bgFilter, $fromDate, $toDate, $qFilter, $supplierFilter) {
     $uBg = (string)($u['confirmed_blood_group'] ?: $u['initial_blood_group']);
     if ($bgFilter !== '' && $uBg !== $bgFilter) {
+        return false;
+    }
+    if ($supplierFilter !== '' && strcasecmp(trim((string)($u['supplier_name'] ?? '')), $supplierFilter) !== 0) {
         return false;
     }
     $uDate = substr((string)($u['created_at'] ?? $u['collection_datetime']), 0, 10);
@@ -162,6 +166,12 @@ include __DIR__ . '/../includes/layout_start.php';
                 <a href="<?= e(url('pages/pending_stock.php')) ?>" class="btn btn-sm <?= ($bgFilter === '' && !$hasSearchFilter) ? 'btn-dark' : 'btn-outline-secondary' ?>">
                     All <span class="badge bg-warning text-dark ms-1"><?= count($allPendingUnits) ?></span>
                 </a>
+                <?php if ($supplierFilter !== ''): ?>
+                <span class="badge bg-primary d-inline-flex align-items-center gap-2 px-2 py-1" style="font-size:0.8rem;">
+                    Supplier: <?= e($supplierFilter) ?> (<?= count($pendingUnits) ?>)
+                    <a href="<?= e(url('pages/pending_stock.php')) ?>" class="text-white text-decoration-underline ms-1">Show All</a>
+                </span>
+                <?php endif; ?>
                 <?php foreach ($groupCounts as $gCode => $gQty): ?>
                 <a href="<?= e(url('pages/pending_stock.php?blood_group=' . urlencode($gCode))) ?>" class="btn btn-sm <?= $bgFilter === $gCode ? 'btn-danger' : 'btn-outline-danger' ?>">
                     <?= e(format_blood_group($gCode)) ?> <span class="badge bg-light text-dark ms-1"><?= (int)$gQty ?></span>
@@ -336,12 +346,12 @@ include __DIR__ . '/../includes/layout_start.php';
                         </button>
                         <?php endif; ?>
                         <button type="button" class="btn btn-sm btn-outline-dark py-0 px-2 ps-batch-toggle-btn text-nowrap" data-target="<?= e($batchBodyId) ?>">
-                            <i class="bi bi-chevron-down me-1"></i>Open
+                            <i class="bi <?= $supplierFilter !== '' ? 'bi-chevron-up' : 'bi-chevron-down' ?> me-1"></i><?= $supplierFilter !== '' ? 'Close' : 'Open' ?>
                         </button>
                     </div>
                 </div>
 
-                <div id="<?= e($batchBodyId) ?>" class="ps-batch-body d-none border-top">
+                <div id="<?= e($batchBodyId) ?>" class="ps-batch-body <?= $supplierFilter !== '' ? '' : 'd-none' ?> border-top">
                     <div class="table-responsive">
                         <table class="table table-sm table-hover align-middle mb-0 small">
                             <thead class="table-light">

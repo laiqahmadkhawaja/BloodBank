@@ -199,7 +199,10 @@ if ($isAutoBlockMode) {
         (float)$resolved['opening_cash']
     );
     $totals = $summary['totals'];
-    $chronologicalRows = bbms_build_shift_chronological_log($summary);
+    $chronologicalRows = array_values(array_filter(
+        bbms_build_shift_chronological_log($summary),
+        fn($r) => ($r['type'] ?? '') !== 'PEND'
+    ));
 
     $stockNow = bbms_get_current_stock_snapshot();
     $snaps = bbms_resolve_window_stock_snaps(
@@ -460,7 +463,7 @@ include __DIR__ . '/../includes/layout_start.php';
                                     $gParts[] = $gCnt . ' ' . $gLbl;
                                 }
                             ?>
-                            <a href="<?= e(url('pages/pending_stock.php')) ?>" class="badge bg-white text-dark border border-warning border-2 me-2 mb-1 px-2 py-1 fw-semibold text-decoration-none" style="font-size:0.86rem;" title="Open Pending Stock Batches">
+                            <a href="<?= e(url('pages/pending_stock.php?supplier=' . urlencode($pb['supplier']))) ?>" class="badge bg-white text-dark border border-warning border-2 me-2 mb-1 px-2 py-1 fw-semibold text-decoration-none" style="font-size:0.86rem;" title="Open Pending Stock Batches for <?= e($pb['supplier']) ?>">
                                 <strong><?= e($pb['supplier']) ?> (<?= (int)$pb['total'] ?>):</strong> <?= e(implode(', ', $gParts)) ?> <i class="bi bi-box-arrow-up-right ms-1 small text-muted"></i>
                             </a>
                             <?php endforeach; ?>
@@ -534,7 +537,7 @@ include __DIR__ . '/../includes/layout_start.php';
                                     $gParts[] = $gCnt . ' ' . $gLbl;
                                 }
                             ?>
-                            <a href="<?= e(url('pages/pending_stock.php')) ?>" class="badge bg-white text-dark border border-warning border-2 me-2 px-2 py-1 fw-semibold text-decoration-none" style="font-size:0.82rem;" title="Open Pending Stock Batches">
+                            <a href="<?= e(url('pages/pending_stock.php?supplier=' . urlencode($pb['supplier']))) ?>" class="badge bg-white text-dark border border-warning border-2 me-2 px-2 py-1 fw-semibold text-decoration-none" style="font-size:0.82rem;" title="Open Pending Stock Batches for <?= e($pb['supplier']) ?>">
                                 <strong><?= e($pb['supplier']) ?> (<?= (int)$pb['total'] ?>):</strong> <?= e(implode(', ', $gParts)) ?> <i class="bi bi-box-arrow-up-right ms-1 small text-muted"></i>
                             </a>
                             <?php endforeach; ?>
@@ -658,9 +661,9 @@ include __DIR__ . '/../includes/layout_start.php';
                                         $gParts[] = $gCnt . ' ' . $gLbl;
                                     }
                                 ?>
-                                <span class="badge bg-white text-dark border border-warning border-2 me-2 mb-1 px-2 py-1 fw-semibold" style="font-size:0.88rem;">
-                                    <strong><?= e($pb['supplier']) ?> (<?= (int)$pb['total'] ?>):</strong> <?= e(implode(', ', $gParts)) ?>
-                                </span>
+                                <a href="<?= e(url('pages/pending_stock.php?supplier=' . urlencode($pb['supplier']))) ?>" class="badge bg-white text-dark border border-warning border-2 me-2 mb-1 px-2 py-1 fw-semibold text-decoration-none" style="font-size:0.88rem;" title="Open Pending Stock Batches for <?= e($pb['supplier']) ?>">
+                                    <strong><?= e($pb['supplier']) ?> (<?= (int)$pb['total'] ?>):</strong> <?= e(implode(', ', $gParts)) ?> <i class="bi bi-box-arrow-up-right ms-1 small text-muted"></i>
+                                </a>
                                 <?php endforeach; ?>
                             </td>
                         </tr>

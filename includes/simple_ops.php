@@ -3243,6 +3243,119 @@ function bbms_close_daily_shift(int $shiftId, int $uid, string $handoverTo = '',
 }
 
 /**
+ * Parse optional per-bag rate suffix ("@ 1500") stored in blood_units.notes during Bulk Stock Purchase.
+ */
+function bbms_extract_unit_rate_from_notes(?string $notes): ?float
+{
+    if ($notes !== null && preg_match('/@\s*([0-9]+(?:\.[0-9]+)?)/', $notes, $m)) {
+        return round((float)$m[1], 2);
+    }
+    return null;
+}
+
+/**
+ * Find all External Purchase blood_units associated with a Blood Bags Purchase expense row.
+ */
+function bbms_find_units_for_purchase_expense(array $ex): array
+{
+    if (!in_array((string)($ex['category'] ?? ''), ['Blood Bags Purchase', 'Blood Stock Purchase'], true)) {
+        return [];
+    }
+    $vendor = trim(preg_replace('/\s+/', ' ', (string)($ex['vendor_name'] ?? '')));
+    if ($vendor === '') {
+        return [];
+    }
+    $desc = (string)($ex['description'] ?? '');
+    $barcodes = [];
+    if (preg_match('/Purchased\s+\d+\s+blood bag\(s\):\s*(.+)$/i', $desc, $bm)) {
+        $rawList = preg_replace('/\s*\[(Settled|Bulk Settled|Payment|Adjusted|Switched).*$/i', '', $bm[1]);
+        foreach (explode(',', $rawList) as $part) {
+            $tok = trim(preg_replace('/\s*\([^)]*\).*$/', '', trim($part)));
+            if ($tok !== '') {
+                $barcodes[] = $tok;
+            }
+        }
+    }
+    $barcodes = array_values(array_unique($barcodes));
+    $matched = [];
+    if (!empty($barcodes)) {
+        $ph = implode(',', array_fill(0, count($barcodes), '?'));
+        $matched = db_fetch_all(
+            "SELECT bu.id, bu.barcode, bu.unit_code, bu.notes, bu.inventory_status, bu.created_at,
+                    CASE WHEN COALESCE(bu.notes, '') LIKE 'Pending Stock%'
+                              OR EXISTS (SELECT 1 FROM inventory_movements im WHERE im.blood_unit_id = bu.id AND im.to_status = 'Testing Pending')
+                         THEN 1 ELSE 0 END AS was_pending
+             FROM blood_units bu
+             INNER JOIN donors d ON d.id = bu.donor_id
+             WHERE bu.is_deleted = 0 AND d.donor_type = 'External Purchase'
+               AND LOWER(TRIM(d.full_name)) = LOWER(?)
+               AND (bu.barcode IN ({$ph}) OR bu.unit_code IN ({$ph}))",
+            array_merge([$vendor], $barcodes, $barcodes)
+        );
+    }
+    if (empty($matched) && !empty($ex['created_at'])) {
+        $matched = db_fetch_all(
+            "SELECT bu.id, bu.barcode, bu.unit_code, bu.notes, bu.inventory_status, bu.created_at,
+                    CASE WHEN COALESCE(bu.notes, '') LIKE 'Pending Stock%'
+                              OR EXISTS (SELECT 1 FROM inventory_movements im WHERE im.blood_unit_id = bu.id AND im.to_status = 'Testing Pending')
+                         THEN 1 ELSE 0 END AS was_pending
+             FROM blood_units bu
+             INNER JOIN donors d ON d.id = bu.donor_id
+             WHERE bu.is_deleted = 0 AND d.donor_type = 'External Purchase'
+               AND LOWER(TRIM(d.full_name)) = LOWER(?)
+               AND ABS(TIMESTAMPDIFF(SECOND, bu.created_at, ?)) <= 30",
+            [$vendor, (string)$ex['created_at']]
+        );
+    }
+    return $matched;
+}
+
+/**
+ * Find the Blood Bags Purchase expense row associated with a purchased blood unit (exact barcode or 30s batch timestamp).
+ */
+function bbms_find_purchase_expense_for_unit(array $unit): ?array
+{
+    if (($unit['donor_type'] ?? '') !== 'External Purchase') {
+        return null;
+    }
+    $supplier = trim(preg_replace('/\s+/', ' ', (string)($unit['source_name'] ?? ($unit['supplier_name'] ?? ''))));
+    if ($supplier === '') {
+        return null;
+    }
+    $barcode = trim((string)($unit['barcode'] ?? ''));
+    if ($barcode !== '' && !str_starts_with($barcode, 'NOBAG-')) {
+        $byBag = db_fetch_one(
+            "SELECT ex.*, COALESCE(u.full_name, 'Staff') AS staff_name
+             FROM expenses ex
+             LEFT JOIN users u ON u.id = ex.created_by
+             WHERE ex.is_deleted = 0 AND ex.status != 'Voided'
+               AND ex.category IN ('Blood Bags Purchase', 'Blood Stock Purchase')
+               AND LOWER(TRIM(COALESCE(ex.vendor_name, ''))) = LOWER(?)
+               AND ex.description LIKE ?
+             ORDER BY ex.id DESC LIMIT 1",
+            [$supplier, '%' . $barcode . '%']
+        );
+        if ($byBag) {
+            return $byBag;
+        }
+    }
+    if (!empty($unit['created_at'])) {
+        return db_fetch_one(
+            "SELECT ex.*, COALESCE(u.full_name, 'Staff') AS staff_name
+             FROM expenses ex
+             LEFT JOIN users u ON u.id = ex.created_by
+             WHERE ex.is_deleted = 0 AND ex.status != 'Voided'
+               AND ex.category IN ('Blood Bags Purchase', 'Blood Stock Purchase')
+               AND LOWER(TRIM(COALESCE(ex.vendor_name, ''))) = LOWER(?)
+               AND ABS(TIMESTAMPDIFF(SECOND, ex.created_at, ?)) <= 30
+             ORDER BY ex.id DESC LIMIT 1",
+            [$supplier, (string)$unit['created_at']]
+        );
+    }
+    return null;
+}
+
+/**
  * Unified Daily / Shift Working Summary (Stock In, Stock Out, Payments, Payables, Group Matrix).
  * Reused by both pages/daily_report.php and pages/dashboard.php ("Current Progress Datewise").
  */
@@ -3473,7 +3586,95 @@ function bbms_get_daily_working_summary(
         $expParams[] = $staffUserId;
     }
     $expSql .= " ORDER BY ex.id DESC";
-    $expenseRows = db_fetch_all($expSql, $expParams);
+    $rawExpenseRows = db_fetch_all($expSql, $expParams);
+
+    // Exclude Pending-Stock purchase expenses on the entry date while bags are Testing Pending;
+    // their Purchase In + cost apply on the exact date/shift when each bag or batch is Approved into Ready Stock.
+    $expenseRows = [];
+    foreach ($rawExpenseRows as $ex) {
+        if (in_array((string)($ex['category'] ?? ''), ['Blood Bags Purchase', 'Blood Stock Purchase'], true)) {
+            $linkedUnits = bbms_find_units_for_purchase_expense($ex);
+            $hasPendingOrigin = false;
+            foreach ($linkedUnits as $lu) {
+                if (!empty($lu['was_pending'])) {
+                    $hasPendingOrigin = true;
+                    break;
+                }
+            }
+            if ($hasPendingOrigin) {
+                continue;
+            }
+        }
+        $expenseRows[] = $ex;
+    }
+
+    // Reconcile Pending Stock approvals that happened inside this window -> grouped Purchase In + allocated cost
+    $approvedPendingGroups = [];
+    foreach ($stockInRows as $si) {
+        if (empty($si['approved_at']) || ($si['donor_type'] ?? '') !== 'External Purchase') {
+            continue;
+        }
+        $linkedExp = bbms_find_purchase_expense_for_unit($si);
+        if ($linkedExp) {
+            $gKey = 'exp_' . (int)$linkedExp['id'];
+        } else {
+            $supSlug = strtolower(trim(preg_replace('/\s+/', ' ', (string)($si['source_name'] ?? ''))));
+            $gKey = 'noexp_' . $supSlug . '_' . (int)floor((int)strtotime((string)$si['approved_at']) / 60);
+        }
+        if (!isset($approvedPendingGroups[$gKey])) {
+            $approvedPendingGroups[$gKey] = [
+                'expense' => $linkedExp,
+                'units' => [],
+                'alloc_amount' => 0.0,
+            ];
+        }
+        $approvedPendingGroups[$gKey]['units'][] = $si;
+    }
+    foreach ($approvedPendingGroups as $gKey => &$apg) {
+        $ex = $apg['expense'];
+        if (!$ex) {
+            continue;
+        }
+        $allBatchUnits = bbms_find_units_for_purchase_expense($ex);
+        $descQty = 0;
+        if (preg_match('/Purchased\s+(\d+)\s+blood bag/i', (string)($ex['description'] ?? ''), $qm)) {
+            $descQty = (int)$qm[1];
+        }
+        $totalBatchQty = max(count($allBatchUnits), $descQty, count($apg['units']), 1);
+        $expAmt = (float)$ex['amount'];
+        if (count($apg['units']) >= $totalBatchQty) {
+            $allocAmt = $expAmt;
+        } else {
+            $groupRatesOk = true;
+            $groupRateSum = 0.0;
+            foreach ($apg['units'] as $gu) {
+                $r = bbms_extract_unit_rate_from_notes($gu['notes'] ?? null);
+                if ($r === null) {
+                    $groupRatesOk = false;
+                    break;
+                }
+                $groupRateSum += $r;
+            }
+            $batchRatesOk = !empty($allBatchUnits);
+            $batchRateSum = 0.0;
+            foreach ($allBatchUnits as $buItem) {
+                $r = bbms_extract_unit_rate_from_notes($buItem['notes'] ?? null);
+                if ($r === null) {
+                    $batchRatesOk = false;
+                    break;
+                }
+                $batchRateSum += $r;
+            }
+            if ($groupRatesOk && $batchRatesOk && abs($batchRateSum - $expAmt) <= 1.0) {
+                $allocAmt = round($groupRateSum, 2);
+            } else {
+                $allocAmt = round($expAmt * count($apg['units']) / $totalBatchQty, 2);
+            }
+        }
+        $apg['alloc_amount'] = $allocAmt;
+    }
+    unset($apg);
+    $approvedPendingPurchases = array_values($approvedPendingGroups);
 
     // 6. Separation Only Logs
     [$sepWhere, $sepParams] = $buildTimeWhere('sol.created_at', 'sol.created_at');
@@ -3648,6 +3849,21 @@ function bbms_get_daily_working_summary(
             $totals['bank_out'] += $amt;
         }
     }
+    foreach ($approvedPendingPurchases as $apg) {
+        $ex = $apg['expense'];
+        if (!$ex) {
+            continue;
+        }
+        $allocAmt = (float)$apg['alloc_amount'];
+        $pm = (string)$ex['payment_method'];
+        if (stripos($pm, 'Due') !== false) {
+            $totals['payable_due'] += $allocAmt;
+        } elseif (strtolower(trim($pm)) === 'cash') {
+            $totals['cash_out'] += $allocAmt;
+        } else {
+            $totals['bank_out'] += $allocAmt;
+        }
+    }
 
     foreach ($separationRows as $sp) {
         $totals['separation_fees'] += (float)$sp['fee_amount'];
@@ -3673,6 +3889,7 @@ function bbms_get_daily_working_summary(
         'payment_rows' => $paymentRows,
         'receivable_due_rows' => $receivableDueRows,
         'expense_rows' => $expenseRows,
+        'approved_pending_purchases' => $approvedPendingPurchases,
         'separation_rows' => $separationRows,
         'consumable_movements' => $consumableMovRows,
     ];
@@ -3975,6 +4192,72 @@ function bbms_build_shift_chronological_log(array $summary): array
             }
             $purchaseBagsByExpId[$exId] = $matched;
         }
+    }
+
+    // Render Approved Pending Stock Purchases (grouped by purchase/approval batch -> ONE clean Purchase In row on approval date!)
+    foreach ($summary['approved_pending_purchases'] ?? [] as $apg) {
+        $apUnits = $apg['units'] ?? [];
+        if (empty($apUnits)) {
+            continue;
+        }
+        $ex = $apg['expense'] ?? null;
+        $allocAmt = (float)($apg['alloc_amount'] ?? 0.0);
+        $latestApprovedAt = '';
+        $bagParts = [];
+        $grpSummary = [];
+        $supName = (string)($ex['vendor_name'] ?? '');
+        $staffName = 'Staff';
+        foreach ($apUnits as $mb) {
+            $mergedPurchaseUnitIds[(int)$mb['id']] = true;
+            if ($supName === '') {
+                $supName = (string)($mb['source_name'] ?? 'Supplier');
+            }
+            if (!empty($mb['approved_at']) && strcmp((string)$mb['approved_at'], $latestApprovedAt) > 0) {
+                $latestApprovedAt = (string)$mb['approved_at'];
+            }
+            if (!empty($mb['staff_name'])) {
+                $staffName = (string)$mb['staff_name'];
+            }
+            $mBg = format_blood_group($mb['confirmed_blood_group'] ?: $mb['initial_blood_group']);
+            $mComp = $mb['comp_short'] ?? 'WB';
+            $mExp = format_date($mb['expiry_date']);
+            $mDispBag = bbms_display_bag_no((string)($mb['barcode'] ?? ''));
+            $key = $mBg . '|' . $mComp . '|' . $mExp;
+            $grpSummary[$key] = ($grpSummary[$key] ?? 0) + 1;
+            if ($mDispBag !== '') {
+                $bagParts[] = $mDispBag . ' (' . $mBg . ')';
+            }
+        }
+        $summaryTextParts = [];
+        foreach ($grpSummary as $gKey => $cnt) {
+            [$gBg, $gComp, $gExp] = explode('|', $gKey);
+            $summaryTextParts[] = $gBg . ($cnt > 1 ? " x{$cnt}" : '') . " ({$gComp}) • Exp {$gExp}";
+        }
+        $bagDetailStr = implode('; ', $summaryTextParts);
+        if (!empty($bagParts)) {
+            $bagDetailStr .= ' [' . implode(', ', $bagParts) . ']';
+        }
+        $pm = $ex ? (string)$ex['payment_method'] : 'Approved';
+        $isDue = $ex && stripos($pm, 'Due') !== false;
+        $refDisp = $ex ? (string)$ex['expense_code'] : ((count($apUnits) === 1 ? (bbms_display_bag_no((string)$apUnits[0]['barcode']) ?: 'Approved') : (count($apUnits) . ' Bags')));
+        $rows[] = [
+            'sort_dt' => $latestApprovedAt !== '' ? $latestApprovedAt : (string)($apUnits[0]['created_at'] ?? date('Y-m-d H:i:s')),
+            'type' => 'IN',
+            'badge_cls' => 'bg-primary-subtle text-primary border border-primary-subtle',
+            'type_label' => 'Purchase In',
+            'ref' => $refDisp,
+            'sub_ref' => $ex ? (string)$ex['category'] : 'Approved from Pending',
+            'party' => $supName ?: 'Supplier',
+            'party_sub' => 'Approved → Ready • ' . count($apUnits) . ' Bag(s)',
+            'bag_detail' => $bagDetailStr,
+            'donor' => $supName ?: 'Supplier',
+            'consumables' => '—',
+            'amount_total' => $allocAmt,
+            'amount_paid' => ($ex && !$isDue) ? $allocAmt : 0.0,
+            'amount_due' => ($ex && $isDue) ? $allocAmt : 0.0,
+            'pay_mode' => $pm,
+            'staff' => $ex ? (string)($ex['staff_name'] ?: $staffName) : $staffName,
+        ];
     }
 
     foreach ($summary['stock_in_rows'] ?? [] as $si) {

@@ -581,7 +581,7 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
             if ($isSepIn) {
                 continue; // Merged into single Separation Only row below
             }
-            $ts = (int)strtotime((string)($pi['collection_datetime'] ?: $pi['created_at']));
+            $ts = (int)strtotime((string)(!empty($pi['approved_at']) ? $pi['approved_at'] : ($pi['collection_datetime'] ?: $pi['created_at'])));
             $activityTimeline[] = [
                 'sort_ts' => $ts,
                 'sort_seq' => 100000 + (int)$pi['id'],
