@@ -10,48 +10,219 @@ bbms_ensure_issue_donor_overrides_table();
 
 $todayStr = date('Y-m-d');
 $viewDate = bbms_parse_date((string)($_GET['date'] ?? ''), $todayStr) ?: $todayStr;
+$rawDateTo = trim((string)($_GET['date_to'] ?? ''));
+$dateTo = $rawDateTo !== '' ? (bbms_parse_date($rawDateTo, $viewDate) ?: $viewDate) : $viewDate;
+if ($dateTo < $viewDate) {
+    $tmpD = $viewDate;
+    $viewDate = $dateTo;
+    $dateTo = $tmpD;
+}
+$allowedModes = ['full_day', 'morning', 'night', 'auto_12h', 'auto_6h', 'auto_daily'];
 $rawShiftFilter = (string)($_GET['shift_filter'] ?? 'full_day');
-$shiftFilter = in_array($rawShiftFilter, ['full_day', 'morning', 'night'], true) ? $rawShiftFilter : 'full_day';
+$shiftFilter = in_array($rawShiftFilter, $allowedModes, true) ? $rawShiftFilter : 'full_day';
+$isAutoBlockMode = in_array($shiftFilter, ['auto_12h', 'auto_6h', 'auto_daily'], true);
 $explicitShiftId = (int)($_GET['shift_id'] ?? 0);
+if ($isAutoBlockMode) {
+    $explicitShiftId = 0;
+    $maxTo = date('Y-m-d', strtotime($viewDate . ' +13 days'));
+    if ($dateTo > $maxTo) {
+        $dateTo = $maxTo;
+    }
+}
 
-$resolved = bbms_resolve_shift_report_scope($viewDate, $shiftFilter, $explicitShiftId);
-$viewDate = $resolved['date'];
-$shiftFilter = $resolved['filter'];
-$sinceDt = $resolved['since_dt'];
-$untilDt = $resolved['until_dt'];
-$matchedShifts = $resolved['matched_shifts'];
+$autoBlocks = [];
+$blockGrand = [
+    'in' => 0, 'out' => 0, 'discard' => 0, 'pending' => 0,
+    'billed' => 0.0, 'cash_in' => 0.0, 'bank_in' => 0.0, 'due' => 0.0, 'cash_out' => 0.0,
+];
+$hideEmptyBlocks = !empty($_GET['hide_empty']);
 
-$summary = bbms_get_daily_working_summary(
-    $viewDate,
-    null,
-    $sinceDt,
-    $untilDt,
-    (float)$resolved['opening_cash']
-);
-$totals = $summary['totals'];
-$chronologicalRows = bbms_build_shift_chronological_log($summary);
+if ($isAutoBlockMode) {
+    $schedules = bbms_get_shift_schedules();
+    $mStart = $schedules['morning']['start'] ?? '08:00';
+    $mEnd = $schedules['morning']['end'] ?? '20:00';
+    $nStart = $schedules['night']['start'] ?? '20:00';
+    $nEnd = $schedules['night']['end'] ?? '08:00';
 
-$stockNow = bbms_get_current_stock_snapshot();
-$snaps = bbms_resolve_window_stock_snaps(
-    $stockNow,
-    $resolved['opening_stock_json'] ?? null,
-    $resolved['closing_stock_json'] ?? null,
-    $summary['group_movement'] ?? [],
-    $untilDt
-);
-$openSnap = $snaps['open'];
-$closeSnap = $snaps['close'];
+    $blockDefs = [];
+    $cursor = $viewDate;
+    while ($cursor <= $dateTo) {
+        $nextDay = date('Y-m-d', strtotime($cursor . ' +1 day'));
+        if ($shiftFilter === 'auto_12h') {
+            $blockDefs[] = [
+                'date' => $cursor,
+                'title' => format_date($cursor) . ' — Day (12h)',
+                'sub' => date('h:i A', strtotime($mStart)) . ' – ' . date('h:i A', strtotime($mEnd)),
+                'since' => $cursor . ' ' . $mStart . ':00',
+                'until' => date('Y-m-d H:i:s', strtotime($cursor . ' ' . $mEnd . ':00') - 1),
+            ];
+            $blockDefs[] = [
+                'date' => $cursor,
+                'title' => format_date($cursor) . ' — Night (12h)',
+                'sub' => date('h:i A', strtotime($nStart)) . ' – ' . date('h:i A', strtotime($nEnd)) . ' (next day)',
+                'since' => $cursor . ' ' . $nStart . ':00',
+                'until' => date('Y-m-d H:i:s', strtotime($nextDay . ' ' . $nEnd . ':00') - 1),
+            ];
+        } elseif ($shiftFilter === 'auto_6h') {
+            $slots = [
+                ['00:00:00', '05:59:59', 'Slot 1 (12AM – 6AM)'],
+                ['06:00:00', '11:59:59', 'Slot 2 (6AM – 12PM)'],
+                ['12:00:00', '17:59:59', 'Slot 3 (12PM – 6PM)'],
+                ['18:00:00', '23:59:59', 'Slot 4 (6PM – 12AM)'],
+            ];
+            foreach ($slots as [$st, $en, $lbl]) {
+                $blockDefs[] = [
+                    'date' => $cursor,
+                    'title' => format_date($cursor) . ' — ' . $lbl,
+                    'sub' => date('h:i A', strtotime($st)) . ' – ' . date('h:i A', strtotime($en)),
+                    'since' => $cursor . ' ' . $st,
+                    'until' => $cursor . ' ' . $en,
+                ];
+            }
+        } else {
+            $blockDefs[] = [
+                'date' => $cursor,
+                'title' => format_date($cursor) . ' — Full Day',
+                'sub' => '12:00 AM – 11:59 PM',
+                'since' => $cursor . ' 00:00:00',
+                'until' => $cursor . ' 23:59:59',
+            ];
+        }
+        $cursor = $nextDay;
+    }
 
-$consumableItems = bbms_get_consumables();
-$consShiftMov = bbms_get_consumables_window_summary($consumableItems, $summary['consumable_movements'] ?? [], $untilDt);
+    $stockNow = bbms_get_current_stock_snapshot();
+    $rangeSince = $blockDefs[0]['since'];
+    $rangeUntil = $blockDefs[count($blockDefs) - 1]['until'];
+    $nowStr = date('Y-m-d H:i:s');
+    $effectiveRangeUntil = $rangeUntil > $nowStr ? $nowStr : $rangeUntil;
 
-$labSummary = bbms_lab_get_summary($viewDate, $sinceDt, $untilDt, $resolved['shift_id'] > 0 ? $resolved['shift_id'] : null);
-$lt = $labSummary['totals'] ?? [];
+    $rangeSummary = bbms_get_daily_working_summary($viewDate, null, $rangeSince, $effectiveRangeUntil, 0.0);
+    $rangeSnaps = bbms_resolve_window_stock_snaps($stockNow, null, null, $rangeSummary['group_movement'] ?? [], $effectiveRangeUntil);
+    $runningSnap = $rangeSnaps['open'];
 
-$netBankBalance = round((float)$totals['bank_in'] - (float)$totals['bank_refund'] - (float)$totals['bank_out'], 2);
-$grossCollected = round((float)$totals['cash_in'] + (float)$totals['bank_in'], 2);
-$combinedFinalCash = round((float)$totals['net_cash_hand'] + (float)($lt['final_amount'] ?? 0), 2);
-$combinedNetBank = round($netBankBalance + (float)($lt['online_net'] ?? ($lt['online_received'] ?? 0)), 2);
+    foreach ($blockDefs as $def) {
+        if ($def['since'] > $nowStr) {
+            continue;
+        }
+        $bUntil = $def['until'] > $nowStr ? $nowStr : $def['until'];
+        $bSum = bbms_get_daily_working_summary($def['date'], null, $def['since'], $bUntil, 0.0);
+        $bLog = bbms_build_shift_chronological_log($bSum);
+        $bTot = $bSum['totals'];
+        $bGm = $bSum['group_movement'] ?? [];
+
+        $bOpen = $runningSnap;
+        $bClose = ['groups' => [], 'ffp' => 0, 'total_ready' => 0];
+        $sumReady = 0;
+        foreach (get_blood_groups() as $bg) {
+            $val = max(0, (int)($bOpen['groups'][$bg] ?? 0) + (int)($bGm[$bg]['in'] ?? 0) - (int)($bGm[$bg]['out'] ?? 0) - (int)($bGm[$bg]['discard'] ?? 0));
+            $bClose['groups'][$bg] = $val;
+            $sumReady += $val;
+        }
+        $bClose['ffp'] = max(0, (int)($bOpen['ffp'] ?? 0) + (int)($bGm['FFP']['in'] ?? 0) - (int)($bGm['FFP']['out'] ?? 0) - (int)($bGm['FFP']['discard'] ?? 0));
+        $bClose['total_ready'] = $sumReady + $bClose['ffp'];
+        $runningSnap = $bClose;
+
+        $staffSet = [];
+        foreach ($bLog as $lr) {
+            $sn = trim((string)($lr['staff'] ?? ''));
+            if ($sn !== '' && $sn !== 'Staff') {
+                $staffSet[$sn] = true;
+            }
+        }
+        $staffList = !empty($staffSet) ? implode(', ', array_keys($staffSet)) : '—';
+
+        $blockGrand['in'] += (int)$bTot['bags_in'];
+        $blockGrand['out'] += (int)$bTot['bags_out'];
+        $blockGrand['discard'] += (int)$bTot['bags_discarded'];
+        $blockGrand['pending'] += (int)($bTot['bags_in_pending_window'] ?? 0);
+        $blockGrand['billed'] += (float)$bTot['sales_billed'];
+        $blockGrand['cash_in'] += (float)$bTot['cash_in'];
+        $blockGrand['bank_in'] += (float)$bTot['bank_in'];
+        $blockGrand['due'] += (float)$bTot['receivable_due'];
+        $blockGrand['cash_out'] += (float)$bTot['cash_out'] + (float)$bTot['cash_refund'];
+
+        if ($hideEmptyBlocks && empty($bLog) && (int)$bTot['bags_in'] === 0 && (int)$bTot['bags_out'] === 0 && (int)$bTot['bags_discarded'] === 0 && (int)($bTot['bags_in_pending_window'] ?? 0) === 0) {
+            continue;
+        }
+
+        $autoBlocks[] = [
+            'def' => $def,
+            'until_effective' => $bUntil,
+            'summary' => $bSum,
+            'totals' => $bTot,
+            'gm' => $bGm,
+            'log' => $bLog,
+            'open' => $bOpen,
+            'close' => $bClose,
+            'staff' => $staffList,
+        ];
+    }
+
+    $sinceDt = $rangeSince;
+    $untilDt = $effectiveRangeUntil;
+    $modeLabel = $shiftFilter === 'auto_12h' ? 'Auto 12-Hour Blocks (2/day)' : ($shiftFilter === 'auto_6h' ? 'Auto 6-Hour Blocks (4/day)' : 'Daily Register Blocks (1/day)');
+    $resolved = [
+        'date' => $viewDate,
+        'filter' => $shiftFilter,
+        'label' => $modeLabel . ' • ' . format_date($viewDate) . ($dateTo !== $viewDate ? ' → ' . format_date($dateTo) : ''),
+        'staff_summary' => 'Auto from User Logins',
+        'opening_cash' => 0.0,
+        'shift_id' => 0,
+        'matched_shifts' => [],
+    ];
+    $summary = $rangeSummary;
+    $totals = $rangeSummary['totals'];
+    $openSnap = $rangeSnaps['open'];
+    $closeSnap = $runningSnap;
+    $matchedShifts = [];
+    $chronologicalRows = [];
+    $consumableItems = [];
+    $consShiftMov = [];
+    $lt = [];
+    $netBankBalance = round((float)$totals['bank_in'] - (float)$totals['bank_refund'] - (float)$totals['bank_out'], 2);
+    $combinedFinalCash = (float)$totals['net_cash_hand'];
+    $combinedNetBank = $netBankBalance;
+} else {
+    $resolved = bbms_resolve_shift_report_scope($viewDate, $shiftFilter, $explicitShiftId);
+    $viewDate = $resolved['date'];
+    $shiftFilter = $resolved['filter'];
+    $sinceDt = $resolved['since_dt'];
+    $untilDt = $resolved['until_dt'];
+    $matchedShifts = $resolved['matched_shifts'];
+
+    $summary = bbms_get_daily_working_summary(
+        $viewDate,
+        null,
+        $sinceDt,
+        $untilDt,
+        (float)$resolved['opening_cash']
+    );
+    $totals = $summary['totals'];
+    $chronologicalRows = bbms_build_shift_chronological_log($summary);
+
+    $stockNow = bbms_get_current_stock_snapshot();
+    $snaps = bbms_resolve_window_stock_snaps(
+        $stockNow,
+        $resolved['opening_stock_json'] ?? null,
+        $resolved['closing_stock_json'] ?? null,
+        $summary['group_movement'] ?? [],
+        $untilDt
+    );
+    $openSnap = $snaps['open'];
+    $closeSnap = $snaps['close'];
+
+    $consumableItems = bbms_get_consumables();
+    $consShiftMov = bbms_get_consumables_window_summary($consumableItems, $summary['consumable_movements'] ?? [], $untilDt);
+
+    $labSummary = bbms_lab_get_summary($viewDate, $sinceDt, $untilDt, $resolved['shift_id'] > 0 ? $resolved['shift_id'] : null);
+    $lt = $labSummary['totals'] ?? [];
+
+    $netBankBalance = round((float)$totals['bank_in'] - (float)$totals['bank_refund'] - (float)$totals['bank_out'], 2);
+    $grossCollected = round((float)$totals['cash_in'] + (float)$totals['bank_in'], 2);
+    $combinedFinalCash = round((float)$totals['net_cash_hand'] + (float)($lt['final_amount'] ?? 0), 2);
+    $combinedNetBank = round($netBankBalance + (float)($lt['online_net'] ?? ($lt['online_received'] ?? 0)), 2);
+}
 $centerTitle = bbms_center_title();
 $sheetFileSafe = preg_replace('/[^A-Za-z0-9_-]+/', '_', $viewDate . '_' . $shiftFilter);
 
@@ -144,27 +315,41 @@ include __DIR__ . '/../includes/layout_start.php';
 }
 </style>
 
-<!-- Search by Date & Shift Bar -->
+<!-- Search by Date / Range & Register Mode Bar -->
 <div class="bbms-card p-3 mb-3 bbms-no-print">
     <form method="get" class="row g-2 align-items-end">
         <div class="col-6 col-md-2">
-            <label class="form-label small fw-semibold mb-1">Date (DD/MM/YYYY)</label>
+            <label class="form-label small fw-semibold mb-1">From Date</label>
             <input type="text" name="date" data-pk-date="1" class="form-control form-control-sm" value="<?= e(date('d/m/Y', strtotime($viewDate))) ?>" required>
         </div>
-        <div class="col-6 col-md-3">
-            <label class="form-label small fw-semibold mb-1">Search By Shift</label>
+        <div class="col-6 col-md-2">
+            <label class="form-label small fw-semibold mb-1">To Date <span class="text-muted fw-normal">(Blocks)</span></label>
+            <input type="text" name="date_to" data-pk-date="1" class="form-control form-control-sm" value="<?= e(date('d/m/Y', strtotime($dateTo))) ?>">
+        </div>
+        <div class="col-12 col-md-3">
+            <label class="form-label small fw-semibold mb-1">Register Mode / Shift</label>
             <select name="shift_filter" class="form-select form-select-sm" data-no-search="1" onchange="this.form.submit()">
-                <option value="full_day" <?= $shiftFilter === 'full_day' ? 'selected' : '' ?>>Full Day (Morning + Night Shifts)</option>
+                <option value="full_day" <?= $shiftFilter === 'full_day' ? 'selected' : '' ?>>Full Day (Single Sheet)</option>
                 <option value="morning" <?= $shiftFilter === 'morning' ? 'selected' : '' ?>>Morning Shift (08:00 AM - 08:00 PM)</option>
                 <option value="night" <?= $shiftFilter === 'night' ? 'selected' : '' ?>>Night Shift (08:00 PM - 08:00 AM)</option>
+                <option value="auto_12h" <?= $shiftFilter === 'auto_12h' ? 'selected' : '' ?>>Auto 12-Hour Blocks (2 / Day)</option>
+                <option value="auto_6h" <?= $shiftFilter === 'auto_6h' ? 'selected' : '' ?>>Auto 6-Hour Blocks (4 / Day)</option>
+                <option value="auto_daily" <?= $shiftFilter === 'auto_daily' ? 'selected' : '' ?>>Daily Register Blocks (Date Range)</option>
             </select>
         </div>
-        <div class="col-12 col-md-2 d-flex gap-1">
-            <button type="submit" class="btn btn-sm btn-blood flex-fill fw-semibold"><i class="bi bi-search me-1"></i>Load Sheet</button>
+        <div class="col-6 col-md-2 d-flex align-items-center gap-2">
+            <button type="submit" class="btn btn-sm btn-blood flex-fill fw-semibold"><i class="bi bi-search me-1"></i>Load</button>
         </div>
-        <div class="col-12 col-md-5 text-md-end">
+        <div class="col-6 col-md-3 text-md-end">
+            <?php if ($isAutoBlockMode): ?>
+            <label class="form-check-label small me-2">
+                <input type="checkbox" class="form-check-input me-1" name="hide_empty" value="1" <?= $hideEmptyBlocks ? 'checked' : '' ?> onchange="this.form.submit()">Hide empty blocks
+            </label>
+            <div class="text-muted" style="font-size:0.72rem;"><?= count($autoBlocks) ?> Block(s) &bull; Max 14 days</div>
+            <?php else: ?>
             <div class="small fw-semibold text-primary"><i class="bi bi-person-badge me-1"></i>Staff On Duty: <span class="text-dark"><?= e($resolved['staff_summary']) ?></span></div>
             <div class="text-muted" style="font-size:0.72rem;">Window: <?= e(format_datetime($sinceDt)) ?> &rarr; <?= $untilDt ? e(format_datetime($untilDt)) : 'Live Now' ?></div>
+            <?php endif; ?>
         </div>
     </form>
 </div>
@@ -213,6 +398,193 @@ include __DIR__ . '/../includes/layout_start.php';
     <?php endif; ?>
 </div>
 
+<?php if ($isAutoBlockMode): ?>
+<!-- Auto Copybook Register Blocks (6-Hour / 12-Hour / Daily Date-Range) -->
+<div id="ssAutoBlocksContainer">
+    <?php foreach ($autoBlocks as $bIdx => $blk):
+        $bDef = $blk['def'];
+        $bTot = $blk['totals'];
+        $bGm = $blk['gm'];
+        $bOpen = $blk['open'];
+        $bClose = $blk['close'];
+        $bLog = $blk['log'];
+        $bNetBank = round((float)$bTot['bank_in'] - (float)$bTot['bank_refund'] - (float)$bTot['bank_out'], 2);
+    ?>
+    <div class="bbms-card mb-3 border-dark-subtle" style="break-inside:avoid;page-break-inside:avoid;">
+        <div class="bbms-card-header py-1 px-2 small fw-bold bg-dark text-white d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <span>
+                <i class="bi bi-journal-text me-1"></i>Block <?= $bIdx + 1 ?>: <?= e($bDef['title']) ?>
+                <span class="fw-normal opacity-75 ms-1">(<?= e($bDef['sub']) ?>)</span>
+            </span>
+            <span class="fw-normal">
+                Staff: <strong><?= e($blk['staff']) ?></strong> &bull;
+                Open: <strong><?= (int)($bOpen['total_ready'] ?? 0) ?></strong> &bull;
+                In: <strong>+<?= (int)$bTot['bags_in'] ?></strong> &bull;
+                Out: <strong>-<?= (int)$bTot['bags_out'] ?></strong>
+                <?= (int)$bTot['bags_discarded'] > 0 ? ' &bull; Discard: <strong>-' . (int)$bTot['bags_discarded'] . '</strong>' : '' ?>
+                <?= (int)($bTot['bags_in_pending_window'] ?? 0) > 0 ? ' &bull; Side/Pending: <strong>' . (int)$bTot['bags_in_pending_window'] . '</strong>' : '' ?>
+                &bull; Close: <strong><?= (int)($bClose['total_ready'] ?? 0) ?></strong>
+            </span>
+        </div>
+
+        <div class="table-responsive">
+            <table class="table table-sm table-bordered text-center align-middle mb-0 small" data-no-sort="1">
+                <thead class="table-light">
+                    <tr>
+                        <th class="text-start" style="width:155px;">Stock Status</th>
+                        <?php foreach (get_blood_groups() as $bg): ?><th class="text-danger"><?= e(format_blood_group($bg)) ?></th><?php endforeach; ?>
+                        <th class="text-info-emphasis">FFP</th>
+                        <th>Total</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td class="fw-semibold text-start">Opening</td>
+                        <?php foreach (get_blood_groups() as $bg): ?><td><?= (int)($bOpen['groups'][$bg] ?? 0) ?></td><?php endforeach; ?>
+                        <td><?= (int)($bOpen['ffp'] ?? 0) ?></td>
+                        <td class="fw-bold"><?= (int)($bOpen['total_ready'] ?? 0) ?></td>
+                    </tr>
+                    <tr class="text-primary">
+                        <td class="fw-semibold text-start">In (+) Ready</td>
+                        <?php foreach (get_blood_groups() as $bg): $iv = (int)($bGm[$bg]['in'] ?? 0); ?><td><?= $iv > 0 ? '+' . $iv : '0' ?></td><?php endforeach; ?>
+                        <?php $fIn = (int)($bGm['FFP']['in'] ?? 0); ?>
+                        <td><?= $fIn > 0 ? '+' . $fIn : '0' ?></td>
+                        <td class="fw-bold"><?= (int)$bTot['bags_in'] > 0 ? '+' . (int)$bTot['bags_in'] : '0' ?></td>
+                    </tr>
+                    <tr class="text-danger">
+                        <td class="fw-semibold text-start">Out (-)</td>
+                        <?php foreach (get_blood_groups() as $bg): $ov = (int)($bGm[$bg]['out'] ?? 0); ?><td><?= $ov > 0 ? '-' . $ov : '0' ?></td><?php endforeach; ?>
+                        <?php $fOut = (int)($bGm['FFP']['out'] ?? 0); ?>
+                        <td><?= $fOut > 0 ? '-' . $fOut : '0' ?></td>
+                        <td class="fw-bold"><?= (int)$bTot['bags_out'] > 0 ? '-' . (int)$bTot['bags_out'] : '0' ?></td>
+                    </tr>
+                    <?php if ((int)$bTot['bags_discarded'] > 0): ?>
+                    <tr class="text-secondary">
+                        <td class="fw-semibold text-start">Discard (-)</td>
+                        <?php foreach (get_blood_groups() as $bg): $dv = (int)($bGm[$bg]['discard'] ?? 0); ?><td><?= $dv > 0 ? '-' . $dv : '0' ?></td><?php endforeach; ?>
+                        <?php $fDisc = (int)($bGm['FFP']['discard'] ?? 0); ?>
+                        <td><?= $fDisc > 0 ? '-' . $fDisc : '0' ?></td>
+                        <td class="fw-bold">-<?= (int)$bTot['bags_discarded'] ?></td>
+                    </tr>
+                    <?php endif; ?>
+                    <tr class="table-success fw-bold">
+                        <td class="text-start">Ready / Close</td>
+                        <?php foreach (get_blood_groups() as $bg): ?><td><?= (int)($bClose['groups'][$bg] ?? 0) ?></td><?php endforeach; ?>
+                        <td><?= (int)($bClose['ffp'] ?? 0) ?></td>
+                        <td><?= (int)($bClose['total_ready'] ?? 0) ?></td>
+                    </tr>
+                    <?php if ((int)($bTot['bags_in_pending_window'] ?? 0) > 0):
+                        $bPendBatches = bbms_group_pending_by_supplier($blk['summary']['pending_in_rows'] ?? []);
+                    ?>
+                    <tr class="table-warning fst-italic" style="font-size:0.76rem;">
+                        <td class="text-start fw-semibold">Side / Pending <span class="text-muted fw-normal">(Not in Ready)</span></td>
+                        <?php foreach (get_blood_groups() as $bg): $pv = (int)($bGm[$bg]['pending'] ?? 0); ?><td><?= $pv > 0 ? $pv : '—' ?></td><?php endforeach; ?>
+                        <?php $fPend = (int)($bGm['FFP']['pending'] ?? 0); ?>
+                        <td><?= $fPend > 0 ? $fPend : '—' ?></td>
+                        <td class="fw-bold"><?= (int)$bTot['bags_in_pending_window'] ?></td>
+                    </tr>
+                    <?php if (!empty($bPendBatches)): ?>
+                    <tr class="table-warning" style="font-size:0.9rem;">
+                        <td colspan="<?= count(get_blood_groups()) + 3 ?>" class="text-start py-2 px-3">
+                            <strong class="me-2"><i class="bi bi-layers me-1"></i>Pending Batches (Supplier-wise):</strong>
+                            <?php foreach ($bPendBatches as $pb):
+                                $gParts = [];
+                                foreach ($pb['groups'] as $gLbl => $gCnt) {
+                                    $gParts[] = $gCnt . ' ' . $gLbl;
+                                }
+                            ?>
+                            <span class="badge bg-white text-dark border border-warning border-2 me-2 mb-1 px-2 py-1 fw-semibold" style="font-size:0.86rem;">
+                                <strong><?= e($pb['supplier']) ?> (<?= (int)$pb['total'] ?>):</strong> <?= e(implode(', ', $gParts)) ?>
+                            </span>
+                            <?php endforeach; ?>
+                        </td>
+                    </tr>
+                    <?php endif; ?>
+                    <?php endif; ?>
+                </tbody>
+            </table>
+        </div>
+
+        <?php if (!empty($bLog)): ?>
+        <div class="table-responsive">
+            <table class="table table-sm table-bordered table-hover align-middle mb-0 small" data-no-sort="1" style="font-size:0.8rem;">
+                <thead class="table-light">
+                    <tr>
+                        <th style="width:28px;">#</th>
+                        <th>Time</th>
+                        <th>Type</th>
+                        <th>Ref / Bag</th>
+                        <th>Patient / Party / Source</th>
+                        <th>Group / Detail</th>
+                        <th class="text-end">Billed</th>
+                        <th class="text-end">Paid / In</th>
+                        <th class="text-end">Due</th>
+                        <th>Staff</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <?php foreach ($bLog as $li => $row): ?>
+                    <tr>
+                        <td class="text-muted"><?= $li + 1 ?></td>
+                        <td class="text-nowrap"><?= e(date('h:i A', strtotime($row['sort_dt']))) ?></td>
+                        <td><span class="badge <?= e($row['badge_cls']) ?>"><?= e($row['type_label']) ?></span></td>
+                        <td><code><?= e($row['ref']) ?></code></td>
+                        <td><strong><?= e($row['party']) ?></strong><?= $row['party_sub'] !== '' ? ' <span class="text-muted">(' . e($row['party_sub']) . ')</span>' : '' ?></td>
+                        <td><?= e($row['bag_detail']) ?></td>
+                        <td class="text-end"><?= $row['amount_total'] > 0 ? format_money($row['amount_total']) : '—' ?></td>
+                        <td class="text-end fw-semibold <?= $row['amount_paid'] < 0 ? 'text-danger' : 'text-success' ?>"><?= $row['amount_paid'] != 0 ? format_money($row['amount_paid']) : '—' ?></td>
+                        <td class="text-end fw-bold <?= $row['amount_due'] > 0 ? 'text-primary' : 'text-muted' ?>"><?= $row['amount_due'] > 0 ? format_money($row['amount_due']) : '—' ?></td>
+                        <td><?= e($row['staff']) ?></td>
+                    </tr>
+                    <?php endforeach; ?>
+                </tbody>
+            </table>
+        </div>
+        <?php else: ?>
+        <div class="px-2 py-1 text-muted small fst-italic border-top">No entries in this block — stock carried forward unchanged.</div>
+        <?php endif; ?>
+
+        <div class="px-2 py-1 bg-light border-top d-flex flex-wrap justify-content-between align-items-center gap-2 small">
+            <span><strong>Block Summary:</strong> Ready Close <strong><?= (int)($bClose['total_ready'] ?? 0) ?></strong></span>
+            <span>
+                Billed: <strong><?= format_money($bTot['sales_billed']) ?></strong> &bull;
+                Cash In: <strong class="text-success"><?= format_money($bTot['cash_in']) ?></strong> &bull;
+                Online/Bank: <strong class="text-info-emphasis"><?= format_money($bNetBank) ?></strong> &bull;
+                Cash Out: <strong class="text-danger"><?= format_money((float)$bTot['cash_out'] + (float)$bTot['cash_refund']) ?></strong> &bull;
+                Due: <strong class="text-primary"><?= format_money($bTot['receivable_due']) ?></strong>
+            </span>
+        </div>
+    </div>
+    <?php endforeach; ?>
+
+    <?php if (empty($autoBlocks)): ?>
+    <div class="bbms-card p-4 text-center text-muted mb-3">No register blocks found for the selected date range (check From/To dates or uncheck "Hide empty blocks").</div>
+    <?php else: ?>
+    <div class="bbms-card border-success mb-2" id="ssAutoGrandSummary">
+        <div class="bbms-card-header py-1 px-2 small fw-bold bg-success-subtle text-dark">
+            <i class="bi bi-calculator me-1"></i>Range Grand Summary (<?= e(format_date($viewDate)) ?><?= $dateTo !== $viewDate ? ' &rarr; ' . e(format_date($dateTo)) : '' ?> &bull; <?= count($autoBlocks) ?> Blocks)
+        </div>
+        <div class="p-2 px-3 d-flex flex-wrap justify-content-between align-items-center gap-2 small">
+            <span>
+                Opening Ready: <strong><?= (int)($openSnap['total_ready'] ?? 0) ?></strong> &bull;
+                Total In (+): <strong class="text-primary">+<?= (int)$blockGrand['in'] ?></strong> &bull;
+                Total Out (-): <strong class="text-danger">-<?= (int)$blockGrand['out'] ?></strong> &bull;
+                Discard (-): <strong>-<?= (int)$blockGrand['discard'] ?></strong>
+                <?= $blockGrand['pending'] > 0 ? ' &bull; Side/Pending: <strong class="text-warning-emphasis">' . (int)$blockGrand['pending'] . '</strong>' : '' ?>
+                &bull; Closing Ready: <strong class="text-success"><?= (int)($closeSnap['total_ready'] ?? 0) ?></strong>
+            </span>
+            <span>
+                Billed: <strong><?= format_money($blockGrand['billed']) ?></strong> &bull;
+                Cash In: <strong class="text-success"><?= format_money($blockGrand['cash_in']) ?></strong> &bull;
+                Online/Bank: <strong class="text-info-emphasis"><?= format_money($blockGrand['bank_in']) ?></strong> &bull;
+                Cash Out: <strong class="text-danger"><?= format_money($blockGrand['cash_out']) ?></strong> &bull;
+                Due: <strong class="text-primary"><?= format_money($blockGrand['due']) ?></strong>
+            </span>
+        </div>
+    </div>
+    <?php endif; ?>
+</div>
+<?php else: ?>
 <!-- Section 1: Opening -> In -> Out -> Closing Blood Stock & Consumables Balance -->
 <div class="row g-2 mb-2" id="ssSectionStock">
     <div class="col-12">
@@ -265,6 +637,34 @@ include __DIR__ . '/../includes/layout_start.php';
                             <td><?= (int)($closeSnap['ffp'] ?? 0) ?></td>
                             <td><?= (int)($closeSnap['total_ready'] ?? 0) ?></td>
                         </tr>
+                        <?php if ((int)($totals['bags_in_pending_window'] ?? 0) > 0):
+                            $sPendBatches = bbms_group_pending_by_supplier($summary['pending_in_rows'] ?? []);
+                        ?>
+                        <tr class="table-warning fst-italic" style="font-size:0.78rem;">
+                            <td class="text-start fw-semibold">Side / Pending <span class="text-muted fw-normal">(Not in Ready)</span></td>
+                            <?php foreach (get_blood_groups() as $bg): $pv = (int)($summary['group_movement'][$bg]['pending'] ?? 0); ?><td><?= $pv > 0 ? $pv : '—' ?></td><?php endforeach; ?>
+                            <?php $ffpPend = (int)($summary['group_movement']['FFP']['pending'] ?? 0); ?>
+                            <td><?= $ffpPend > 0 ? $ffpPend : '—' ?></td>
+                            <td class="fw-bold"><?= (int)$totals['bags_in_pending_window'] ?></td>
+                        </tr>
+                        <?php if (!empty($sPendBatches)): ?>
+                        <tr class="table-warning" style="font-size:0.92rem;">
+                            <td colspan="<?= count(get_blood_groups()) + 3 ?>" class="text-start py-2 px-3">
+                                <strong class="me-2"><i class="bi bi-layers me-1"></i>Pending Batches (Supplier-wise):</strong>
+                                <?php foreach ($sPendBatches as $pb):
+                                    $gParts = [];
+                                    foreach ($pb['groups'] as $gLbl => $gCnt) {
+                                        $gParts[] = $gCnt . ' ' . $gLbl;
+                                    }
+                                ?>
+                                <span class="badge bg-white text-dark border border-warning border-2 me-2 mb-1 px-2 py-1 fw-semibold" style="font-size:0.88rem;">
+                                    <strong><?= e($pb['supplier']) ?> (<?= (int)$pb['total'] ?>):</strong> <?= e(implode(', ', $gParts)) ?>
+                                </span>
+                                <?php endforeach; ?>
+                            </td>
+                        </tr>
+                        <?php endif; ?>
+                        <?php endif; ?>
                     </tbody>
                 </table>
             </div>
@@ -357,6 +757,27 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
 </div>
 
+<!-- Closing Stock Summary Strip (Register Notebook Style: Opening -> Entries -> Closing Stock) -->
+<div class="bbms-card mb-2 border-success-subtle" id="ssClosingStockStrip">
+    <div class="bbms-card-header py-1 px-2 small fw-bold bg-success-subtle text-dark d-flex justify-content-between align-items-center">
+        <span><i class="bi bi-check2-square text-success me-1"></i>Closing Ready Stock Balance (اختتامی ریڈی اسٹاک)</span>
+        <span class="badge bg-success">Total Ready: <?= (int)($closeSnap['total_ready'] ?? 0) ?></span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm table-bordered text-center align-middle mb-0 small" data-no-sort="1">
+            <tbody>
+                <tr class="fw-bold bg-light">
+                    <?php foreach (get_blood_groups() as $bg): ?>
+                    <td><div class="text-danger" style="font-size:0.7rem;"><?= e(format_blood_group($bg)) ?></div><div class="fs-6"><?= (int)($closeSnap['groups'][$bg] ?? 0) ?></div></td>
+                    <?php endforeach; ?>
+                    <td><div class="text-info-emphasis" style="font-size:0.7rem;">FFP</div><div class="fs-6"><?= (int)($closeSnap['ffp'] ?? 0) ?></div></td>
+                    <td class="table-success"><div class="text-success-emphasis" style="font-size:0.7rem;">TOTAL</div><div class="fs-6"><?= (int)($closeSnap['total_ready'] ?? 0) ?></div></td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+</div>
+
 <!-- Section 3: Final Cash / Online (Bank) / Due Reconciliation -->
 <div class="row g-2" id="ssSectionFinance">
     <div class="<?= has_perm('laboratory.view') ? 'col-md-7' : 'col-12' ?>">
@@ -442,14 +863,18 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
     <?php endif; ?>
 </div>
+<?php endif; ?>
 
 <!-- Export / Share / Print Bar -->
 <div class="mt-3 d-flex justify-content-between align-items-center flex-wrap gap-2 bbms-no-print">
     <a href="<?= e(url('pages/daily_report.php')) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-arrow-left-circle me-1"></i>Daily Control</a>
     <div class="d-flex gap-2 flex-wrap">
+        <?php
+        $ssExportSel = $isAutoBlockMode ? '#ssPrintHeader, #ssAutoBlocksContainer, #ssPrintSigs' : '#ssPrintHeader, #ssSectionStock, #ssSectionLog, #ssClosingStockStrip, #ssSectionFinance, #ssPrintSigs';
+        ?>
         <button type="button" class="btn btn-sm btn-outline-primary fw-semibold" id="btnDownloadShiftSheet"
                 data-doc-download="1"
-                data-doc-selector="#ssPrintHeader, #ssSectionStock, #ssSectionLog, #ssSectionFinance, #ssPrintSigs"
+                data-doc-selector="<?= e($ssExportSel) ?>"
                 data-doc-orientation="landscape"
                 data-doc-filename="<?= e('Shift_Sheet_' . $sheetFileSafe . '.pdf') ?>"
                 data-doc-title="<?= e('Shift Register Sheet - ' . format_date($viewDate)) ?>">
@@ -458,7 +883,7 @@ include __DIR__ . '/../includes/layout_start.php';
         <a href="<?= e($waHref) ?>" target="_blank" rel="noopener" class="btn btn-sm btn-success fw-semibold"
                 data-doc-whatsapp="1"
                 data-wa-url="<?= e($waHref) ?>"
-                data-doc-selector="#ssPrintHeader, #ssSectionStock, #ssSectionLog, #ssSectionFinance, #ssPrintSigs"
+                data-doc-selector="<?= e($ssExportSel) ?>"
                 data-doc-orientation="landscape"
                 data-doc-filename="<?= e('Shift_Sheet_' . $sheetFileSafe . '.pdf') ?>"
                 data-share-title="<?= e('Shift Register Sheet - ' . format_date($viewDate)) ?>"
@@ -467,7 +892,7 @@ include __DIR__ . '/../includes/layout_start.php';
         </a>
         <button type="button" class="btn btn-sm btn-outline-secondary fw-semibold"
                 data-doc-share="1"
-                data-doc-selector="#ssPrintHeader, #ssSectionStock, #ssSectionLog, #ssSectionFinance, #ssPrintSigs"
+                data-doc-selector="<?= e($ssExportSel) ?>"
                 data-doc-orientation="landscape"
                 data-doc-filename="<?= e('Shift_Sheet_' . $sheetFileSafe . '.pdf') ?>"
                 data-share-title="<?= e('Shift Register Sheet - ' . format_date($viewDate)) ?>"

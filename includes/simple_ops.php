@@ -3326,27 +3326,27 @@ function bbms_get_daily_working_summary(
     $outItemSql .= " GROUP BY bii.blood_group, bc.code, is_sep";
     $outByGroupRows = db_fetch_all($outItemSql, $outItemParams);
 
-    // 2. Stock In (Purchased, Donated, Separation Reserved, or Approved from Pending Stock during shift)
-    if ($useShiftWindow) {
-        $mvWindowSql = ($untilDt !== null && $untilDt !== '') ? "im.transaction_at BETWEEN ? AND ?" : "im.transaction_at >= ?";
-        $mvWindowParams = ($untilDt !== null && $untilDt !== '') ? [$sinceDt, $endDt] : [$sinceDt];
-        [$inWhereBase, $inParamsBase] = $buildTimeWhere('bu.collection_datetime', 'bu.created_at');
-        $inWhere = "bu.inventory_status != 'Testing Pending'
-                    AND NOT EXISTS (SELECT 1 FROM inventory_movements imr WHERE imr.blood_unit_id = bu.id AND imr.from_status = 'Testing Pending' AND imr.to_status = 'Discarded')
-                    AND (({$inWhereBase}) OR EXISTS (SELECT 1 FROM inventory_movements im WHERE im.blood_unit_id = bu.id AND im.to_status = 'Available' AND im.reference_type = 'pending_approval' AND {$mvWindowSql}))";
-        $inParams = array_merge($inParamsBase, $mvWindowParams);
-    } else {
-        [$inWhereBase, $inParams] = $buildTimeWhere('bu.collection_datetime', 'bu.created_at');
-        $inWhere = "bu.inventory_status != 'Testing Pending'
-                    AND NOT EXISTS (SELECT 1 FROM inventory_movements imr WHERE imr.blood_unit_id = bu.id AND imr.from_status = 'Testing Pending' AND imr.to_status = 'Discarded')
-                    AND ({$inWhereBase})";
-    }
+    // 2. Stock In (Ready Stock ONLY: direct non-pending entries in window, OR pending-stock bags APPROVED into Ready during window)
+    [$inWhereBase, $inParamsBase] = $buildTimeWhere('bu.collection_datetime', 'bu.created_at');
+    [$imAppWhere, $imAppParams] = $buildTimeWhere('im.transaction_at', 'im.transaction_at');
+    $inWhere = "bu.inventory_status != 'Testing Pending'
+                AND NOT EXISTS (SELECT 1 FROM inventory_movements imr WHERE imr.blood_unit_id = bu.id AND imr.from_status = 'Testing Pending' AND imr.to_status = 'Discarded')
+                AND (
+                    (NOT EXISTS (SELECT 1 FROM inventory_movements imp WHERE imp.blood_unit_id = bu.id AND imp.to_status = 'Testing Pending') AND ({$inWhereBase}))
+                    OR EXISTS (SELECT 1 FROM inventory_movements im WHERE im.blood_unit_id = bu.id AND im.to_status = 'Available' AND (im.from_status = 'Testing Pending' OR im.reference_type = 'pending_approval') AND ({$imAppWhere}))
+                )";
+    $inParams = array_merge($inParamsBase, $imAppParams);
     $inSql = "SELECT bu.id, bu.barcode, bu.confirmed_blood_group, bu.initial_blood_group, bu.inventory_status,
                      bu.is_quarantined, bu.expiry_date, bu.collection_datetime, bu.created_at, bu.notes,
                      bc.code AS comp_code, bc.short_code AS comp_short,
                      d.donor_type, d.full_name AS source_name,
                      COALESCE(don.donation_type, '') AS donation_type,
                      COALESCE(u.full_name, 'Staff') AS staff_name,
+                     COALESCE((SELECT im_app.transaction_at FROM inventory_movements im_app
+                               WHERE im_app.blood_unit_id = bu.id
+                                 AND im_app.to_status = 'Available'
+                                 AND (im_app.from_status = 'Testing Pending' OR im_app.reference_type = 'pending_approval')
+                               ORDER BY im_app.id DESC LIMIT 1), '') AS approved_at,
                      COALESCE((SELECT bi2.id FROM blood_issue_items bii2
                                INNER JOIN blood_units bu2 ON bu2.id = bii2.blood_unit_id
                                INNER JOIN blood_issues bi2 ON bi2.id = bii2.issue_id
@@ -3376,6 +3376,36 @@ function bbms_get_daily_working_summary(
     }
     $inSql .= " ORDER BY bu.id DESC";
     $stockInRows = db_fetch_all($inSql, $inParams);
+
+    // 2a. Pending / Side Stock entered in this window (tracked separately so Ready Stock math stays exact)
+    [$pendMovWhere, $pendMovParams] = $buildTimeWhere('im.transaction_at', 'im.transaction_at');
+    [$pendBaseWhere, $pendBaseParams] = $buildTimeWhere('bu.collection_datetime', 'bu.created_at');
+    $pendSql = "SELECT bu.id, bu.barcode, bu.confirmed_blood_group, bu.initial_blood_group, bu.inventory_status,
+                       bu.is_quarantined, bu.expiry_date, bu.collection_datetime, bu.created_at, bu.notes,
+                       bc.code AS comp_code, bc.short_code AS comp_short,
+                       d.donor_type, d.full_name AS source_name,
+                       COALESCE(don.donation_type, '') AS donation_type,
+                       COALESCE(u.full_name, 'Staff') AS staff_name,
+                       COALESCE((SELECT im_p.transaction_at FROM inventory_movements im_p
+                                 WHERE im_p.blood_unit_id = bu.id AND im_p.to_status = 'Testing Pending'
+                                 ORDER BY im_p.id ASC LIMIT 1), bu.created_at) AS pending_at
+                FROM blood_units bu
+                INNER JOIN blood_components bc ON bc.id = bu.component_id
+                INNER JOIN donors d ON d.id = bu.donor_id
+                LEFT JOIN donations don ON don.id = bu.donation_id
+                LEFT JOIN users u ON u.id = bu.collection_staff_id
+                WHERE bu.is_deleted = 0
+                  AND (
+                      EXISTS (SELECT 1 FROM inventory_movements im WHERE im.blood_unit_id = bu.id AND im.to_status = 'Testing Pending' AND ({$pendMovWhere}))
+                      OR (bu.inventory_status = 'Testing Pending' AND NOT EXISTS (SELECT 1 FROM inventory_movements im2 WHERE im2.blood_unit_id = bu.id AND im2.to_status = 'Testing Pending') AND ({$pendBaseWhere}))
+                  )";
+    $pendParams = array_merge($pendMovParams, $pendBaseParams);
+    if ($staffUserId !== null && $staffUserId > 0) {
+        $pendSql .= " AND bu.collection_staff_id = ?";
+        $pendParams[] = $staffUserId;
+    }
+    $pendSql .= " ORDER BY bu.id DESC";
+    $pendingInRows = db_fetch_all($pendSql, $pendParams);
 
     // 2b. Stock Discards (from Ready / Available / Reserved / Quarantined inventory — excludes Pending Stock rejections never in Ready stock)
     [$dscWhere, $dscParams] = $buildTimeWhere('im.transaction_at', 'im.transaction_at');
@@ -3478,6 +3508,7 @@ function bbms_get_daily_working_summary(
         'bags_in_donated' => 0,
         'bags_in_separation' => 0,
         'bags_in_pending' => 0,
+        'bags_in_pending_window' => count($pendingInRows),
         'bags_out' => 0,
         'bags_discarded' => 0,
         'out_tx_count' => count($stockOutRows),
@@ -3499,10 +3530,10 @@ function bbms_get_daily_working_summary(
 
     $groupMovement = [];
     foreach (get_blood_groups() as $g) {
-        $groupMovement[$g] = ['in' => 0, 'out' => 0, 'discard' => 0];
+        $groupMovement[$g] = ['in' => 0, 'out' => 0, 'discard' => 0, 'pending' => 0];
     }
-    $groupMovement['FFP'] = ['in' => 0, 'out' => 0, 'discard' => 0];
-    $groupMovement['SEPARATION_ONLY'] = ['in' => 0, 'out' => 0, 'discard' => 0];
+    $groupMovement['FFP'] = ['in' => 0, 'out' => 0, 'discard' => 0, 'pending' => 0];
+    $groupMovement['SEPARATION_ONLY'] = ['in' => 0, 'out' => 0, 'discard' => 0, 'pending' => 0];
 
     foreach ($stockInRows as $si) {
         $bg = $si['confirmed_blood_group'] ?: $si['initial_blood_group'];
@@ -3523,6 +3554,15 @@ function bbms_get_daily_working_summary(
         }
         if ($si['inventory_status'] === 'Testing Pending' && (int)$si['is_quarantined'] === 1) {
             $totals['bags_in_pending']++;
+        }
+    }
+
+    foreach ($pendingInRows as $pi) {
+        $pBg = $pi['confirmed_blood_group'] ?: $pi['initial_blood_group'];
+        if ($pi['comp_code'] === 'FFP' || $pBg === 'FFP') {
+            $groupMovement['FFP']['pending']++;
+        } elseif (isset($groupMovement[$pBg])) {
+            $groupMovement[$pBg]['pending']++;
         }
     }
 
@@ -3626,6 +3666,7 @@ function bbms_get_daily_working_summary(
         'stock_out_rows' => $stockOutRows,
         'direct_bleed_rows' => $directBleedRows,
         'stock_in_rows' => $stockInRows,
+        'pending_in_rows' => $pendingInRows,
         'discard_rows' => $discardRows,
         'payment_rows' => $paymentRows,
         'receivable_due_rows' => $receivableDueRows,
@@ -3753,6 +3794,36 @@ function bbms_resolve_shift_report_scope(string $dateYmd, string $shiftFilter = 
  * Build chronological activity rows combining Stock Out, Direct Bleed, Stock In,
  * Separations, Consumables attached to transactions, Expenses, and standalone Khata Receipts.
  */
+/**
+ * Group Pending / Side Stock rows by supplier/batch so Register Sheets show
+ * e.g. "Fazal Bhai (3): 1 A-, 1 B+, 1 AB+" and "Shahid Bhai (4): 2 A+, 1 O-, 1 AB+".
+ */
+function bbms_group_pending_by_supplier(array $pendingRows): array
+{
+    $batches = [];
+    foreach ($pendingRows as $pi) {
+        $sup = trim((string)($pi['source_name'] ?? '')) ?: 'Unknown Supplier';
+        $key = strtolower(preg_replace('/\s+/', ' ', $sup));
+        if (!isset($batches[$key])) {
+            $batches[$key] = [
+                'supplier' => $sup,
+                'total' => 0,
+                'groups' => [],
+                'bags' => [],
+            ];
+        }
+        $bgRaw = (string)(($pi['confirmed_blood_group'] ?? '') ?: ($pi['initial_blood_group'] ?? ''));
+        $bgLbl = (($pi['comp_code'] ?? '') === 'FFP' || $bgRaw === 'FFP') ? 'FFP' : format_blood_group($bgRaw);
+        $batches[$key]['total']++;
+        $batches[$key]['groups'][$bgLbl] = ($batches[$key]['groups'][$bgLbl] ?? 0) + 1;
+        $bagNo = bbms_display_bag_no((string)($pi['barcode'] ?? ''));
+        if ($bagNo !== '') {
+            $batches[$key]['bags'][] = $bagNo;
+        }
+    }
+    return array_values($batches);
+}
+
 function bbms_build_shift_chronological_log(array $summary): array
 {
     $rows = [];
@@ -3915,16 +3986,19 @@ function bbms_build_shift_chronological_log(array $summary): array
         $bg = $si['confirmed_blood_group'] ?: $si['initial_blood_group'];
         $bag = bbms_display_bag_no($si['barcode']) ?: '—';
         $isPurch = ($si['donor_type'] === 'External Purchase');
-        $lbl = $isPurch ? 'Purchase In' : 'Donation In';
+        $wasApprovedFromPending = !empty($si['approved_at']);
+        $lbl = $wasApprovedFromPending ? 'Approved → Ready' : ($isPurch ? 'Purchase In' : 'Donation In');
         $rows[] = [
-            'sort_dt' => $si['created_at'] ?: $si['collection_datetime'],
+            'sort_dt' => $wasApprovedFromPending ? $si['approved_at'] : ($si['created_at'] ?: $si['collection_datetime']),
             'type' => 'IN',
-            'badge_cls' => 'bg-primary-subtle text-primary border border-primary-subtle',
+            'badge_cls' => $wasApprovedFromPending
+                ? 'bg-success-subtle text-success border border-success-subtle'
+                : 'bg-primary-subtle text-primary border border-primary-subtle',
             'type_label' => $lbl,
             'ref' => $bag,
             'sub_ref' => $si['comp_short'] ?? 'WB',
             'party' => $si['source_name'],
-            'party_sub' => $isPurch ? 'Supplier Purchase' : ($si['linked_patient_name'] ? 'For: ' . $si['linked_patient_name'] : 'Donor Collection'),
+            'party_sub' => $wasApprovedFromPending ? 'Approved from Side/Pending Stock' : ($isPurch ? 'Supplier Purchase' : ($si['linked_patient_name'] ? 'For: ' . $si['linked_patient_name'] : 'Donor Collection')),
             'bag_detail' => format_blood_group($bg) . ' (' . ($si['comp_short'] ?? 'WB') . ') • Exp ' . format_date($si['expiry_date']),
             'donor' => $si['source_name'],
             'consumables' => '—',
@@ -3933,6 +4007,29 @@ function bbms_build_shift_chronological_log(array $summary): array
             'amount_due' => 0.0,
             'pay_mode' => $si['inventory_status'],
             'staff' => $si['staff_name'] ?? 'Staff',
+        ];
+    }
+
+    foreach ($summary['pending_in_rows'] ?? [] as $pi) {
+        $pBg = $pi['confirmed_blood_group'] ?: $pi['initial_blood_group'];
+        $pBag = bbms_display_bag_no($pi['barcode']) ?: '—';
+        $rows[] = [
+            'sort_dt' => $pi['pending_at'] ?: ($pi['created_at'] ?: $pi['collection_datetime']),
+            'type' => 'PEND',
+            'badge_cls' => 'bg-warning-subtle text-dark border border-warning',
+            'type_label' => 'Side / Pending',
+            'ref' => $pBag,
+            'sub_ref' => $pi['comp_short'] ?? 'WB',
+            'party' => $pi['source_name'],
+            'party_sub' => 'Side / Pending Stock (Not in Ready)',
+            'bag_detail' => format_blood_group($pBg) . ' (' . ($pi['comp_short'] ?? 'WB') . ') • Exp ' . format_date($pi['expiry_date']),
+            'donor' => $pi['source_name'],
+            'consumables' => '—',
+            'amount_total' => 0.0,
+            'amount_paid' => 0.0,
+            'amount_due' => 0.0,
+            'pay_mode' => 'Pending (' . ($pi['inventory_status'] ?: 'Hold') . ')',
+            'staff' => $pi['staff_name'] ?? 'Staff',
         ];
     }
 
