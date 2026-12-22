@@ -52,15 +52,37 @@ $entries = db_fetch_all(
     $params
 );
 
+$sumFee = 0.0;
 $sumReceived = 0.0;
+$sumCashReceived = 0.0;
+$sumOnlineReceived = 0.0;
 $sumDue = 0.0;
 $sumShare = 0.0;
 $sumDrShare = 0.0;
+$sumSharePaid = 0.0;
+$sumDrSharePaid = 0.0;
+$sumNetInHand = 0.0;
+$isHistAdmin = is_admin();
 foreach ($entries as $r) {
-    $sumReceived += (float)$r['received_amount'];
+    $feeR = ((float)$r['total_fee'] > 0) ? (float)$r['total_fee'] : ((float)$r['received_amount'] + (float)$r['due_amount']);
+    $recR = (float)$r['received_amount'];
+    $shR = (float)$r['share_amount'];
+    $dshR = (float)($r['dr_share_amount'] ?? 0);
+    $shPaidR = ((int)($r['share_paid'] ?? 0) === 1) ? $shR : 0.0;
+    $dshPaidR = ((int)($r['dr_share_paid'] ?? 0) === 1) ? $dshR : 0.0;
+    $sumFee += $feeR;
+    $sumReceived += $recR;
+    if (($r['payment_status'] ?? '') === 'Online') {
+        $sumOnlineReceived += $recR;
+    } else {
+        $sumCashReceived += $recR;
+    }
     $sumDue += (float)$r['due_amount'];
-    $sumShare += (float)$r['share_amount'];
-    $sumDrShare += (float)($r['dr_share_amount'] ?? 0);
+    $sumShare += $shR;
+    $sumDrShare += $dshR;
+    $sumSharePaid += $shPaidR;
+    $sumDrSharePaid += $dshPaidR;
+    $sumNetInHand += round($recR - $shPaidR - $dshPaidR, 2);
 }
 
 // Lab Expenses matching the selected date range (and text query if provided)
@@ -234,7 +256,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <th class="text-end">Dr Share</th>
                     <th class="text-end">Received</th>
                     <th class="text-end">Net (In Hand)</th>
-                    <th class="bbms-no-print text-center">Day Sheet</th>
+                    <?php if ($isHistAdmin): ?><th class="bbms-no-print text-center">Day Sheet</th><?php endif; ?>
                 </tr>
             </thead>
             <tbody>
@@ -285,15 +307,31 @@ include __DIR__ . '/../includes/layout_start.php';
                     $histNet = round((float)$r['received_amount'] - ($shStateHist === 1 ? (float)$r['share_amount'] : 0.0) - ($dshStateHist === 1 ? $drShVal : 0.0), 2);
                     ?>
                     <td class="text-end fw-bold text-success"><?= format_money($histNet) ?></td>
+                    <?php if ($isHistAdmin): ?>
                     <td class="bbms-no-print text-center">
                         <a href="<?= e(url('pages/lab_register.php?scope=day&date=' . urlencode($r['entry_date']))) ?>" class="btn btn-sm btn-outline-primary py-0 px-2">Open</a>
                     </td>
+                    <?php endif; ?>
                 </tr>
                 <?php endforeach; ?>
                 <?php if (empty($entries)): ?>
-                <tr><td colspan="15" class="text-center text-muted py-4">No lab entries match these search filters.</td></tr>
+                <tr><td colspan="<?= $isHistAdmin ? 15 : 14 ?>" class="text-center text-muted py-4">No lab entries match these search filters.</td></tr>
                 <?php endif; ?>
             </tbody>
+            <?php if (!empty($entries)): ?>
+            <tfoot class="table-light fw-bold">
+                <tr>
+                    <td colspan="8" class="text-end">Total (<?= count($entries) ?> Entries):</td>
+                    <td class="text-end"><?= format_money($sumFee) ?></td>
+                    <td class="text-end text-primary"><?= format_money($sumDue) ?></td>
+                    <td class="text-end text-danger"><?= format_money($sumShare) ?></td>
+                    <td class="text-end text-danger"><?= format_money($sumDrShare) ?></td>
+                    <td class="text-end text-success"><?= format_money($sumReceived) ?></td>
+                    <td class="text-end text-success fs-6"><?= format_money($sumNetInHand) ?></td>
+                    <?php if ($isHistAdmin): ?><td class="bbms-no-print"></td><?php endif; ?>
+                </tr>
+            </tfoot>
+            <?php endif; ?>
         </table>
     </div>
 </div>
@@ -314,7 +352,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <th class="text-center">Status</th>
                     <th class="text-end">Amount</th>
                     <th>Staff</th>
-                    <th class="bbms-no-print text-center">Day Sheet</th>
+                    <?php if ($isHistAdmin): ?><th class="bbms-no-print text-center">Day Sheet</th><?php endif; ?>
                 </tr>
             </thead>
             <tbody>
@@ -338,23 +376,64 @@ include __DIR__ . '/../includes/layout_start.php';
                     </td>
                     <td class="text-end fw-bold text-danger"><?= format_money($le['amount']) ?></td>
                     <td class="text-muted"><?= e($le['staff_name'] ?? 'Staff') ?></td>
+                    <?php if ($isHistAdmin): ?>
                     <td class="bbms-no-print text-center">
                         <a href="<?= e(url('pages/lab_register.php?scope=day&date=' . urlencode($le['expense_date']))) ?>" class="btn btn-sm btn-outline-primary py-0 px-2">Open</a>
                     </td>
+                    <?php endif; ?>
                 </tr>
                 <?php endforeach; ?>
                 <?php if (empty($labExpenses)): ?>
-                <tr><td colspan="7" class="text-center text-muted py-3">No lab expenses recorded for the selected date range.</td></tr>
+                <tr><td colspan="<?= $isHistAdmin ? 7 : 6 ?>" class="text-center text-muted py-3">No lab expenses recorded for the selected date range.</td></tr>
                 <?php endif; ?>
             </tbody>
             <?php if (!empty($labExpenses)): ?>
             <tfoot class="table-light fw-bold">
                 <tr>
                     <td colspan="4" class="text-end">Total Expense:</td>
-                    <td class="text-end text-danger"><?= format_money($sumExpTotal) ?></td>
-                    <td colspan="2"></td>
+                    <td class="text-end text-danger fs-6"><?= format_money($sumExpTotal) ?></td>
+                    <td colspan="<?= $isHistAdmin ? 2 : 1 ?>"></td>
                 </tr>
             </tfoot>
+            <?php endif; ?>
+        </table>
+    </div>
+</div>
+
+<?php
+$histFinalCash = round($sumCashReceived - $sumSharePaid - $sumDrSharePaid - $sumExpCash, 2);
+$histFinalOnline = round($sumOnlineReceived - $sumExpOnline, 2);
+?>
+<!-- Final Remaining Cash Summary -->
+<div class="bbms-card mt-3 border-success" id="labHistoryFinalCashCard">
+    <div class="bbms-card-header py-2 px-3 bg-success-subtle text-dark fw-bold">
+        <span><i class="bi bi-cash-coin text-success me-2"></i>Final Remaining Cash in Hand (بقایا نقد رقم)</span>
+    </div>
+    <div class="p-2 px-3">
+        <table class="table table-sm table-bordered mb-0 small">
+            <tr>
+                <td class="text-muted">Total Lab Received (Cash)</td>
+                <td class="text-end fw-bold text-success">+ <?= format_money($sumCashReceived) ?></td>
+            </tr>
+            <?php if ($sumSharePaid > 0 || $sumDrSharePaid > 0): ?>
+            <tr>
+                <td class="text-muted">Paid Shares (Ref + Dr)</td>
+                <td class="text-end fw-semibold text-danger">- <?= format_money($sumSharePaid + $sumDrSharePaid) ?></td>
+            </tr>
+            <?php endif; ?>
+            <tr>
+                <td class="text-muted">Lab Expenses (Cash)</td>
+                <td class="text-end fw-semibold text-danger">- <?= format_money($sumExpCash) ?></td>
+            </tr>
+            <tr class="table-success fw-bold border-top border-2">
+                <td class="fs-6">Final Cash in Hand (کیش ان ہینڈ)</td>
+                <td class="text-end fs-5 text-dark"><?= format_money($histFinalCash) ?></td>
+            </tr>
+            <?php if ($sumOnlineReceived > 0 || $sumExpOnline > 0): ?>
+            <tr class="table-info fw-semibold">
+                <td>Online Balance (آن لائن نیٹ)</td>
+                <td class="text-end text-info-emphasis"><?= format_money($histFinalOnline) ?></td>
+            </tr>
             <?php endif; ?>
         </table>
     </div>

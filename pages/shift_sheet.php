@@ -101,6 +101,14 @@ if ($isAutoBlockMode) {
     $rangeSnaps = bbms_resolve_window_stock_snaps($stockNow, null, null, $rangeSummary['group_movement'] ?? [], $effectiveRangeUntil);
     $runningSnap = $rangeSnaps['open'];
 
+    $consumableItems = bbms_get_consumables();
+    $rangeConsMov = bbms_get_consumables_window_summary($consumableItems, $rangeSummary['consumable_movements'] ?? [], $effectiveRangeUntil);
+    $runningCons = [];
+    foreach ($consumableItems as $ci) {
+        $cid = (int)$ci['id'];
+        $runningCons[$cid] = (int)($rangeConsMov[$cid]['open'] ?? $ci['quantity']);
+    }
+
     foreach ($blockDefs as $def) {
         if ($def['since'] > $nowStr) {
             continue;
@@ -122,6 +130,17 @@ if ($isAutoBlockMode) {
         $bClose['ffp'] = max(0, (int)($bOpen['ffp'] ?? 0) + (int)($bGm['FFP']['in'] ?? 0) - (int)($bGm['FFP']['out'] ?? 0) - (int)($bGm['FFP']['discard'] ?? 0));
         $bClose['total_ready'] = $sumReady + $bClose['ffp'];
         $runningSnap = $bClose;
+
+        // Chain consumables Opening -> Closing across blocks
+        $bConsOpen = $runningCons;
+        $bConsClose = $runningCons;
+        foreach ($bSum['consumable_movements'] ?? [] as $cm) {
+            $cid = (int)$cm['consumable_id'];
+            if (isset($bConsClose[$cid])) {
+                $bConsClose[$cid] = max(0, $bConsClose[$cid] + (int)$cm['qty_change']);
+            }
+        }
+        $runningCons = $bConsClose;
 
         $staffSet = [];
         foreach ($bLog as $lr) {
@@ -155,6 +174,8 @@ if ($isAutoBlockMode) {
             'log' => $bLog,
             'open' => $bOpen,
             'close' => $bClose,
+            'cons_open' => $bConsOpen,
+            'cons_close' => $bConsClose,
             'staff' => $staffList,
         ];
     }
@@ -177,7 +198,6 @@ if ($isAutoBlockMode) {
     $closeSnap = $runningSnap;
     $matchedShifts = [];
     $chronologicalRows = [];
-    $consumableItems = [];
     $consShiftMov = [];
     $lt = [];
     $netBankBalance = round((float)$totals['bank_in'] - (float)$totals['bank_refund'] - (float)$totals['bank_out'], 2);
@@ -453,6 +473,21 @@ include __DIR__ . '/../includes/layout_start.php';
                         <td><?= (int)($bOpen['ffp'] ?? 0) ?></td>
                         <td class="table-secondary"><?= (int)($bOpen['total_ready'] ?? 0) ?></td>
                     </tr>
+                    <?php if (!empty($consumableItems)): ?>
+                    <tr style="font-size:0.78rem;">
+                        <td colspan="<?= count(get_blood_groups()) + 3 ?>" class="text-start py-1 px-2 bg-light-subtle">
+                            <strong class="me-2 text-primary-emphasis"><i class="bi bi-box2-heart me-1"></i>Opening Consumables:</strong>
+                            <?php foreach ($consumableItems as $ci):
+                                $cid = (int)$ci['id'];
+                                $cVal = (int)($blk['cons_open'][$cid] ?? 0);
+                            ?>
+                            <span class="badge bg-white text-dark border me-1 mb-1 fw-normal">
+                                <?= e(str_replace(' Kit', '', $ci['item_name'])) ?>: <strong><?= $cVal ?></strong>
+                            </span>
+                            <?php endforeach; ?>
+                        </td>
+                    </tr>
+                    <?php endif; ?>
                     <?php if (!empty($bPendBatches)): ?>
                     <tr class="table-warning" style="font-size:0.9rem;">
                         <td colspan="<?= count(get_blood_groups()) + 3 ?>" class="text-start py-2 px-3">
@@ -517,16 +552,39 @@ include __DIR__ . '/../includes/layout_start.php';
         <div class="px-2 py-1 text-muted small fst-italic border-top">No entries in this block — stock carried forward unchanged.</div>
         <?php endif; ?>
 
-        <!-- BOTTOM: Single-line Closing Stock + Conditional Pending/Side Stock -->
+        <!-- BOTTOM: Closing Stock (matching Opening Stock columns & header) + Consumables + Conditional Pending -->
         <div class="table-responsive border-top">
             <table class="table table-sm table-bordered text-center align-middle mb-0 small" data-no-sort="1">
+                <thead class="table-light">
+                    <tr>
+                        <th class="text-start" style="width:155px;">Stock</th>
+                        <?php foreach (get_blood_groups() as $bg): ?><th class="text-danger"><?= e(format_blood_group($bg)) ?></th><?php endforeach; ?>
+                        <th class="text-info-emphasis">FFP</th>
+                        <th>Total</th>
+                    </tr>
+                </thead>
                 <tbody>
                     <tr class="table-success fw-bold">
-                        <td class="text-start" style="width:155px;">Closing Stock</td>
+                        <td class="text-start">Closing Stock</td>
                         <?php foreach (get_blood_groups() as $bg): ?><td><?= (int)($bClose['groups'][$bg] ?? 0) ?></td><?php endforeach; ?>
                         <td><?= (int)($bClose['ffp'] ?? 0) ?></td>
                         <td><?= (int)($bClose['total_ready'] ?? 0) ?></td>
                     </tr>
+                    <?php if (!empty($consumableItems)): ?>
+                    <tr style="font-size:0.78rem;">
+                        <td colspan="<?= count(get_blood_groups()) + 3 ?>" class="text-start py-1 px-2 bg-light-subtle">
+                            <strong class="me-2 text-success-emphasis"><i class="bi bi-box2-heart me-1"></i>Closing Consumables:</strong>
+                            <?php foreach ($consumableItems as $ci):
+                                $cid = (int)$ci['id'];
+                                $cVal = (int)($blk['cons_close'][$cid] ?? 0);
+                            ?>
+                            <span class="badge bg-white text-dark border me-1 mb-1 fw-normal">
+                                <?= e(str_replace(' Kit', '', $ci['item_name'])) ?>: <strong><?= $cVal ?></strong>
+                            </span>
+                            <?php endforeach; ?>
+                        </td>
+                    </tr>
+                    <?php endif; ?>
                     <?php if (!empty($bPendBatches)): ?>
                     <tr class="table-warning" style="font-size:0.86rem;">
                         <td colspan="<?= count(get_blood_groups()) + 3 ?>" class="text-start py-1 px-3">
@@ -552,10 +610,10 @@ include __DIR__ . '/../includes/layout_start.php';
             <span><strong>Block Summary:</strong> Ready Close <strong><?= (int)($bClose['total_ready'] ?? 0) ?></strong></span>
             <span>
                 Billed: <strong><?= format_money($bTot['sales_billed']) ?></strong> &bull;
-                Cash In: <strong class="text-success"><?= format_money($bTot['cash_in']) ?></strong> &bull;
+                Due: <strong class="text-primary"><?= format_money($bTot['receivable_due']) ?></strong> &bull;
                 Online/Bank: <strong class="text-info-emphasis"><?= format_money($bNetBank) ?></strong> &bull;
                 Cash Out: <strong class="text-danger"><?= format_money((float)$bTot['cash_out'] + (float)$bTot['cash_refund']) ?></strong> &bull;
-                Due: <strong class="text-primary"><?= format_money($bTot['receivable_due']) ?></strong>
+                <span class="badge bg-success-subtle text-success border border-success-subtle px-2 py-1">Cash In: <strong><?= format_money($bTot['cash_in']) ?></strong></span>
             </span>
         </div>
     </div>
