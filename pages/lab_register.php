@@ -185,7 +185,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $slipNo = (string)(((int)($maxRow['mx'] ?? 0)) + 1);
             }
 
-            $linkShiftId = $openShift ? (int)$openShift['id'] : null;
+            $linkShiftId = ($entryDate === $todayStr && $openShift) ? (int)$openShift['id'] : null;
             $entryDt = ($entryDate === $todayStr) ? date('Y-m-d H:i:s') : ($entryDate . ' ' . date('H:i:s'));
             $id = db_insert(
                 "INSERT INTO lab_test_entries
@@ -408,7 +408,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($amt <= 0) {
                 throw new RuntimeException('Please enter Lab Expense amount greater than 0.');
             }
-            $linkShiftId = $openShift ? (int)$openShift['id'] : null;
+            $linkShiftId = ($expDate === $todayStr && $openShift) ? (int)$openShift['id'] : null;
             $expDt = ($expDate === $todayStr) ? date('Y-m-d H:i:s') : ($expDate . ' ' . date('H:i:s'));
             $expId = db_insert(
                 "INSERT INTO lab_expenses (expense_date, expense_datetime, shift_id, description, amount, payment_status, created_by)

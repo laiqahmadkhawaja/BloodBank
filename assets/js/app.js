@@ -1042,6 +1042,26 @@
         }
     }
 
+    /**
+     * Try native Web Share API with files on mobile devices.
+     * Returns 'shared' on success, 'aborted' if user cancelled, or 'fallback' if unsupported/failed (e.g. desktop Edge UWP dialog bug).
+     */
+    async function tryNativeShareFile(file, title, text) {
+        const isMobileDevice = /Android|iPhone|iPad|iPod|Mobi/i.test(navigator.userAgent || '');
+        if (!isMobileDevice) {
+            return 'fallback';
+        }
+        if (!navigator.share || !navigator.canShare || !navigator.canShare({ files: [file] })) {
+            return 'fallback';
+        }
+        try {
+            await navigator.share({ files: [file], title: title, text: text });
+            return 'shared';
+        } catch (err) {
+            return (err && err.name === 'AbortError') ? 'aborted' : 'fallback';
+        }
+    }
+
     document.addEventListener('click', async function (e) {
         const dlBtn = e.target.closest('[data-doc-download]');
         if (dlBtn) {
@@ -1069,16 +1089,16 @@
             try {
                 const res = await generateDocumentPdf(waBtn);
                 const file = new File([res.blob], res.filename, { type: res.isPdf ? 'application/pdf' : 'text/html' });
-                if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
-                    await navigator.share({ files: [file], title: title, text: text }).catch(function () {});
+                const shareStatus = await tryNativeShareFile(file, title, text);
+                if (shareStatus === 'shared' || shareStatus === 'aborted') {
                     return;
                 }
-                // Desktop / browser without Web Share File support: download PDF & open WhatsApp so staff can drop the PDF directly
+                // Desktop / fallback: download PDF & open WhatsApp so staff can drop/attach the PDF directly
                 triggerBlobDownload(res.blob, res.filename);
                 copyTextQuiet(text);
                 if (waUrl) window.open(waUrl, '_blank', 'noopener');
                 if (window.bbmsToast) {
-                    window.bbmsToast('success', 'PDF downloaded (' + res.filename + '). Attach it in the opened WhatsApp chat!');
+                    window.bbmsToast('success', 'PDF downloaded (' + res.filename + '). Attach it in WhatsApp!');
                 }
             } catch (err) {
                 if (waUrl) window.open(waUrl, '_blank', 'noopener');
@@ -1100,23 +1120,24 @@
                 try {
                     const res = await generateDocumentPdf(shareBtn);
                     const file = new File([res.blob], res.filename, { type: res.isPdf ? 'application/pdf' : 'text/html' });
-                    if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
-                        await navigator.share({ files: [file], title: title, text: text }).catch(function () {});
+                    const shareStatus = await tryNativeShareFile(file, title, text);
+                    if (shareStatus === 'shared' || shareStatus === 'aborted') {
                         return;
                     }
                     triggerBlobDownload(res.blob, res.filename);
                     copyTextQuiet(text);
                     if (window.bbmsToast) {
-                        window.bbmsToast('success', 'Downloaded ' + res.filename + ' and copied caption — ready to share on WhatsApp!');
+                        window.bbmsToast('success', 'Downloaded ' + res.filename + ' and copied summary — attach/drop to share!');
                     }
                     return;
-                } catch (_) {
-                    // Fall through to text share below
+                } catch (err) {
+                    if (window.bbmsToast) window.bbmsToast('warning', 'PDF fallback: ' + (err && err.message ? err.message : 'error'));
                 } finally {
                     setBtnBusy(shareBtn, false);
                 }
             }
-            if (navigator.share) {
+            const isMobileDevice = /Android|iPhone|iPad|iPod|Mobi/i.test(navigator.userAgent || '');
+            if (isMobileDevice && navigator.share) {
                 navigator.share({ title: title, text: text }).catch(function () {});
                 return;
             }
