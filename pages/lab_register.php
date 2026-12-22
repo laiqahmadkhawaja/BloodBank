@@ -23,10 +23,15 @@ if ($shiftIdParam > 0) {
     $selectedShift = $openShift;
 }
 
+$labLocksRaw = setting('lab_locked_dates_json', []);
+$labLockedDates = is_array($labLocksRaw) ? $labLocksRaw : (json_decode((string)$labLocksRaw, true) ?: []);
+$labLockInfo = $labLockedDates[$viewDate] ?? null;
+$isLabDateLocked = is_array($labLockInfo);
+
 $useShiftScope = ($selectedShift !== null && $scopeParam !== 'day');
 $isShiftClosed = ($useShiftScope && ($selectedShift['status'] ?? '') === 'Closed');
-$adminUnlocked = ($isShiftClosed && is_admin() && (($_GET['admin_unlock'] ?? '') === '1'));
-$isClosedShiftReadOnly = ($isShiftClosed && !$adminUnlocked);
+$adminUnlocked = (($isShiftClosed || $isLabDateLocked) && is_admin() && (($_GET['admin_unlock'] ?? '') === '1'));
+$isClosedShiftReadOnly = (($isShiftClosed || $isLabDateLocked) && !$adminUnlocked);
 $sinceDt = $useShiftScope ? (string)$selectedShift['started_at'] : null;
 $untilDt = ($useShiftScope && !empty($selectedShift['ended_at'])) ? (string)$selectedShift['ended_at'] : null;
 $scopeShiftId = $useShiftScope ? (int)$selectedShift['id'] : null;
@@ -40,7 +45,55 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $backUrl = 'pages/lab_register.php?date=' . urlencode($retDate) . '&scope=' . urlencode($retScope) . ($retShiftId > 0 ? '&shift_id=' . $retShiftId : '');
 
     try {
-        if ($action === 'start_lab_shift') {
+        $mutatingActions = ['add_lab_entry', 'edit_lab_entry', 'void_lab_entry', 'add_lab_expense', 'edit_lab_expense', 'void_lab_expense'];
+        if (in_array($action, $mutatingActions, true) && !is_admin()) {
+            $chkDate = bbms_parse_date((string)($_POST['entry_date'] ?? $_POST['expense_date'] ?? $retDate), $retDate) ?: $retDate;
+            if (!empty($labLockedDates[$chkDate])) {
+                throw new RuntimeException('Lab Sheet for ' . format_date($chkDate) . ' is LOCKED. Contact Admin to unlock.');
+            }
+        }
+        if ($action === 'lock_lab_sheet') {
+            $lockDate = bbms_parse_date((string)($_POST['lock_date'] ?? $retDate), $retDate) ?: $retDate;
+            $lockSum = bbms_lab_get_summary($lockDate, null, null, null);
+            $ltLock = $lockSum['totals'] ?? [];
+            $labLockedDates[$lockDate] = [
+                'locked_by' => (string)(current_user()['full_name'] ?? 'Staff'),
+                'locked_by_id' => $uid,
+                'locked_at' => date('Y-m-d H:i:s'),
+                'entry_count' => (int)($ltLock['entry_count'] ?? 0),
+                'cash_received' => round((float)($ltLock['cash_received'] ?? 0), 2),
+                'expense_total' => round((float)($ltLock['expense_total'] ?? 0), 2),
+                'final_cash' => round((float)($ltLock['final_amount'] ?? 0), 2),
+                'online_net' => round((float)($ltLock['online_net'] ?? 0), 2),
+            ];
+            $lockJson = json_encode($labLockedDates, JSON_UNESCAPED_UNICODE);
+            $lkExists = db_fetch_val("SELECT id FROM system_settings WHERE setting_key = 'lab_locked_dates_json' LIMIT 1");
+            if ($lkExists) {
+                db_exec("UPDATE system_settings SET setting_value = ?, value_type = 'json', is_deleted = 0 WHERE setting_key = 'lab_locked_dates_json'", [$lockJson], 's');
+            } else {
+                db_exec(
+                    "INSERT INTO system_settings (setting_group, setting_key, setting_value, value_type, label, description)
+                     VALUES ('laboratory', 'lab_locked_dates_json', ?, 'json', 'Locked Lab Sheets', 'Per-date locked Lab register sheets')",
+                    [$lockJson]
+                );
+            }
+            load_settings(true);
+            audit_log('LAB_SHEET_LOCKED', 'laboratory', null, $lockDate, null, $labLockedDates[$lockDate]);
+            set_flash('success', 'Lab Sheet for ' . format_date($lockDate) . ' is now LOCKED (Final Cash in Hand: ' . format_money($ltLock['final_amount'] ?? 0) . ').');
+            redirect('pages/lab_register.php?scope=day&date=' . urlencode($lockDate));
+        } elseif ($action === 'unlock_lab_sheet') {
+            if (!is_admin()) {
+                throw new RuntimeException('Only Admin can unlock a locked Lab Sheet.');
+            }
+            $unlockDate = bbms_parse_date((string)($_POST['lock_date'] ?? $retDate), $retDate) ?: $retDate;
+            unset($labLockedDates[$unlockDate]);
+            $lockJson = json_encode($labLockedDates, JSON_UNESCAPED_UNICODE);
+            db_exec("UPDATE system_settings SET setting_value = ?, value_type = 'json', is_deleted = 0 WHERE setting_key = 'lab_locked_dates_json'", [$lockJson], 's');
+            load_settings(true);
+            audit_log('LAB_SHEET_UNLOCKED', 'laboratory', null, $unlockDate, null, ['unlocked_by' => current_user()['full_name'] ?? 'Admin']);
+            set_flash('info', 'Lab Sheet for ' . format_date($unlockDate) . ' has been unlocked by Admin.');
+            redirect('pages/lab_register.php?scope=day&date=' . urlencode($unlockDate));
+        } elseif ($action === 'start_lab_shift') {
             $opName = (string)(current_user()['full_name'] ?? 'Lab Operator');
             $openAmt = max(0.0, (float)($_POST['opening_cash'] ?? 0));
             $newShiftId = bbms_start_daily_shift($uid, $opName, $openAmt, 'Started from Lab Register', '');
@@ -1071,6 +1124,32 @@ include __DIR__ . '/../includes/layout_start.php';
                     </tr>
                     <?php endif; ?>
                 </table>
+                <div class="mt-2 pt-2 border-top d-flex justify-content-between align-items-center flex-wrap gap-2 bbms-no-print">
+                    <?php if ($isLabDateLocked): ?>
+                        <div class="small text-success fw-semibold">
+                            <i class="bi bi-lock-fill me-1"></i>Sheet LOCKED by <strong><?= e($labLockInfo['locked_by'] ?? 'Staff') ?></strong>
+                            <span class="text-muted fw-normal">(<?= e(format_datetime($labLockInfo['locked_at'] ?? '')) ?>)</span>
+                        </div>
+                        <?php if (is_admin()): ?>
+                        <form method="post" class="d-inline" onsubmit="return confirm('Unlock Lab Sheet for <?= e(format_date($viewDate)) ?>?');">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="action" value="unlock_lab_sheet">
+                            <input type="hidden" name="lock_date" value="<?= e($viewDate) ?>">
+                            <input type="hidden" name="ret_date" value="<?= e($viewDate) ?>">
+                            <button type="submit" class="btn btn-sm btn-outline-warning text-dark fw-semibold"><i class="bi bi-unlock me-1"></i>Unlock Sheet (Admin)</button>
+                        </form>
+                        <?php endif; ?>
+                    <?php else: ?>
+                        <span class="small text-muted"><i class="bi bi-shield-check me-1"></i>Verify cash in hand, print, then lock sheet:</span>
+                        <form method="post" class="d-inline" onsubmit="return confirm('Lock Lab Sheet for <?= e(format_date($viewDate)) ?>?\n\nEntries: <?= (int)($lt['entry_count'] ?? 0) ?>\nTotal Expense: <?= e(format_money($lt['expense_total'] ?? 0)) ?>\nFinal Cash in Hand: <?= e(format_money($lt['final_amount'] ?? 0)) ?>\n\nAfter locking, staff cannot edit or delete entries on this date.');">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="action" value="lock_lab_sheet">
+                            <input type="hidden" name="lock_date" value="<?= e($viewDate) ?>">
+                            <input type="hidden" name="ret_date" value="<?= e($viewDate) ?>">
+                            <button type="submit" class="btn btn-sm btn-danger fw-semibold"><i class="bi bi-lock-fill me-1"></i>Lock Sheet (شیٹ لاک کریں)</button>
+                        </form>
+                    <?php endif; ?>
+                </div>
             </div>
         </div>
     </div>

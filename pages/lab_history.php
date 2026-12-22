@@ -63,6 +63,48 @@ foreach ($entries as $r) {
     $sumDrShare += (float)($r['dr_share_amount'] ?? 0);
 }
 
+// Lab Expenses matching the selected date range (and text query if provided)
+$expWhere = ["le.is_deleted = 0"];
+$expParams = [];
+if ($fromDate !== '') {
+    $expWhere[] = "le.expense_date >= ?";
+    $expParams[] = $fromDate;
+}
+if ($toDate !== '') {
+    $expWhere[] = "le.expense_date >= '1970-01-01' AND le.expense_date <= ?";
+    $expParams[] = $toDate;
+}
+if ($qFilter !== '') {
+    $expWhere[] = "le.description LIKE ?";
+    $expParams[] = '%' . $qFilter . '%';
+}
+$expWhereSql = implode(' AND ', $expWhere);
+$labExpenses = db_fetch_all(
+    "SELECT le.*, COALESCE(u.full_name, 'Staff') AS staff_name
+     FROM lab_expenses le
+     LEFT JOIN users u ON u.id = le.created_by
+     WHERE {$expWhereSql}
+     ORDER BY le.expense_date DESC, le.id DESC
+     LIMIT 300",
+    $expParams
+);
+$sumExpTotal = 0.0;
+$sumExpCash = 0.0;
+$sumExpOnline = 0.0;
+$sumExpDue = 0.0;
+foreach ($labExpenses as $le) {
+    $ea = (float)$le['amount'];
+    $es = (string)($le['payment_status'] ?? 'Paid');
+    $sumExpTotal += $ea;
+    if ($es === 'Due') {
+        $sumExpDue += $ea;
+    } elseif ($es === 'Online') {
+        $sumExpOnline += $ea;
+    } elseif ($es !== 'Settled') {
+        $sumExpCash += $ea;
+    }
+}
+
 $page_title = 'Lab History & Search (' . count($entries) . ' Entries)';
 $page_subtitle = 'لیب ہسٹری اور سرچ — Search previous Lab entries by Date range, Patient Name, or Slip No';
 $breadcrumbs = [
@@ -134,29 +176,36 @@ include __DIR__ . '/../includes/layout_start.php';
 
 <!-- Summary Strip -->
 <div class="row g-2 mb-3">
-    <div class="col-6 col-md-3">
+    <div class="col-6 col-md">
         <div class="bbms-stat-card p-2 px-3">
             <div class="small text-muted">Matching Entries</div>
             <div class="fs-5 fw-bold text-dark"><?= count($entries) ?></div>
         </div>
     </div>
-    <div class="col-6 col-md-3">
+    <div class="col-6 col-md">
         <div class="bbms-stat-card p-2 px-3 border-success-subtle">
             <div class="small text-muted">Received Amount</div>
             <div class="fs-5 fw-bold text-success"><?= format_money($sumReceived) ?></div>
         </div>
     </div>
-    <div class="col-6 col-md-3">
+    <div class="col-6 col-md">
         <div class="bbms-stat-card p-2 px-3 border-primary-subtle">
             <div class="small text-muted">Due (لینے ہیں)</div>
             <div class="fs-5 fw-bold text-primary"><?= format_money($sumDue) ?></div>
         </div>
     </div>
-    <div class="col-6 col-md-3">
+    <div class="col-6 col-md">
         <div class="bbms-stat-card p-2 px-3 border-danger-subtle">
             <div class="small text-muted">Ref / Dr Shares (دینے ہیں)</div>
             <div class="fs-5 fw-bold text-danger"><?= format_money($sumShare + $sumDrShare) ?></div>
             <div class="text-muted" style="font-size:0.72rem;">Ref: <?= format_money($sumShare) ?> | Dr: <?= format_money($sumDrShare) ?></div>
+        </div>
+    </div>
+    <div class="col-6 col-md">
+        <div class="bbms-stat-card p-2 px-3 border-warning-subtle">
+            <div class="small text-muted">Lab Expenses (خرچہ)</div>
+            <div class="fs-5 fw-bold text-danger"><?= format_money($sumExpTotal) ?></div>
+            <div class="text-muted" style="font-size:0.72rem;">Cash: <?= format_money($sumExpCash) ?><?= $sumExpOnline > 0 ? ' | Onl: ' . format_money($sumExpOnline) : '' ?><?= $sumExpDue > 0 ? ' | Due: ' . format_money($sumExpDue) : '' ?></div>
         </div>
     </div>
 </div>
@@ -245,6 +294,68 @@ include __DIR__ . '/../includes/layout_start.php';
                 <tr><td colspan="15" class="text-center text-muted py-4">No lab entries match these search filters.</td></tr>
                 <?php endif; ?>
             </tbody>
+        </table>
+    </div>
+</div>
+
+<!-- Lab Expenses History -->
+<div class="bbms-card mt-3" id="labHistoryExpensesCard">
+    <div class="bbms-card-header py-2 px-3">
+        <span class="fw-bold"><i class="bi bi-wallet2 text-danger me-2"></i>Lab Expenses (لیب خرچہ)</span>
+        <span class="badge bg-danger"><?= count($labExpenses) ?> <?= count($labExpenses) === 1 ? 'Expense' : 'Expenses' ?></span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm table-bordered table-hover align-middle mb-0 small" id="labHistoryExpensesTable">
+            <thead class="table-light">
+                <tr>
+                    <th style="width:36px;">#</th>
+                    <th>Date</th>
+                    <th>Description</th>
+                    <th class="text-center">Status</th>
+                    <th class="text-end">Amount</th>
+                    <th>Staff</th>
+                    <th class="bbms-no-print text-center">Day Sheet</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php foreach ($labExpenses as $ei => $le):
+                    $leStat = (string)($le['payment_status'] ?? 'Paid');
+                ?>
+                <tr>
+                    <td class="text-muted"><?= $ei + 1 ?></td>
+                    <td class="text-nowrap"><?= e(format_date($le['expense_date'])) ?></td>
+                    <td class="fw-semibold"><?= e($le['description']) ?></td>
+                    <td class="text-center">
+                        <?php if ($leStat === 'Due'): ?>
+                            <span class="badge bg-warning-subtle text-dark border border-warning">Due</span>
+                        <?php elseif ($leStat === 'Online'): ?>
+                            <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">Online</span>
+                        <?php elseif ($leStat === 'Settled'): ?>
+                            <span class="badge bg-secondary-subtle text-dark border">Settled</span>
+                        <?php else: ?>
+                            <span class="badge bg-success-subtle text-success">Paid</span>
+                        <?php endif; ?>
+                    </td>
+                    <td class="text-end fw-bold text-danger"><?= format_money($le['amount']) ?></td>
+                    <td class="text-muted"><?= e($le['staff_name'] ?? 'Staff') ?></td>
+                    <td class="bbms-no-print text-center">
+                        <a href="<?= e(url('pages/lab_register.php?scope=day&date=' . urlencode($le['expense_date']))) ?>" class="btn btn-sm btn-outline-primary py-0 px-2">Open</a>
+                    </td>
+                </tr>
+                <?php endforeach; ?>
+                <?php if (empty($labExpenses)): ?>
+                <tr><td colspan="7" class="text-center text-muted py-3">No lab expenses recorded for the selected date range.</td></tr>
+                <?php endif; ?>
+            </tbody>
+            <?php if (!empty($labExpenses)): ?>
+            <tfoot class="table-light fw-bold">
+                <tr>
+                    <td colspan="4" class="text-end">Total Expense:</td>
+                    <td class="text-end text-danger"><?= format_money($sumExpTotal) ?></td>
+                    <td colspan="2"></td>
+                </tr>
+            </tfoot>
+            <?php endif; ?>
         </table>
     </div>
 </div>
