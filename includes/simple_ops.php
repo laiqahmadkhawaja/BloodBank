@@ -3527,10 +3527,12 @@ function bbms_get_daily_working_summary(
     $dscSql = "SELECT im.id AS movement_id, im.blood_unit_id, im.from_status, im.transaction_at, im.reason, im.reference_code,
                       bu.barcode, COALESCE(NULLIF(bu.confirmed_blood_group,''), bu.initial_blood_group) AS blood_group,
                       bc.code AS comp_code, bc.short_code AS comp_short,
+                      COALESCE(d.full_name, '') AS donor_name,
                       COALESCE(u.full_name, 'Staff') AS staff_name
                FROM inventory_movements im
                INNER JOIN blood_units bu ON bu.id = im.blood_unit_id
                INNER JOIN blood_components bc ON bc.id = bu.component_id
+               LEFT JOIN donors d ON d.id = bu.donor_id
                LEFT JOIN users u ON u.id = im.user_id
                WHERE bu.is_deleted = 0
                  AND im.to_status = 'Discarded'
@@ -3721,6 +3723,11 @@ function bbms_get_daily_working_summary(
         'cash_refund' => 0.0,
         'bank_refund' => 0.0,
         'receivable_due' => 0.0,
+        'due_received' => 0.0,
+        'due_received_cash' => 0.0,
+        'due_received_bank' => 0.0,
+        'sale_cash_in' => 0.0,
+        'sale_bank_in' => 0.0,
         'cash_out' => 0.0,
         'bank_out' => 0.0,
         'payable_due' => 0.0,
@@ -3816,6 +3823,14 @@ function bbms_get_daily_working_summary(
         }
     }
 
+    $windowIssueIds = [];
+    foreach ($stockOutRows as $so) {
+        $windowIssueIds[(int)$so['issue_id']] = true;
+    }
+    foreach ($directBleedRows as $dbRow) {
+        $windowIssueIds[(int)$dbRow['issue_id']] = true;
+    }
+
     foreach ($paymentRows as $py) {
         $amt = (float)$py['amount'];
         $isCash = (strtolower(trim((string)$py['payment_method'])) === 'cash');
@@ -3826,13 +3841,25 @@ function bbms_get_daily_working_summary(
                 $totals['bank_refund'] += $amt;
             }
         } else {
+            $pyIssueId = (int)($py['issue_id'] ?? 0);
+            $isDueCollection = ($pyIssueId <= 0 || !isset($windowIssueIds[$pyIssueId]));
             if ($isCash) {
                 $totals['cash_in'] += $amt;
+                if ($isDueCollection) {
+                    $totals['due_received'] += $amt;
+                    $totals['due_received_cash'] += $amt;
+                }
             } else {
                 $totals['bank_in'] += $amt;
+                if ($isDueCollection) {
+                    $totals['due_received'] += $amt;
+                    $totals['due_received_bank'] += $amt;
+                }
             }
         }
     }
+    $totals['sale_cash_in'] = round(max(0.0, $totals['cash_in'] - $totals['due_received_cash']), 2);
+    $totals['sale_bank_in'] = round(max(0.0, $totals['bank_in'] - $totals['due_received_bank']), 2);
 
     foreach ($receivableDueRows as $rd) {
         $totals['receivable_due'] += (float)$rd['balance_amount'];
@@ -4043,6 +4070,77 @@ function bbms_group_pending_by_supplier(array $pendingRows): array
     return array_values($batches);
 }
 
+function bbms_comp_full_label(?string $shortCode): string
+{
+    $c = strtoupper(trim((string)$shortCode));
+    return match ($c) {
+        '', 'WB' => 'Whole Blood',
+        'FFP' => 'FFP',
+        'PCV', 'PRBC', 'RCC' => 'PCV',
+        'PLT', 'PC' => 'Platelets',
+        default => trim((string)$shortCode) ?: 'Whole Blood',
+    };
+}
+
+/**
+ * Parse raw grouped bags string ("barcode (BG COMP), ...") into Group-first summary + Bag # list.
+ */
+function bbms_format_group_bag_structured(?string $rawList): array
+{
+    $rawList = trim((string)$rawList);
+    if ($rawList === '') {
+        return ['group_display' => '—', 'bag_display' => ''];
+    }
+    $parts = array_filter(array_map('trim', explode(',', $rawList)));
+    $groupsCount = [];
+    $bagNos = [];
+    foreach ($parts as $p) {
+        if (preg_match('/^([^\s(]+)\s*\((.+?)\)$/', $p, $m)) {
+            $rawBag = trim($m[1]);
+            $inner = trim($m[2]);
+            $compShort = 'WB';
+            $bgRaw = $inner;
+            if (preg_match('/^(.+?)\s+([A-Za-z0-9-]+)$/', $inner, $im)) {
+                $bgRaw = trim($im[1]);
+                $compShort = trim($im[2]);
+            }
+            $bgFmt = ($bgRaw === 'FFP') ? 'FFP' : format_blood_group($bgRaw);
+            $compLbl = bbms_comp_full_label($compShort);
+            $gKey = $bgFmt . '|' . $compLbl;
+            $groupsCount[$gKey] = ($groupsCount[$gKey] ?? 0) + 1;
+            $dispBag = bbms_display_bag_no($rawBag);
+            $bagNos[] = $dispBag !== '' ? $dispBag : 'No Bag #';
+        } else {
+            $dispBag = bbms_display_bag_no($p);
+            if ($dispBag !== '') {
+                $bagNos[] = $dispBag;
+            }
+        }
+    }
+    $groupLabels = [];
+    foreach ($groupsCount as $gKey => $cnt) {
+        [$gBg, $gComp] = explode('|', $gKey);
+        $groupLabels[] = $gBg . ' (' . $cnt . ' ' . $gComp . ')';
+    }
+    $noBagCount = 0;
+    $realBags = [];
+    foreach ($bagNos as $bn) {
+        if ($bn === 'No Bag #') {
+            $noBagCount++;
+        } else {
+            $realBags[] = $bn;
+        }
+    }
+    $cleanBags = $realBags;
+    if ($noBagCount > 0) {
+        $cleanBags[] = $noBagCount > 1 ? "No Bag # x{$noBagCount}" : 'No Bag #';
+    }
+    return [
+        'group_display' => !empty($groupLabels) ? implode(', ', $groupLabels) : bbms_format_bags_list($rawList),
+        'bag_display' => !empty($cleanBags) ? 'Bag #: ' . implode(', ', $cleanBags) : '',
+    ];
+}
+
 function bbms_build_shift_chronological_log(array $summary): array
 {
     $rows = [];
@@ -4098,6 +4196,7 @@ function bbms_build_shift_chronological_log(array $summary): array
         $tot = (float)$so['total_amount'];
         $paid = (float)$so['paid_amount'];
         $due = (float)$so['balance_amount'];
+        $parsedBags = bbms_format_group_bag_structured($so['bags_list'] ?? '');
         $rows[] = [
             'sort_dt' => $so['issue_datetime'],
             'type' => 'OUT',
@@ -4108,6 +4207,8 @@ function bbms_build_shift_chronological_log(array $summary): array
             'party' => $so['patient_name'],
             'party_sub' => $so['hospital_name'] . ($so['received_by'] ? ' • Recv: ' . $so['received_by'] : ''),
             'bag_detail' => bbms_format_bags_list($so['bags_list'] ?? ''),
+            'group_display' => $parsedBags['group_display'],
+            'bag_display' => $parsedBags['bag_display'],
             'donor' => $so['donor_names'] ?: '—',
             'consumables' => $consTxt !== '' ? $consTxt : '—',
             'amount_total' => $tot,
@@ -4124,6 +4225,7 @@ function bbms_build_shift_chronological_log(array $summary): array
         $tot = (float)$dbRow['total_amount'];
         $paid = (float)$dbRow['paid_amount'];
         $due = (float)$dbRow['balance_amount'];
+        $parsedBags = bbms_format_group_bag_structured($dbRow['bags_list'] ?? '');
         $rows[] = [
             'sort_dt' => $dbRow['issue_datetime'],
             'type' => 'BLEED',
@@ -4134,6 +4236,8 @@ function bbms_build_shift_chronological_log(array $summary): array
             'party' => $dbRow['patient_name'],
             'party_sub' => $dbRow['hospital_name'],
             'bag_detail' => bbms_format_bags_list($dbRow['bags_list'] ?? ''),
+            'group_display' => $parsedBags['group_display'],
+            'bag_display' => $parsedBags['bag_display'],
             'donor' => $dbRow['donor_names'] ?: '—',
             'consumables' => $consTxt !== '' ? $consTxt : '—',
             'amount_total' => $tot,
@@ -4229,9 +4333,11 @@ function bbms_build_shift_chronological_log(array $summary): array
             }
         }
         $summaryTextParts = [];
+        $groupDispParts = [];
         foreach ($grpSummary as $gKey => $cnt) {
             [$gBg, $gComp, $gExp] = explode('|', $gKey);
             $summaryTextParts[] = $gBg . ($cnt > 1 ? " x{$cnt}" : '') . " ({$gComp}) • Exp {$gExp}";
+            $groupDispParts[] = $gBg . ' (' . $cnt . ' ' . bbms_comp_full_label($gComp) . ')';
         }
         $bagDetailStr = implode('; ', $summaryTextParts);
         if (!empty($bagParts)) {
@@ -4250,6 +4356,8 @@ function bbms_build_shift_chronological_log(array $summary): array
             'party' => $supName ?: 'Supplier',
             'party_sub' => 'Approved → Ready • ' . count($apUnits) . ' Bag(s)',
             'bag_detail' => $bagDetailStr,
+            'group_display' => implode(', ', $groupDispParts),
+            'bag_display' => !empty($bagParts) ? 'Bag #: ' . implode(', ', $bagParts) : '',
             'donor' => $supName ?: 'Supplier',
             'consumables' => '—',
             'amount_total' => $allocAmt,
@@ -4285,6 +4393,8 @@ function bbms_build_shift_chronological_log(array $summary): array
             'party' => $si['source_name'],
             'party_sub' => $wasApprovedFromPending ? 'Approved from Side/Pending Stock' : ($isPurch ? 'Supplier Purchase' : ($si['linked_patient_name'] ? 'For: ' . $si['linked_patient_name'] : 'Donor Collection')),
             'bag_detail' => format_blood_group($bg) . ' (' . ($si['comp_short'] ?? 'WB') . ') • Exp ' . format_date($si['expiry_date']),
+            'group_display' => format_blood_group($bg) . ' (1 ' . bbms_comp_full_label($si['comp_short'] ?? 'WB') . ')',
+            'bag_display' => ($bag !== '—' ? 'Bag #: ' . $bag . ' • ' : '') . 'Exp ' . format_date($si['expiry_date']),
             'donor' => $si['source_name'],
             'consumables' => '—',
             'amount_total' => 0.0,
@@ -4308,6 +4418,8 @@ function bbms_build_shift_chronological_log(array $summary): array
             'party' => $pi['source_name'],
             'party_sub' => 'Side / Pending Stock (Not in Ready)',
             'bag_detail' => format_blood_group($pBg) . ' (' . ($pi['comp_short'] ?? 'WB') . ') • Exp ' . format_date($pi['expiry_date']),
+            'group_display' => format_blood_group($pBg) . ' (1 ' . bbms_comp_full_label($pi['comp_short'] ?? 'WB') . ')',
+            'bag_display' => ($pBag !== '—' ? 'Bag #: ' . $pBag : ''),
             'donor' => $pi['source_name'],
             'consumables' => '—',
             'amount_total' => 0.0,
@@ -4331,7 +4443,9 @@ function bbms_build_shift_chronological_log(array $summary): array
             'party' => 'Stock Discard',
             'party_sub' => (string)($dr['reason'] ?: 'Discarded from Ready Stock'),
             'bag_detail' => format_blood_group($dBg) . ' (' . ($dr['comp_short'] ?? 'WB') . ') • Bag: ' . $dBag,
-            'donor' => '—',
+            'group_display' => format_blood_group($dBg) . ' (1 ' . bbms_comp_full_label($dr['comp_short'] ?? 'WB') . ')',
+            'bag_display' => $dBag !== '—' ? 'Bag #: ' . $dBag : '',
+            'donor' => !empty($dr['donor_name']) ? (string)$dr['donor_name'] : '—',
             'consumables' => '—',
             'amount_total' => 0.0,
             'amount_paid' => 0.0,
@@ -4386,6 +4500,8 @@ function bbms_build_shift_chronological_log(array $summary): array
             'party' => $sp['hospital_name'],
             'party_sub' => 'Separation Service • Qty: ' . (int)$sp['quantity'] . (!empty($sp['remarks']) ? ' • ' . $sp['remarks'] : ''),
             'bag_detail' => $bgText . ' | ' . implode(' • ', $detailParts),
+            'group_display' => $bgText . ' (' . (int)$sp['quantity'] . ' Separation)',
+            'bag_display' => implode(' • ', $detailParts),
             'donor' => 'Separation Service',
             'consumables' => $consTxt !== '' ? $consTxt : '—',
             'amount_total' => $amtTotal,
@@ -4416,9 +4532,11 @@ function bbms_build_shift_chronological_log(array $summary): array
                 }
             }
             $summaryTextParts = [];
+            $groupDispParts = [];
             foreach ($grpSummary as $gKey => $cnt) {
                 [$gBg, $gComp, $gExp] = explode('|', $gKey);
                 $summaryTextParts[] = $gBg . ($cnt > 1 ? " x{$cnt}" : '') . " ({$gComp}) • Exp {$gExp}";
+                $groupDispParts[] = $gBg . ' (' . $cnt . ' ' . bbms_comp_full_label($gComp) . ')';
             }
             $bagDetailStr = implode('; ', $summaryTextParts);
             if (!empty($bagParts)) {
@@ -4434,6 +4552,8 @@ function bbms_build_shift_chronological_log(array $summary): array
                 'party' => $ex['vendor_name'] ?: $ex['category'],
                 'party_sub' => 'Supplier Purchase • ' . count($matchedBags) . ' Bag(s)',
                 'bag_detail' => $bagDetailStr,
+                'group_display' => implode(', ', $groupDispParts),
+                'bag_display' => !empty($bagParts) ? 'Bag #: ' . implode(', ', $bagParts) : '',
                 'donor' => $ex['vendor_name'] ?: 'Supplier',
                 'consumables' => '—',
                 'amount_total' => (float)$ex['amount'],
@@ -4500,7 +4620,7 @@ function bbms_build_shift_chronological_log(array $summary): array
             'sort_dt' => $py['created_at'],
             'type' => 'RCPT',
             'badge_cls' => $isRef ? 'bg-danger-subtle text-danger border border-danger-subtle' : 'bg-success-subtle text-success border border-success-subtle',
-            'type_label' => $isRef ? 'Refund' : 'Due / Rcpt',
+            'type_label' => $isRef ? 'Refund' : 'Due Receive',
             'ref' => $py['receipt_number'],
             'sub_ref' => (string)($py['invoice_number'] ?? ''),
             'party' => (string)($py['patient_name'] ?: ($py['hospital_name'] ?: 'Party')),

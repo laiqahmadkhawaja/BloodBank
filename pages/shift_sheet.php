@@ -34,6 +34,7 @@ $autoBlocks = [];
 $blockGrand = [
     'in' => 0, 'out' => 0, 'discard' => 0, 'pending' => 0,
     'billed' => 0.0, 'cash_in' => 0.0, 'bank_in' => 0.0, 'due' => 0.0, 'cash_out' => 0.0,
+    'due_received' => 0.0, 'due_received_cash' => 0.0, 'due_received_bank' => 0.0,
 ];
 $hideEmptyBlocks = !empty($_GET['hide_empty']);
 
@@ -160,6 +161,9 @@ if ($isAutoBlockMode) {
         $blockGrand['bank_in'] += (float)$bTot['bank_in'];
         $blockGrand['due'] += (float)$bTot['receivable_due'];
         $blockGrand['cash_out'] += (float)$bTot['cash_out'] + (float)$bTot['cash_refund'];
+        $blockGrand['due_received'] += (float)($bTot['due_received'] ?? 0);
+        $blockGrand['due_received_cash'] += (float)($bTot['due_received_cash'] ?? 0);
+        $blockGrand['due_received_bank'] += (float)($bTot['due_received_bank'] ?? 0);
 
         if ($hideEmptyBlocks && empty($bLog) && (int)$bTot['bags_in'] === 0 && (int)$bTot['bags_out'] === 0 && (int)$bTot['bags_discarded'] === 0 && (int)($bTot['bags_in_pending_window'] ?? 0) === 0) {
             continue;
@@ -255,7 +259,7 @@ $waLines = [
     $resolved['label'],
     'Staff On Duty: ' . $resolved['staff_summary'],
     'Stock: Open ' . (int)($openSnap['total_ready'] ?? 0) . ' | In +' . (int)$totals['bags_in'] . ' | Out -' . (int)$totals['bags_out'] . ' | Ready ' . (int)($closeSnap['total_ready'] ?? 0),
-    'Billed: ' . format_money($totals['sales_billed']) . ' | Due: ' . format_money($totals['receivable_due']) . ' | Online/Bank: ' . format_money($totals['bank_in']),
+    'Billed: ' . format_money($totals['sales_billed']) . ' | Due: ' . format_money($totals['receivable_due']) . (((float)($totals['due_received'] ?? 0) > 0) ? ' | Due Received: ' . format_money($totals['due_received']) : '') . ' | Online/Bank: ' . format_money($totals['bank_in']),
     'Remaining Cash in Hand: ' . format_money($totals['net_cash_hand']),
 ];
 $waMsg = implode("\n", $waLines);
@@ -273,14 +277,16 @@ include __DIR__ . '/../includes/layout_start.php';
 ?>
 <style>
 @page { size: A4 landscape; margin: 5mm 6mm; }
-#ssPrintHeader, #ssSectionStock, #ssSectionLog, #ssSectionFinance, #ssPrintSigs {
+#ssPrintHeader, #ssOpeningStrip, #ssSectionStock, #ssSectionLog, #ssClosingStockStrip, #ssSectionFinance, #ssPrintSigs {
     color: #000 !important;
 }
-#ssPrintHeader *, #ssSectionStock *, #ssSectionLog *, #ssSectionFinance *, #ssPrintSigs * {
+#ssPrintHeader *, #ssOpeningStrip *, #ssSectionStock *, #ssSectionLog *, #ssClosingStockStrip *, #ssSectionFinance *, #ssPrintSigs * {
     color: #000 !important;
 }
 #ssPrintHeader .badge.bg-dark,
+#ssOpeningStrip .badge.bg-dark,
 #ssSectionStock .badge.bg-dark,
+#ssClosingStockStrip .badge.bg-success,
 #ssSectionFinance .badge.bg-success {
     background: #fff !important;
     color: #000 !important;
@@ -295,8 +301,10 @@ include __DIR__ . '/../includes/layout_start.php';
     font-weight: 700 !important;
 }
 .bbms-pdf-landscape #ssPrintHeader,
+.bbms-pdf-landscape #ssOpeningStrip .bbms-card,
 .bbms-pdf-landscape #ssSectionStock .bbms-card,
 .bbms-pdf-landscape #ssSectionLog,
+.bbms-pdf-landscape #ssClosingStockStrip .bbms-card,
 .bbms-pdf-landscape #ssSectionFinance .bbms-card { margin-bottom: 4px !important; box-shadow: none !important; border-color: #222 !important; }
 .bbms-pdf-landscape #ssPrintHeader { padding: 4px 8px !important; font-size: 10px !important; }
 .bbms-pdf-landscape #ssPrintHeader h5 { font-size: 14px !important; color: #000 !important; }
@@ -307,6 +315,8 @@ include __DIR__ . '/../includes/layout_start.php';
 .bbms-pdf-landscape #ssSectionFinance > .col-md-7,
 .bbms-pdf-landscape #ssSectionFinance > .col-md-5 { width: 100% !important; max-width: 100% !important; padding: 0 !important; margin: 0 !important; }
 .bbms-pdf-landscape #ssSectionFinance > .col-12 { grid-column: 1 / -1 !important; width: 100% !important; max-width: 100% !important; padding: 0 !important; margin: 0 !important; }
+.bbms-pdf-landscape #ssOpeningStrip table th, .bbms-pdf-landscape #ssOpeningStrip table td,
+.bbms-pdf-landscape #ssClosingStockStrip table th, .bbms-pdf-landscape #ssClosingStockStrip table td,
 .bbms-pdf-landscape #ssStockTable th, .bbms-pdf-landscape #ssStockTable td,
 .bbms-pdf-landscape #ssConsTable th, .bbms-pdf-landscape #ssConsTable td,
 .bbms-pdf-landscape #ssLogTable th, .bbms-pdf-landscape #ssLogTable td,
@@ -320,12 +330,15 @@ include __DIR__ . '/../includes/layout_start.php';
     #ssPrintHeader { padding: 4px 8px !important; margin-bottom: 4px !important; font-size: 10px !important; }
     #ssPrintHeader h5 { font-size: 14px !important; color: #000 !important; }
     .bbms-card-header { padding: 3px 6px !important; font-size: 10px !important; color: #000 !important; border-color: #000 !important; }
+    #ssOpeningStrip, #ssClosingStockStrip { break-inside: avoid; page-break-inside: avoid; }
     #ssSectionStock { display: grid !important; grid-template-columns: 1.32fr 1fr !important; gap: 6px !important; margin: 0 0 4px 0 !important; break-inside: avoid; page-break-inside: avoid; }
     #ssSectionStock > [class*="col-"] { width: 100% !important; max-width: 100% !important; padding: 0 !important; margin: 0 !important; }
     #ssSectionFinance { display: grid !important; grid-template-columns: 1.15fr 1fr !important; gap: 6px !important; margin: 0 !important; break-inside: avoid; page-break-inside: avoid; }
     #ssSectionFinance > .col-md-7,
     #ssSectionFinance > .col-md-5 { width: 100% !important; max-width: 100% !important; padding: 0 !important; margin: 0 !important; }
     #ssSectionFinance > .col-12 { grid-column: 1 / -1 !important; width: 100% !important; max-width: 100% !important; padding: 0 !important; margin: 0 !important; }
+    #ssOpeningStrip table th, #ssOpeningStrip table td,
+    #ssClosingStockStrip table th, #ssClosingStockStrip table td,
     #ssStockTable th, #ssStockTable td,
     #ssConsTable th, #ssConsTable td,
     #ssLogTable th, #ssLogTable td,
@@ -523,7 +536,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         <th>Type</th>
                         <th>Ref / Bag</th>
                         <th>Patient / Party / Source</th>
-                        <th>Group / Detail</th>
+                        <th>Group / Donor / Bag No</th>
                         <th class="text-end">Billed</th>
                         <th class="text-end">Paid / In</th>
                         <th class="text-end">Due</th>
@@ -531,14 +544,22 @@ include __DIR__ . '/../includes/layout_start.php';
                     </tr>
                 </thead>
                 <tbody>
-                    <?php foreach ($bLogClean as $li => $row): ?>
+                    <?php foreach ($bLogClean as $li => $row):
+                        $bGroupDisp = (string)($row['group_display'] ?? $row['bag_detail'] ?? '—');
+                        $bBagDisp = (string)($row['bag_display'] ?? '');
+                        $bDonorDisp = (string)($row['donor'] ?? '');
+                    ?>
                     <tr>
                         <td class="text-muted"><?= $li + 1 ?></td>
                         <td class="text-nowrap"><?= e(date('h:i A', strtotime($row['sort_dt']))) ?></td>
                         <td><span class="badge <?= e($row['badge_cls']) ?>"><?= e($row['type_label']) ?></span></td>
                         <td><code><?= e($row['ref']) ?></code></td>
                         <td><strong><?= e($row['party']) ?></strong><?= $row['party_sub'] !== '' ? ' <span class="text-muted">(' . e($row['party_sub']) . ')</span>' : '' ?></td>
-                        <td><?= e($row['bag_detail']) ?></td>
+                        <td>
+                            <div class="fw-semibold"><?= e($bGroupDisp) ?></div>
+                            <?= ($bDonorDisp !== '' && $bDonorDisp !== '—') ? '<div class="text-muted" style="font-size:0.7rem;">Donor: ' . e($bDonorDisp) . '</div>' : '' ?>
+                            <?= $bBagDisp !== '' ? '<div class="text-muted" style="font-size:0.7rem;">' . e($bBagDisp) . '</div>' : '' ?>
+                        </td>
                         <td class="text-end"><?= $row['amount_total'] > 0 ? format_money($row['amount_total']) : '—' ?></td>
                         <td class="text-end fw-semibold <?= $row['amount_paid'] < 0 ? 'text-danger' : 'text-success' ?>"><?= $row['amount_paid'] != 0 ? format_money($row['amount_paid']) : '—' ?></td>
                         <td class="text-end fw-bold <?= $row['amount_due'] > 0 ? 'text-primary' : 'text-muted' ?>"><?= $row['amount_due'] > 0 ? format_money($row['amount_due']) : '—' ?></td>
@@ -611,6 +632,9 @@ include __DIR__ . '/../includes/layout_start.php';
             <span>
                 Billed: <strong><?= format_money($bTot['sales_billed']) ?></strong> &bull;
                 Due: <strong class="text-primary"><?= format_money($bTot['receivable_due']) ?></strong> &bull;
+                <?php if ((float)($bTot['due_received'] ?? 0) > 0): ?>
+                Due Received: <strong class="text-success">+<?= format_money($bTot['due_received']) ?></strong> &bull;
+                <?php endif; ?>
                 Online/Bank: <strong class="text-info-emphasis"><?= format_money($bNetBank) ?></strong> &bull;
                 Cash Out: <strong class="text-danger"><?= format_money((float)$bTot['cash_out'] + (float)$bTot['cash_refund']) ?></strong> &bull;
                 <span class="badge bg-success-subtle text-success border border-success-subtle px-2 py-1">Cash In: <strong><?= format_money($bTot['cash_in']) ?></strong></span>
@@ -637,6 +661,9 @@ include __DIR__ . '/../includes/layout_start.php';
             </span>
             <span>
                 Billed: <strong><?= format_money($blockGrand['billed']) ?></strong> &bull;
+                <?php if ((float)$blockGrand['due_received'] > 0): ?>
+                Due Received: <strong class="text-success">+<?= format_money($blockGrand['due_received']) ?></strong> &bull;
+                <?php endif; ?>
                 Cash In: <strong class="text-success"><?= format_money($blockGrand['cash_in']) ?></strong> &bull;
                 Online/Bank: <strong class="text-info-emphasis"><?= format_money($blockGrand['bank_in']) ?></strong> &bull;
                 Cash Out: <strong class="text-danger"><?= format_money($blockGrand['cash_out']) ?></strong> &bull;
@@ -647,12 +674,183 @@ include __DIR__ . '/../includes/layout_start.php';
     <?php endif; ?>
 </div>
 <?php else: ?>
-<!-- Section 1: Opening -> In -> Out -> Closing Blood Stock & Consumables Balance -->
+<!-- Top Strip: Opening Ready Stock + Opening Consumable Items (Register Notebook Header) -->
+<?php
+$sPendBatches = ((int)($totals['bags_in_pending_window'] ?? 0) > 0)
+    ? bbms_group_pending_by_supplier($summary['pending_in_rows'] ?? [])
+    : [];
+?>
+<div id="ssOpeningStrip" class="mb-2">
+    <div class="bbms-card mb-1">
+        <div class="bbms-card-header py-1 px-2 small fw-bold bg-light d-flex justify-content-between align-items-center">
+            <span><i class="bi bi-box-arrow-in-right text-primary me-1"></i>Opening Stock (اوپننگ ریڈی اسٹاک)</span>
+            <span class="badge bg-dark">Total Open: <?= (int)($openSnap['total_ready'] ?? 0) ?></span>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-sm table-bordered text-center align-middle mb-0 small" data-no-sort="1">
+                <tbody>
+                    <tr class="fw-bold bg-light">
+                        <?php foreach (get_blood_groups() as $bg): ?>
+                        <td><div class="text-danger" style="font-size:0.7rem;"><?= e(format_blood_group($bg)) ?></div><div class="fs-6"><?= (int)($openSnap['groups'][$bg] ?? 0) ?></div></td>
+                        <?php endforeach; ?>
+                        <td><div class="text-info-emphasis" style="font-size:0.7rem;">FFP</div><div class="fs-6"><?= (int)($openSnap['ffp'] ?? 0) ?></div></td>
+                        <td class="table-secondary"><div style="font-size:0.7rem;">TOTAL</div><div class="fs-6"><?= (int)($openSnap['total_ready'] ?? 0) ?></div></td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+        <?php if (!empty($sPendBatches)): ?>
+        <div class="px-2 py-1 bg-warning-subtle border-top small">
+            <strong class="me-2"><i class="bi bi-layers me-1"></i>Pending / Side Stock (Not in Ready):</strong>
+            <?php foreach ($sPendBatches as $pb):
+                $gParts = [];
+                foreach ($pb['groups'] as $gLbl => $gCnt) {
+                    $gParts[] = $gCnt . ' ' . $gLbl;
+                }
+            ?>
+            <a href="<?= e(url('pages/pending_stock.php?supplier=' . urlencode($pb['supplier']))) ?>" class="badge bg-white text-dark border border-warning border-2 me-2 mb-1 px-2 py-1 fw-semibold text-decoration-none" style="font-size:0.82rem;" title="Open Pending Stock Batches for <?= e($pb['supplier']) ?>">
+                <strong><?= e($pb['supplier']) ?> (<?= (int)$pb['total'] ?>):</strong> <?= e(implode(', ', $gParts)) ?> <i class="bi bi-box-arrow-up-right ms-1 small text-muted"></i>
+            </a>
+            <?php endforeach; ?>
+        </div>
+        <?php endif; ?>
+    </div>
+    <?php if (!empty($consumableItems)): ?>
+    <div class="bbms-card">
+        <div class="table-responsive">
+            <table class="table table-sm table-bordered text-center align-middle mb-0 small" data-no-sort="1">
+                <tbody>
+                    <tr>
+                        <th class="bg-light text-start text-nowrap px-2" style="width:130px;font-size:0.75rem;">Consumable Items (Open)</th>
+                        <?php foreach ($consumableItems as $ci):
+                            $cid = (int)$ci['id'];
+                            $cmOpen = $consShiftMov[$cid] ?? ['open' => (int)$ci['quantity']];
+                            $cLbl = trim(str_ireplace(' Kit', '', (string)$ci['item_name']));
+                        ?>
+                        <td class="px-2">
+                            <div class="text-muted" style="font-size:0.68rem;"><?= e($cLbl) ?></div>
+                            <div class="fw-bold"><?= (int)($cmOpen['open'] ?? 0) ?></div>
+                        </td>
+                        <?php endforeach; ?>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+    <?php endif; ?>
+</div>
+
+<!-- Section 1: Chronological Register Entries (Everything in Order) -->
+<div class="bbms-card mb-2" id="ssSectionLog">
+    <div class="bbms-card-header py-1 px-2 small fw-bold bg-light">
+        <span><i class="bi bi-list-ol text-primary me-1"></i>Chronological Shift Activity Sheet (ترتیب وائز مکمل انٹریز — <?= count($chronologicalRows) ?> Entries)</span>
+        <span class="badge bg-dark"><?= count($chronologicalRows) ?> Row(s)</span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm table-bordered table-hover align-middle mb-0 small" id="ssLogTable">
+            <thead class="table-light">
+                <tr>
+                    <th style="width:32px;">#</th>
+                    <th>Time</th>
+                    <th>Type</th>
+                    <th>Patient / Party / Source</th>
+                    <th>Group / Donor / Bag No</th>
+                    <th>Consumables Used</th>
+                    <th class="text-end">Billed / Amt</th>
+                    <th class="text-end text-success">Paid / In</th>
+                    <th class="text-end text-primary">Due</th>
+                    <th>Staff</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php foreach ($chronologicalRows as $idx => $row):
+                    $rowGroupDisp = (string)($row['group_display'] ?? $row['bag_detail'] ?? '—');
+                    $rowBagDisp = (string)($row['bag_display'] ?? '');
+                    $rowDonorDisp = (string)($row['donor'] ?? '');
+                ?>
+                <tr>
+                    <td class="text-muted"><?= $idx + 1 ?></td>
+                    <td class="text-nowrap"><?= e(date('h:i A', strtotime($row['sort_dt']))) ?></td>
+                    <td><span class="badge <?= e($row['badge_cls']) ?>"><?= e($row['type_label']) ?></span></td>
+                    <td>
+                        <strong><?= e($row['party']) ?></strong>
+                        <?= $row['party_sub'] !== '' ? '<div class="text-muted" style="font-size:0.72rem;">' . e($row['party_sub']) . '</div>' : '' ?>
+                    </td>
+                    <td>
+                        <div class="fw-semibold"><?= e($rowGroupDisp) ?></div>
+                        <?= ($rowDonorDisp !== '' && $rowDonorDisp !== '—') ? '<div class="text-muted" style="font-size:0.72rem;">Donor: ' . e($rowDonorDisp) . '</div>' : '' ?>
+                        <?= $rowBagDisp !== '' ? '<div class="text-muted" style="font-size:0.72rem;">' . e($rowBagDisp) . '</div>' : '' ?>
+                    </td>
+                    <td><?= e($row['consumables']) ?></td>
+                    <td class="text-end"><?= $row['amount_total'] > 0 ? format_money($row['amount_total']) : '—' ?></td>
+                    <td class="text-end fw-semibold <?= $row['amount_paid'] < 0 ? 'text-danger' : 'text-success' ?>">
+                        <?= $row['amount_paid'] != 0 ? format_money($row['amount_paid']) : '—' ?>
+                        <div class="text-muted fw-normal" style="font-size:0.68rem;"><?= e($row['pay_mode']) ?></div>
+                    </td>
+                    <td class="text-end fw-bold <?= $row['amount_due'] > 0 ? 'text-primary' : 'text-muted' ?>"><?= $row['amount_due'] > 0 ? format_money($row['amount_due']) : '—' ?></td>
+                    <td><?= e($row['staff']) ?></td>
+                </tr>
+                <?php endforeach; ?>
+                <?php if (empty($chronologicalRows)): ?>
+                <tr><td colspan="10" class="text-center text-muted py-4">No activity recorded in this shift / date window.</td></tr>
+                <?php endif; ?>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<!-- Closing Stock + Closing Consumables Strip (Directly below Activity Entries) -->
+<div id="ssClosingStockStrip" class="mb-2">
+    <div class="bbms-card mb-1 border-success-subtle">
+        <div class="bbms-card-header py-1 px-2 small fw-bold bg-success-subtle text-dark d-flex justify-content-between align-items-center">
+            <span><i class="bi bi-check2-square text-success me-1"></i>Closing Ready Stock Balance (اختتامی ریڈی اسٹاک)</span>
+            <span class="badge bg-success">Total Ready: <?= (int)($closeSnap['total_ready'] ?? 0) ?></span>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-sm table-bordered text-center align-middle mb-0 small" data-no-sort="1">
+                <tbody>
+                    <tr class="fw-bold bg-light">
+                        <?php foreach (get_blood_groups() as $bg): ?>
+                        <td><div class="text-danger" style="font-size:0.7rem;"><?= e(format_blood_group($bg)) ?></div><div class="fs-6"><?= (int)($closeSnap['groups'][$bg] ?? 0) ?></div></td>
+                        <?php endforeach; ?>
+                        <td><div class="text-info-emphasis" style="font-size:0.7rem;">FFP</div><div class="fs-6"><?= (int)($closeSnap['ffp'] ?? 0) ?></div></td>
+                        <td class="table-success"><div class="text-success-emphasis" style="font-size:0.7rem;">TOTAL</div><div class="fs-6"><?= (int)($closeSnap['total_ready'] ?? 0) ?></div></td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+    <?php if (!empty($consumableItems)): ?>
+    <div class="bbms-card border-success-subtle">
+        <div class="table-responsive">
+            <table class="table table-sm table-bordered text-center align-middle mb-0 small" data-no-sort="1">
+                <tbody>
+                    <tr>
+                        <th class="bg-light text-start text-nowrap px-2" style="width:130px;font-size:0.75rem;">Consumable Items (Close)</th>
+                        <?php foreach ($consumableItems as $ci):
+                            $cid = (int)$ci['id'];
+                            $cmClose = $consShiftMov[$cid] ?? ['close' => (int)$ci['quantity']];
+                            $cLbl = trim(str_ireplace(' Kit', '', (string)$ci['item_name']));
+                        ?>
+                        <td class="px-2">
+                            <div class="text-muted" style="font-size:0.68rem;"><?= e($cLbl) ?></div>
+                            <div class="fw-bold"><?= (int)($cmClose['close'] ?? 0) ?></div>
+                        </td>
+                        <?php endforeach; ?>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+    <?php endif; ?>
+</div>
+
+<!-- Stock Balance Chart (Left) & Consumables Chart (Right) Side-by-Side -->
 <div class="row g-2 mb-2" id="ssSectionStock">
-    <div class="col-12">
-        <div class="bbms-card">
+    <div class="col-md-7">
+        <div class="bbms-card h-100">
             <div class="bbms-card-header py-1 px-2 small fw-bold bg-light">
-                <span><i class="bi bi-droplet-half text-danger me-1"></i>1. Blood Stock Balance (Opening &rarr; In / Out / Discard &rarr; Closing Ready)</span>
+                <span><i class="bi bi-droplet-half text-danger me-1"></i>Stock Chart (Opening &rarr; In / Out / Discard &rarr; Closing Ready)</span>
                 <span class="badge bg-dark">Open: <?= (int)($openSnap['total_ready'] ?? 0) ?><?= (int)($totals['bags_discarded'] ?? 0) > 0 ? (' &bull; Discard: ' . (int)$totals['bags_discarded']) : '' ?> &bull; Ready: <?= (int)($closeSnap['total_ready'] ?? 0) ?></span>
             </div>
             <div class="table-responsive">
@@ -686,22 +884,22 @@ include __DIR__ . '/../includes/layout_start.php';
                             <td><?= $ffpOut > 0 ? '-' . $ffpOut : '0' ?></td>
                             <td class="fw-bold"><?= (int)$totals['bags_out'] > 0 ? '-' . (int)$totals['bags_out'] : '0' ?></td>
                         </tr>
+                        <?php if ((int)($totals['bags_discarded'] ?? 0) > 0): ?>
                         <tr class="text-secondary">
                             <td class="fw-semibold text-start">Discard (-)</td>
                             <?php foreach (get_blood_groups() as $bg): $dv = (int)($summary['group_movement'][$bg]['discard'] ?? 0); ?><td><?= $dv > 0 ? '-' . $dv : '0' ?></td><?php endforeach; ?>
                             <?php $ffpDisc = (int)($summary['group_movement']['FFP']['discard'] ?? 0); ?>
                             <td><?= $ffpDisc > 0 ? '-' . $ffpDisc : '0' ?></td>
-                            <td class="fw-bold"><?= (int)($totals['bags_discarded'] ?? 0) > 0 ? '-' . (int)$totals['bags_discarded'] : '0' ?></td>
+                            <td class="fw-bold">-<?= (int)$totals['bags_discarded'] ?></td>
                         </tr>
+                        <?php endif; ?>
                         <tr class="table-success fw-bold">
                             <td class="text-start">Ready / Close</td>
                             <?php foreach (get_blood_groups() as $bg): ?><td><?= (int)($closeSnap['groups'][$bg] ?? 0) ?></td><?php endforeach; ?>
                             <td><?= (int)($closeSnap['ffp'] ?? 0) ?></td>
                             <td><?= (int)($closeSnap['total_ready'] ?? 0) ?></td>
                         </tr>
-                        <?php if ((int)($totals['bags_in_pending_window'] ?? 0) > 0):
-                            $sPendBatches = bbms_group_pending_by_supplier($summary['pending_in_rows'] ?? []);
-                        ?>
+                        <?php if ((int)($totals['bags_in_pending_window'] ?? 0) > 0): ?>
                         <tr class="table-warning fst-italic" style="font-size:0.78rem;">
                             <td class="text-start fw-semibold">Side / Pending <span class="text-muted fw-normal">(Not in Ready)</span></td>
                             <?php foreach (get_blood_groups() as $bg): $pv = (int)($summary['group_movement'][$bg]['pending'] ?? 0); ?><td><?= $pv > 0 ? $pv : '—' ?></td><?php endforeach; ?>
@@ -709,37 +907,20 @@ include __DIR__ . '/../includes/layout_start.php';
                             <td><?= $ffpPend > 0 ? $ffpPend : '—' ?></td>
                             <td class="fw-bold"><?= (int)$totals['bags_in_pending_window'] ?></td>
                         </tr>
-                        <?php if (!empty($sPendBatches)): ?>
-                        <tr class="table-warning" style="font-size:0.92rem;">
-                            <td colspan="<?= count(get_blood_groups()) + 3 ?>" class="text-start py-2 px-3">
-                                <strong class="me-2"><i class="bi bi-layers me-1"></i>Pending Batches (Supplier-wise):</strong>
-                                <?php foreach ($sPendBatches as $pb):
-                                    $gParts = [];
-                                    foreach ($pb['groups'] as $gLbl => $gCnt) {
-                                        $gParts[] = $gCnt . ' ' . $gLbl;
-                                    }
-                                ?>
-                                <a href="<?= e(url('pages/pending_stock.php?supplier=' . urlencode($pb['supplier']))) ?>" class="badge bg-white text-dark border border-warning border-2 me-2 mb-1 px-2 py-1 fw-semibold text-decoration-none" style="font-size:0.88rem;" title="Open Pending Stock Batches for <?= e($pb['supplier']) ?>">
-                                    <strong><?= e($pb['supplier']) ?> (<?= (int)$pb['total'] ?>):</strong> <?= e(implode(', ', $gParts)) ?> <i class="bi bi-box-arrow-up-right ms-1 small text-muted"></i>
-                                </a>
-                                <?php endforeach; ?>
-                            </td>
-                        </tr>
-                        <?php endif; ?>
                         <?php endif; ?>
                     </tbody>
                 </table>
             </div>
         </div>
     </div>
-    <div class="col-12">
-        <div class="bbms-card">
+    <div class="col-md-5">
+        <div class="bbms-card h-100">
             <div class="bbms-card-header py-1 px-2 small fw-bold bg-light">
-                <span><i class="bi bi-box2-heart text-primary me-1"></i>Consumables Stock (Opening &rarr; In / Used &rarr; Ready Balance)</span>
+                <span><i class="bi bi-box2-heart text-primary me-1"></i>Consumable Chart (Opening &rarr; In / Used &rarr; Closing)</span>
             </div>
             <div class="table-responsive">
                 <table class="table table-sm table-bordered align-middle mb-0 small" id="ssConsTable">
-                    <thead class="table-light"><tr><th>Item</th><th class="text-center">Opening</th><th class="text-center">In (+)</th><th class="text-center">Used (-)</th><th class="text-end">Ready Balance</th></tr></thead>
+                    <thead class="table-light"><tr><th>Item</th><th class="text-center">Open</th><th class="text-center">In (+)</th><th class="text-center">Used (-)</th><th class="text-end">Ready</th></tr></thead>
                     <tbody>
                         <?php foreach ($consumableItems as $ci):
                             $cid = (int)$ci['id'];
@@ -757,86 +938,6 @@ include __DIR__ . '/../includes/layout_start.php';
                 </table>
             </div>
         </div>
-    </div>
-</div>
-
-<!-- Section 2: Chronological Register Entries (Everything in Order) -->
-<div class="bbms-card mb-2" id="ssSectionLog">
-    <div class="bbms-card-header py-1 px-2 small fw-bold bg-light">
-        <span><i class="bi bi-list-ol text-primary me-1"></i>2. Chronological Shift Activity Sheet (ترتیب وائز مکمل انٹریز — <?= count($chronologicalRows) ?> Entries)</span>
-        <span class="badge bg-dark"><?= count($chronologicalRows) ?> Row(s)</span>
-    </div>
-    <div class="table-responsive">
-        <table class="table table-sm table-bordered table-hover align-middle mb-0 small" id="ssLogTable">
-            <thead class="table-light">
-                <tr>
-                    <th style="width:32px;">#</th>
-                    <th>Time</th>
-                    <th>Type</th>
-                    <th>Ref / Voucher</th>
-                    <th>Patient / Party / Source</th>
-                    <th>Bag / Group / Donor</th>
-                    <th>Consumables Used</th>
-                    <th class="text-end">Billed / Amt</th>
-                    <th class="text-end text-success">Paid / In</th>
-                    <th class="text-end text-primary">Due</th>
-                    <th>Staff</th>
-                </tr>
-            </thead>
-            <tbody>
-                <?php foreach ($chronologicalRows as $idx => $row): ?>
-                <tr>
-                    <td class="text-muted"><?= $idx + 1 ?></td>
-                    <td class="text-nowrap"><?= e(date('h:i A', strtotime($row['sort_dt']))) ?></td>
-                    <td><span class="badge <?= e($row['badge_cls']) ?>"><?= e($row['type_label']) ?></span></td>
-                    <td>
-                        <code><?= e($row['ref']) ?></code>
-                        <?= $row['sub_ref'] !== '' ? '<div class="text-muted" style="font-size:0.7rem;">' . e($row['sub_ref']) . '</div>' : '' ?>
-                    </td>
-                    <td>
-                        <strong><?= e($row['party']) ?></strong>
-                        <?= $row['party_sub'] !== '' ? '<div class="text-muted" style="font-size:0.72rem;">' . e($row['party_sub']) . '</div>' : '' ?>
-                    </td>
-                    <td>
-                        <?= e($row['bag_detail']) ?>
-                        <?= ($row['donor'] !== '' && $row['donor'] !== '—') ? '<div class="text-muted" style="font-size:0.72rem;">Donor: ' . e($row['donor']) . '</div>' : '' ?>
-                    </td>
-                    <td><?= e($row['consumables']) ?></td>
-                    <td class="text-end"><?= $row['amount_total'] > 0 ? format_money($row['amount_total']) : '—' ?></td>
-                    <td class="text-end fw-semibold <?= $row['amount_paid'] < 0 ? 'text-danger' : 'text-success' ?>">
-                        <?= $row['amount_paid'] != 0 ? format_money($row['amount_paid']) : '—' ?>
-                        <div class="text-muted fw-normal" style="font-size:0.68rem;"><?= e($row['pay_mode']) ?></div>
-                    </td>
-                    <td class="text-end fw-bold <?= $row['amount_due'] > 0 ? 'text-primary' : 'text-muted' ?>"><?= $row['amount_due'] > 0 ? format_money($row['amount_due']) : '—' ?></td>
-                    <td><?= e($row['staff']) ?></td>
-                </tr>
-                <?php endforeach; ?>
-                <?php if (empty($chronologicalRows)): ?>
-                <tr><td colspan="11" class="text-center text-muted py-4">No activity recorded in this shift / date window.</td></tr>
-                <?php endif; ?>
-            </tbody>
-        </table>
-    </div>
-</div>
-
-<!-- Closing Stock Summary Strip (Register Notebook Style: Opening -> Entries -> Closing Stock) -->
-<div class="bbms-card mb-2 border-success-subtle" id="ssClosingStockStrip">
-    <div class="bbms-card-header py-1 px-2 small fw-bold bg-success-subtle text-dark d-flex justify-content-between align-items-center">
-        <span><i class="bi bi-check2-square text-success me-1"></i>Closing Ready Stock Balance (اختتامی ریڈی اسٹاک)</span>
-        <span class="badge bg-success">Total Ready: <?= (int)($closeSnap['total_ready'] ?? 0) ?></span>
-    </div>
-    <div class="table-responsive">
-        <table class="table table-sm table-bordered text-center align-middle mb-0 small" data-no-sort="1">
-            <tbody>
-                <tr class="fw-bold bg-light">
-                    <?php foreach (get_blood_groups() as $bg): ?>
-                    <td><div class="text-danger" style="font-size:0.7rem;"><?= e(format_blood_group($bg)) ?></div><div class="fs-6"><?= (int)($closeSnap['groups'][$bg] ?? 0) ?></div></td>
-                    <?php endforeach; ?>
-                    <td><div class="text-info-emphasis" style="font-size:0.7rem;">FFP</div><div class="fs-6"><?= (int)($closeSnap['ffp'] ?? 0) ?></div></td>
-                    <td class="table-success"><div class="text-success-emphasis" style="font-size:0.7rem;">TOTAL</div><div class="fs-6"><?= (int)($closeSnap['total_ready'] ?? 0) ?></div></td>
-                </tr>
-            </tbody>
-        </table>
     </div>
 </div>
 
@@ -858,7 +959,21 @@ include __DIR__ . '/../includes/layout_start.php';
                         <td class="text-end fw-bold"><?= format_money($totals['sales_billed']) ?></td>
                     </tr>
                     <tr>
-                        <td class="text-muted">Cash Received (نقد وصولی)</td>
+                        <td class="text-muted">
+                            Due Received (پچھلا بقایا وصول)
+                            <?php if ((float)($totals['due_received'] ?? 0) > 0): ?>
+                            <small class="d-block text-muted">(Cash: <?= format_money($totals['due_received_cash'] ?? 0) ?> &bull; Online/Bank: <?= format_money($totals['due_received_bank'] ?? 0) ?>)</small>
+                            <?php endif; ?>
+                        </td>
+                        <td class="text-end fw-bold text-success">+ <?= format_money($totals['due_received'] ?? 0) ?></td>
+                    </tr>
+                    <tr>
+                        <td class="text-muted">
+                            Cash Received (نقد وصولی)
+                            <?php if ((float)($totals['due_received_cash'] ?? 0) > 0): ?>
+                            <small class="d-block text-muted">(Current Sale: <?= format_money($totals['sale_cash_in'] ?? 0) ?> + Due Receive: <?= format_money($totals['due_received_cash'] ?? 0) ?>)</small>
+                            <?php endif; ?>
+                        </td>
                         <td class="text-end fw-bold text-success">+ <?= format_money($totals['cash_in']) ?></td>
                     </tr>
                     <tr>
@@ -874,7 +989,12 @@ include __DIR__ . '/../includes/layout_start.php';
                         <td class="text-end fw-bold khata-pay"><?= format_money($totals['payable_due']) ?></td>
                     </tr>
                     <tr>
-                        <td class="text-muted">Online / Bank In (آن لائن وصولی)</td>
+                        <td class="text-muted">
+                            Online / Bank In (آن لائن وصولی)
+                            <?php if ((float)($totals['due_received_bank'] ?? 0) > 0): ?>
+                            <small class="d-block text-muted">(Current Sale: <?= format_money($totals['sale_bank_in'] ?? 0) ?> + Due Receive: <?= format_money($totals['due_received_bank'] ?? 0) ?>)</small>
+                            <?php endif; ?>
+                        </td>
                         <td class="text-end fw-bold text-info-emphasis">+ <?= format_money($totals['bank_in']) ?></td>
                     </tr>
                     <tr>
@@ -932,7 +1052,7 @@ include __DIR__ . '/../includes/layout_start.php';
     <a href="<?= e(url('pages/daily_report.php')) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-arrow-left-circle me-1"></i>Daily Control</a>
     <div class="d-flex gap-2 flex-wrap">
         <?php
-        $ssExportSel = $isAutoBlockMode ? '#ssPrintHeader, #ssAutoBlocksContainer, #ssPrintSigs' : '#ssPrintHeader, #ssSectionStock, #ssSectionLog, #ssClosingStockStrip, #ssSectionFinance, #ssPrintSigs';
+        $ssExportSel = $isAutoBlockMode ? '#ssPrintHeader, #ssAutoBlocksContainer, #ssPrintSigs' : '#ssPrintHeader, #ssOpeningStrip, #ssSectionLog, #ssClosingStockStrip, #ssSectionStock, #ssSectionFinance, #ssPrintSigs';
         ?>
         <button type="button" class="btn btn-sm btn-outline-primary fw-semibold" id="btnDownloadShiftSheet"
                 data-doc-download="1"
