@@ -226,8 +226,29 @@ $recentPurchases = db_fetch_all(
      INNER JOIN blood_components bc ON bc.id = bu.component_id
      LEFT JOIN donations don ON don.id = bu.donation_id
      WHERE bu.is_deleted = 0 AND d.donor_type = 'External Purchase'
-     ORDER BY bu.id DESC LIMIT 15"
+     ORDER BY bu.id DESC LIMIT 40"
 );
+
+// Group recent purchases into Supplier + Purchase Date batch blocks
+$recentPurchaseBatches = [];
+foreach ($recentPurchases as $rp) {
+    $pDateYmd = substr((string)$rp['collection_datetime'], 0, 10);
+    $supName = trim((string)$rp['supplier_name']) ?: 'Unknown Supplier';
+    $bKey = strtolower(preg_replace('/\s+/', ' ', $supName)) . '|' . $pDateYmd;
+    if (!isset($recentPurchaseBatches[$bKey])) {
+        $recentPurchaseBatches[$bKey] = [
+            'supplier' => $supName,
+            'date' => $pDateYmd,
+            'bags' => [],
+            'group_counts' => [],
+        ];
+    }
+    $rpBg = (string)(($rp['confirmed_blood_group'] ?? '') ?: ($rp['initial_blood_group'] ?? ''));
+    $gKey = format_blood_group($rpBg) . ' ' . $rp['comp_code'];
+    $recentPurchaseBatches[$bKey]['group_counts'][$gKey] = ($recentPurchaseBatches[$bKey]['group_counts'][$gKey] ?? 0) + 1;
+    $recentPurchaseBatches[$bKey]['bags'][] = $rp;
+}
+$recentPurchaseBatches = array_values($recentPurchaseBatches);
 
 $page_title = 'Bulk Stock Purchase (Stock In)';
 $page_subtitle = 'اکٹھا بلڈ اسٹاک خریدیں — Buy 1, 2, 3 or multiple blood bags and add straight to Available Stock';
@@ -454,41 +475,64 @@ include __DIR__ . '/../includes/layout_start.php';
 
     <div class="col-12">
         <div class="bbms-card p-3">
-            <div class="d-flex justify-content-between align-items-center mb-2">
-                <span class="fw-bold small"><i class="bi bi-bag-check text-success me-1"></i>Recently Purchased Bags</span>
-                <span class="badge bg-light text-dark border"><?= count($recentPurchases) ?> Latest</span>
+            <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+                <span class="fw-bold small"><i class="bi bi-bag-check text-success me-1"></i>Recently Purchased Batches (Supplier-wise)</span>
+                <span class="badge bg-light text-dark border"><?= count($recentPurchaseBatches) ?> Batch(es) &bull; <?= count($recentPurchases) ?> Latest Bags</span>
             </div>
-            <div class="table-responsive">
-                <table class="table table-sm table-hover align-middle mb-0 small">
-                    <thead class="table-light">
-                        <tr>
-                            <th>Bag #</th>
-                            <th>Group / Comp</th>
-                            <th>Supplier</th>
-                            <th>Collection Date</th>
-                            <th>Purchase Date</th>
-                            <th>Expiry Date</th>
-                            <th>Status</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <?php foreach ($recentPurchases as $rp):
-                            $dispBag = bbms_display_bag_no($rp['barcode']);
-                        ?>
-                        <tr>
-                            <td><?= $dispBag !== '' ? '<code>' . e($dispBag) . '</code>' : '<span class="text-muted">—</span>' ?></td>
-                            <td><?= blood_group_badge($rp['confirmed_blood_group'] ?: $rp['initial_blood_group']) ?> <span class="badge bg-light text-dark border"><?= e($rp['comp_code']) ?></span></td>
-                            <td><?= e($rp['supplier_name']) ?></td>
-                            <td><?= e(format_date($rp['bleeding_date'] ?: $rp['collection_datetime'])) ?></td>
-                            <td><?= e(format_date($rp['collection_datetime'])) ?></td>
-                            <td><?= e(format_date($rp['expiry_date'])) ?></td>
-                            <td><?= status_badge($rp['inventory_status']) ?></td>
-                        </tr>
-                        <?php endforeach; ?>
-                        <?php if (empty($recentPurchases)): ?><tr><td colspan="7" class="text-muted text-center py-3">No bulk purchases recorded yet.</td></tr><?php endif; ?>
-                    </tbody>
-                </table>
+            <?php if (empty($recentPurchaseBatches)): ?>
+                <div class="text-muted text-center py-3 small">No bulk purchases recorded yet.</div>
+            <?php else: ?>
+            <div class="d-flex flex-column gap-3">
+                <?php foreach ($recentPurchaseBatches as $batch):
+                    $bCount = count($batch['bags']);
+                    $gBadges = [];
+                    foreach ($batch['group_counts'] as $gLbl => $gCnt) {
+                        $gBadges[] = $gCnt . ' ' . $gLbl;
+                    }
+                ?>
+                <details class="border rounded overflow-hidden">
+                    <summary class="bg-light px-3 py-2 d-flex flex-wrap justify-content-between align-items-center gap-2" style="cursor:pointer;list-style:none;">
+                        <div class="d-flex flex-wrap align-items-center gap-2">
+                            <i class="bi bi-chevron-down text-muted small"></i>
+                            <span class="fw-bold text-dark fs-6"><i class="bi bi-building me-1 text-primary"></i><?= e($batch['supplier']) ?></span>
+                            <span class="badge bg-dark fw-bold"><?= $bCount ?> <?= $bCount === 1 ? 'Bag' : 'Bags' ?></span>
+                            <span class="text-dark fw-semibold small"><i class="bi bi-calendar3 me-1"></i><?= e(format_date($batch['date'])) ?></span>
+                            <span class="badge bg-white text-dark border border-secondary-subtle fw-semibold small"><?= e(implode(', ', $gBadges)) ?></span>
+                        </div>
+                        <a href="<?= e(url('pages/party_ledger.php?mode=supplier&key=' . urlencode($batch['supplier']))) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" style="font-size:0.75rem;" onclick="event.stopPropagation();">
+                            <i class="bi bi-journal-text me-1"></i>Khata
+                        </a>
+                    </summary>
+                    <div class="table-responsive border-top">
+                        <table class="table table-sm table-hover align-middle mb-0 small" data-no-sort="1">
+                            <thead class="table-light">
+                                <tr>
+                                    <th>Bag #</th>
+                                    <th>Group / Comp</th>
+                                    <th>Collection Date</th>
+                                    <th>Expiry Date</th>
+                                    <th>Status</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <?php foreach ($batch['bags'] as $rp):
+                                    $dispBag = bbms_display_bag_no($rp['barcode']);
+                                ?>
+                                <tr>
+                                    <td><?= $dispBag !== '' ? '<code>' . e($dispBag) . '</code>' : '<span class="text-muted">—</span>' ?></td>
+                                    <td><?= blood_group_badge($rp['confirmed_blood_group'] ?: $rp['initial_blood_group']) ?> <span class="badge bg-light text-dark border"><?= e($rp['comp_code']) ?></span></td>
+                                    <td><?= e(format_date($rp['bleeding_date'] ?: $rp['collection_datetime'])) ?></td>
+                                    <td><?= e(format_date($rp['expiry_date'])) ?></td>
+                                    <td><?= status_badge($rp['inventory_status']) ?></td>
+                                </tr>
+                                <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                </details>
+                <?php endforeach; ?>
             </div>
+            <?php endif; ?>
         </div>
     </div>
 </div>
