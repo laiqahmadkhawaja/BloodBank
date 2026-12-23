@@ -848,69 +848,94 @@ $sPendBatches = ((int)($totals['bags_in_pending_window'] ?? 0) > 0)
 <!-- Stock Balance Chart (Left) & Consumables Chart (Right) Side-by-Side -->
 <div class="row g-2 mb-2" id="ssSectionStock">
     <div class="col-md-7">
-        <div class="bbms-card h-100">
+        <div class="bbms-card h-100 d-flex flex-column">
             <div class="bbms-card-header py-1 px-2 small fw-bold bg-light">
                 <span><i class="bi bi-droplet-half text-danger me-1"></i>Stock Chart (Opening &rarr; In / Out / Discard &rarr; Closing Ready)</span>
                 <span class="badge bg-dark">Open: <?= (int)($openSnap['total_ready'] ?? 0) ?><?= (int)($totals['bags_discarded'] ?? 0) > 0 ? (' &bull; Discard: ' . (int)$totals['bags_discarded']) : '' ?> &bull; Ready: <?= (int)($closeSnap['total_ready'] ?? 0) ?></span>
             </div>
             <div class="table-responsive">
-                <table class="table table-sm table-bordered text-center align-middle mb-0 small" id="ssStockTable" data-no-sort="1">
+                <table class="table table-bordered text-center align-middle mb-0" id="ssStockTable" data-no-sort="1" style="font-size:0.9rem;">
                     <thead class="table-light">
                         <tr>
-                            <th>Status</th>
-                            <?php foreach (get_blood_groups() as $bg): ?><th class="text-danger"><?= e(format_blood_group($bg)) ?></th><?php endforeach; ?>
-                            <th class="text-info-emphasis">FFP</th>
-                            <th>Total</th>
+                            <th class="py-2">Status</th>
+                            <?php foreach (get_blood_groups() as $bg): ?><th class="text-danger py-2"><?= e(format_blood_group($bg)) ?></th><?php endforeach; ?>
+                            <th class="text-info-emphasis py-2">FFP</th>
+                            <th class="py-2">Total</th>
                         </tr>
                     </thead>
                     <tbody>
                         <tr>
-                            <td class="fw-semibold text-start">Opening</td>
-                            <?php foreach (get_blood_groups() as $bg): ?><td><?= (int)($openSnap['groups'][$bg] ?? 0) ?></td><?php endforeach; ?>
-                            <td><?= (int)($openSnap['ffp'] ?? 0) ?></td>
-                            <td class="fw-bold"><?= (int)($openSnap['total_ready'] ?? 0) ?></td>
+                            <td class="fw-semibold text-start py-2">Opening</td>
+                            <?php foreach (get_blood_groups() as $bg): ?><td class="py-2"><?= (int)($openSnap['groups'][$bg] ?? 0) ?></td><?php endforeach; ?>
+                            <td class="py-2"><?= (int)($openSnap['ffp'] ?? 0) ?></td>
+                            <td class="fw-bold py-2"><?= (int)($openSnap['total_ready'] ?? 0) ?></td>
                         </tr>
                         <tr class="text-primary">
-                            <td class="fw-semibold text-start">In (+)</td>
-                            <?php foreach (get_blood_groups() as $bg): $iv = (int)($summary['group_movement'][$bg]['in'] ?? 0); ?><td><?= $iv > 0 ? '+' . $iv : '0' ?></td><?php endforeach; ?>
+                            <td class="fw-semibold text-start py-2">In (+)</td>
+                            <?php foreach (get_blood_groups() as $bg): $iv = (int)($summary['group_movement'][$bg]['in'] ?? 0); ?><td class="py-2"><?= $iv > 0 ? '+' . $iv : '0' ?></td><?php endforeach; ?>
                             <?php $ffpIn = (int)($summary['group_movement']['FFP']['in'] ?? 0); ?>
-                            <td><?= $ffpIn > 0 ? '+' . $ffpIn : '0' ?></td>
-                            <td class="fw-bold"><?= (int)$totals['bags_in'] > 0 ? '+' . (int)$totals['bags_in'] : '0' ?></td>
+                            <td class="py-2"><?= $ffpIn > 0 ? '+' . $ffpIn : '0' ?></td>
+                            <td class="fw-bold py-2"><?= (int)$totals['bags_in'] > 0 ? '+' . (int)$totals['bags_in'] : '0' ?></td>
                         </tr>
                         <tr class="text-danger">
-                            <td class="fw-semibold text-start">Out (-)</td>
-                            <?php foreach (get_blood_groups() as $bg): $ov = (int)($summary['group_movement'][$bg]['out'] ?? 0); ?><td><?= $ov > 0 ? '-' . $ov : '0' ?></td><?php endforeach; ?>
+                            <td class="fw-semibold text-start py-2">Out (-)</td>
+                            <?php foreach (get_blood_groups() as $bg): $ov = (int)($summary['group_movement'][$bg]['out'] ?? 0); ?><td class="py-2"><?= $ov > 0 ? '-' . $ov : '0' ?></td><?php endforeach; ?>
                             <?php $ffpOut = (int)($summary['group_movement']['FFP']['out'] ?? 0); ?>
-                            <td><?= $ffpOut > 0 ? '-' . $ffpOut : '0' ?></td>
-                            <td class="fw-bold"><?= (int)$totals['bags_out'] > 0 ? '-' . (int)$totals['bags_out'] : '0' ?></td>
+                            <td class="py-2"><?= $ffpOut > 0 ? '-' . $ffpOut : '0' ?></td>
+                            <td class="fw-bold py-2"><?= (int)$totals['bags_out'] > 0 ? '-' . (int)$totals['bags_out'] : '0' ?></td>
                         </tr>
                         <?php if ((int)($totals['bags_discarded'] ?? 0) > 0): ?>
                         <tr class="text-secondary">
-                            <td class="fw-semibold text-start">Discard (-)</td>
-                            <?php foreach (get_blood_groups() as $bg): $dv = (int)($summary['group_movement'][$bg]['discard'] ?? 0); ?><td><?= $dv > 0 ? '-' . $dv : '0' ?></td><?php endforeach; ?>
+                            <td class="fw-semibold text-start py-2">Discard (-)</td>
+                            <?php foreach (get_blood_groups() as $bg): $dv = (int)($summary['group_movement'][$bg]['discard'] ?? 0); ?><td class="py-2"><?= $dv > 0 ? '-' . $dv : '0' ?></td><?php endforeach; ?>
                             <?php $ffpDisc = (int)($summary['group_movement']['FFP']['discard'] ?? 0); ?>
-                            <td><?= $ffpDisc > 0 ? '-' . $ffpDisc : '0' ?></td>
-                            <td class="fw-bold">-<?= (int)$totals['bags_discarded'] ?></td>
+                            <td class="py-2"><?= $ffpDisc > 0 ? '-' . $ffpDisc : '0' ?></td>
+                            <td class="fw-bold py-2">-<?= (int)$totals['bags_discarded'] ?></td>
                         </tr>
                         <?php endif; ?>
                         <tr class="table-success fw-bold">
-                            <td class="text-start">Ready / Close</td>
-                            <?php foreach (get_blood_groups() as $bg): ?><td><?= (int)($closeSnap['groups'][$bg] ?? 0) ?></td><?php endforeach; ?>
-                            <td><?= (int)($closeSnap['ffp'] ?? 0) ?></td>
-                            <td><?= (int)($closeSnap['total_ready'] ?? 0) ?></td>
+                            <td class="text-start py-2">Ready / Close</td>
+                            <?php foreach (get_blood_groups() as $bg): ?><td class="py-2"><?= (int)($closeSnap['groups'][$bg] ?? 0) ?></td><?php endforeach; ?>
+                            <td class="py-2"><?= (int)($closeSnap['ffp'] ?? 0) ?></td>
+                            <td class="py-2"><?= (int)($closeSnap['total_ready'] ?? 0) ?></td>
                         </tr>
-                        <?php if ((int)($totals['bags_in_pending_window'] ?? 0) > 0): ?>
-                        <tr class="table-warning fst-italic" style="font-size:0.78rem;">
-                            <td class="text-start fw-semibold">Side / Pending <span class="text-muted fw-normal">(Not in Ready)</span></td>
-                            <?php foreach (get_blood_groups() as $bg): $pv = (int)($summary['group_movement'][$bg]['pending'] ?? 0); ?><td><?= $pv > 0 ? $pv : '—' ?></td><?php endforeach; ?>
+                        <?php if ((int)($totals['bags_in_pending_window'] ?? 0) > 0):
+                            $chartPendBatches = bbms_group_pending_by_supplier($summary['pending_in_rows'] ?? []);
+                        ?>
+                        <tr class="table-warning fst-italic" style="font-size:0.86rem;">
+                            <td class="text-start fw-semibold py-2">Side / Pending</td>
+                            <?php foreach (get_blood_groups() as $bg): $pv = (int)($summary['group_movement'][$bg]['pending'] ?? 0); ?><td class="py-2"><?= $pv > 0 ? $pv : '—' ?></td><?php endforeach; ?>
                             <?php $ffpPend = (int)($summary['group_movement']['FFP']['pending'] ?? 0); ?>
-                            <td><?= $ffpPend > 0 ? $ffpPend : '—' ?></td>
-                            <td class="fw-bold"><?= (int)$totals['bags_in_pending_window'] ?></td>
+                            <td class="py-2"><?= $ffpPend > 0 ? $ffpPend : '—' ?></td>
+                            <td class="fw-bold py-2"><?= (int)$totals['bags_in_pending_window'] ?></td>
                         </tr>
+                        <?php if (!empty($chartPendBatches)): ?>
+                        <tr class="table-warning" style="font-size:0.88rem;">
+                            <td colspan="<?= count(get_blood_groups()) + 3 ?>" class="text-start py-2 px-3">
+                                <strong class="me-2"><i class="bi bi-layers me-1"></i>Pending Batches (Supplier-wise):</strong>
+                                <?php foreach ($chartPendBatches as $pb):
+                                    $gParts = [];
+                                    foreach ($pb['groups'] as $gLbl => $gCnt) {
+                                        $gParts[] = $gCnt . ' ' . $gLbl;
+                                    }
+                                ?>
+                                <a href="<?= e(url('pages/pending_stock.php?supplier=' . urlencode($pb['supplier']))) ?>" class="badge bg-white text-dark border border-warning border-2 me-2 mb-1 px-2 py-1 fw-semibold text-decoration-none" style="font-size:0.84rem;" title="Open Pending Stock Batches for <?= e($pb['supplier']) ?>">
+                                    <strong><?= e($pb['supplier']) ?> (<?= (int)$pb['total'] ?>):</strong> <?= e(implode(', ', $gParts)) ?> <i class="bi bi-box-arrow-up-right ms-1 small text-muted"></i>
+                                </a>
+                                <?php endforeach; ?>
+                            </td>
+                        </tr>
+                        <?php endif; ?>
                         <?php endif; ?>
                     </tbody>
                 </table>
             </div>
+            <?php if ((int)($totals['bags_in_pending_window'] ?? 0) === 0): ?>
+            <div class="px-3 py-2 bg-warning-subtle border-top small text-dark d-flex align-items-center gap-2 mt-auto">
+                <i class="bi bi-layers text-warning-emphasis"></i>
+                <span><strong>Pending / Side Stock:</strong> None in this window (all bags in Ready stock).</span>
+            </div>
+            <?php endif; ?>
         </div>
     </div>
     <div class="col-md-5">
@@ -1015,16 +1040,40 @@ $sPendBatches = ((int)($totals['bags_in_pending_window'] ?? 0) > 0)
     </div>
     <?php if (has_perm('laboratory.view')): ?>
     <div class="col-md-5">
-        <div class="bbms-card h-100">
+        <div class="bbms-card h-100 d-flex flex-column">
             <div class="bbms-card-header py-1 px-2 small fw-bold bg-light">
                 <span><i class="bi bi-clipboard2-pulse text-primary me-1"></i>Lab Register Summary (لیب شیٹ)</span>
             </div>
-            <div class="p-2">
-                <table class="table table-sm table-bordered mb-0 small">
-                    <tr><td class="text-muted">Lab Tests / Slips</td><td class="text-end fw-bold"><?= (int)($lt['entry_count'] ?? 0) ?></td><td class="text-muted">Lab Receivable Due</td><td class="text-end text-primary fw-bold"><?= format_money($lt['total_lenay_hain'] ?? 0) ?></td></tr>
-                    <tr><td class="text-muted">Lab Cash In</td><td class="text-end text-success fw-bold"><?= format_money($lt['cash_received'] ?? 0) ?></td><td class="text-muted">Lab Payable (Shares/Exp)</td><td class="text-end text-danger fw-bold"><?= format_money($lt['total_denay_hain'] ?? 0) ?></td></tr>
-                    <tr><td class="text-muted">Lab Online In</td><td class="text-end text-info-emphasis fw-bold"><?= format_money($lt['online_received'] ?? 0) ?></td><td class="text-muted">Paid Shares &amp; Exp</td><td class="text-end text-danger">- <?= format_money((float)($lt['expense_paid'] ?? 0) + (float)($lt['share_paid'] ?? 0) + (float)($lt['dr_share_paid'] ?? 0)) ?></td></tr>
-                    <tr class="table-light fw-bold"><td colspan="2">Lab Final Cash in Hand</td><td colspan="2" class="text-end text-dark"><?= format_money($lt['final_amount'] ?? 0) ?></td></tr>
+            <div class="p-2 flex-grow-1 d-flex">
+                <table class="table table-bordered align-middle mb-0 w-100 h-100" style="font-size:0.9rem;">
+                    <tr>
+                        <td class="text-muted py-2">Lab Tests / Slips (لیب ٹیسٹ)</td>
+                        <td class="text-end fw-bold py-2"><?= (int)($lt['entry_count'] ?? 0) ?></td>
+                    </tr>
+                    <tr>
+                        <td class="text-muted py-2">Lab Cash In (نقد وصولی)</td>
+                        <td class="text-end text-success fw-bold py-2">+ <?= format_money($lt['cash_received'] ?? 0) ?></td>
+                    </tr>
+                    <tr>
+                        <td class="text-muted py-2">Lab Online In (آن لائن وصولی)</td>
+                        <td class="text-end text-info-emphasis fw-bold py-2">+ <?= format_money($lt['online_received'] ?? 0) ?></td>
+                    </tr>
+                    <tr>
+                        <td class="text-muted py-2">Lab Receivable Due (لینے ہیں)</td>
+                        <td class="text-end text-primary fw-bold py-2"><?= format_money($lt['total_lenay_hain'] ?? 0) ?></td>
+                    </tr>
+                    <tr>
+                        <td class="text-muted py-2">Lab Payable (Shares/Exp — دینے ہیں)</td>
+                        <td class="text-end text-danger fw-bold py-2"><?= format_money($lt['total_denay_hain'] ?? 0) ?></td>
+                    </tr>
+                    <tr>
+                        <td class="text-muted py-2">Paid Shares &amp; Exp (ادا شدہ)</td>
+                        <td class="text-end text-danger py-2">- <?= format_money((float)($lt['expense_paid'] ?? 0) + (float)($lt['share_paid'] ?? 0) + (float)($lt['dr_share_paid'] ?? 0)) ?></td>
+                    </tr>
+                    <tr class="table-success fw-bold">
+                        <td class="py-2">Lab Final Cash in Hand (لیب نقد کیش)</td>
+                        <td class="text-end fs-6 text-dark py-2"><?= format_money($lt['final_amount'] ?? 0) ?></td>
+                    </tr>
                 </table>
             </div>
         </div>

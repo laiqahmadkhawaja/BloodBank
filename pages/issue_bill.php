@@ -245,12 +245,12 @@ $waBillHref = ($waPhoneDigits !== '' && strlen($waPhoneDigits) >= 10)
         </div>
     </div>
 
-    <div class="row g-2 small bg-light border rounded p-2 mb-3">
-        <div class="col-md-6"><strong>Buyer / Patient:</strong> <?= e($issue['patient_name']) ?></div>
-        <div class="col-md-6"><strong>Hospital / Counter:</strong> <?= e($issue['hospital_name']) ?></div>
-        <div class="col-md-4"><strong>Phone:</strong> <?= e($issue['contact_phone'] ?: '—') ?></div>
-        <div class="col-md-4"><strong>Received By:</strong> <?= e($issue['received_by']) ?><?= !empty($issue['receiver_id_no']) ? ' (' . e($issue['receiver_id_no']) . ')' : '' ?></div>
-        <div class="col-md-4"><strong>Cross Match:</strong> <?= e($issue['special_requirements'] ?: 'Cross Match Compatible') ?></div>
+    <div class="row g-2 bg-light border rounded p-3 mb-3" style="font-size:0.96rem;">
+        <div class="col-md-6"><strong>Buyer / Patient:</strong> <span class="fw-bold text-dark"><?= e($issue['patient_name']) ?></span></div>
+        <div class="col-md-6"><strong>Hospital / Counter:</strong> <span class="fw-bold text-dark"><?= e($issue['hospital_name']) ?></span></div>
+        <div class="col-md-4"><strong>Phone:</strong> <span class="fw-semibold text-dark"><?= e($issue['contact_phone'] ?: '—') ?></span></div>
+        <div class="col-md-4"><strong>Received By:</strong> <span class="fw-semibold text-dark"><?= e($issue['received_by']) ?><?= !empty($issue['receiver_id_no']) ? ' (' . e($issue['receiver_id_no']) . ')' : '' ?></span></div>
+        <div class="col-md-4"><strong>Cross Match:</strong> <span class="fw-semibold text-dark"><?= e($issue['special_requirements'] ?: 'Cross Match Compatible') ?></span></div>
     </div>
 
     <table class="table table-bordered table-sm align-middle small mb-3">
@@ -300,7 +300,14 @@ $waBillHref = ($waPhoneDigits !== '' && strlen($waPhoneDigits) >= 10)
 
     <div class="row align-items-end g-3">
         <div class="col-md-7">
-            <div class="pay-stamp <?= $statusClass ?> mb-2"><?= e($statusLabel) ?></div>
+            <?php
+            $stampAmt = ((float)($invoice['balance_amount'] ?? 0) > 0.009)
+                ? (float)($invoice['balance_amount'] ?? 0)
+                : (float)($invoice['paid_amount'] ?? 0);
+            ?>
+            <div class="pay-stamp <?= $statusClass ?> mb-2 px-3 py-2" style="font-size:1.15rem;letter-spacing:0.5px;">
+                <?= e($statusLabel) ?> &mdash; <?= format_money($stampAmt) ?>
+            </div>
             <?php if (!empty($payments)): ?>
             <div class="small text-muted">
                 <strong>Payments:</strong>
@@ -320,9 +327,9 @@ $waBillHref = ($waPhoneDigits !== '' && strlen($waPhoneDigits) >= 10)
                 <?php if ((float)($invoice['discount_amount'] ?? 0) > 0): ?>
                 <tr><td class="text-muted">Discount:</td><td class="text-end">- <?= format_money($invoice['discount_amount']) ?></td></tr>
                 <?php endif; ?>
-                <tr class="border-top"><td class="fw-bold">Net Total:</td><td class="text-end fw-bold fs-6"><?= format_money($invoice['total_amount'] ?? 0) ?></td></tr>
-                <tr><td class="text-success fw-semibold">Paid Amount:</td><td class="text-end text-success fw-bold"><?= format_money($invoice['paid_amount'] ?? 0) ?></td></tr>
-                <tr><td class="text-danger fw-bold">Due / Balance:</td><td class="text-end text-danger fw-bold fs-6"><?= format_money($invoice['balance_amount'] ?? 0) ?></td></tr>
+                <tr class="border-top"><td class="fw-bold">Net Total:</td><td class="text-end fw-bold fs-5"><?= format_money($invoice['total_amount'] ?? 0) ?></td></tr>
+                <tr><td class="text-success fw-bold">Paid Amount:</td><td class="text-end text-success fw-bold fs-5"><?= format_money($invoice['paid_amount'] ?? 0) ?></td></tr>
+                <tr><td class="text-danger fw-bold">Due / Balance:</td><td class="text-end text-danger fw-bold fs-5"><?= format_money($invoice['balance_amount'] ?? 0) ?></td></tr>
             </table>
         </div>
     </div>

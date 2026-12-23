@@ -4368,6 +4368,7 @@ function bbms_build_shift_chronological_log(array $summary): array
         ];
     }
 
+    $standalonePurchGroups = [];
     foreach ($summary['stock_in_rows'] ?? [] as $si) {
         if (!empty($mergedPurchaseUnitIds[(int)$si['id']])) {
             continue; // Consolidated into its Blood Bags Purchase row below
@@ -4380,6 +4381,17 @@ function bbms_build_shift_chronological_log(array $summary): array
         $bag = bbms_display_bag_no($si['barcode']) ?: '—';
         $isPurch = ($si['donor_type'] === 'External Purchase');
         $wasApprovedFromPending = !empty($si['approved_at']);
+
+        // Group standalone External Purchase bags by Supplier + Minute (e.g. 4 O+ WB added at 09:14 AM -> 1 row)
+        if ($isPurch && !$wasApprovedFromPending) {
+            $sortDt = (string)($si['created_at'] ?: $si['collection_datetime']);
+            $grpKey = strtolower(trim(preg_replace('/\s+/', ' ', (string)$si['source_name'])))
+                . '|' . substr($sortDt, 0, 16)
+                . '|' . strtolower(trim((string)($si['staff_name'] ?? 'Staff')));
+            $standalonePurchGroups[$grpKey][] = $si;
+            continue;
+        }
+
         $lbl = $wasApprovedFromPending ? 'Approved → Ready' : ($isPurch ? 'Purchase In' : 'Donation In');
         $rows[] = [
             'sort_dt' => $wasApprovedFromPending ? $si['approved_at'] : ($si['created_at'] ?: $si['collection_datetime']),
@@ -4402,6 +4414,64 @@ function bbms_build_shift_chronological_log(array $summary): array
             'amount_due' => 0.0,
             'pay_mode' => $si['inventory_status'],
             'staff' => $si['staff_name'] ?? 'Staff',
+        ];
+    }
+
+    foreach ($standalonePurchGroups as $pUnits) {
+        $first = $pUnits[0];
+        $cnt = count($pUnits);
+        $compCounts = [];
+        $shortCounts = [];
+        $bagList = [];
+        $expDates = [];
+        $statuses = [];
+        foreach ($pUnits as $pu) {
+            $pBg = $pu['confirmed_blood_group'] ?: $pu['initial_blood_group'];
+            $cShort = $pu['comp_short'] ?? 'WB';
+            $fullLbl = format_blood_group($pBg) . ' ' . bbms_comp_full_label($cShort);
+            $shortLbl = format_blood_group($pBg) . ' (' . $cShort . ')';
+            $compCounts[$fullLbl] = ($compCounts[$fullLbl] ?? 0) + 1;
+            $shortCounts[$shortLbl] = ($shortCounts[$shortLbl] ?? 0) + 1;
+            $bNo = bbms_display_bag_no($pu['barcode']);
+            if ($bNo !== '') {
+                $bagList[] = $bNo;
+            }
+            if (!empty($pu['expiry_date'])) {
+                $expDates[format_date($pu['expiry_date'])] = true;
+            }
+            if (!empty($pu['inventory_status'])) {
+                $statuses[$pu['inventory_status']] = true;
+            }
+        }
+        $grpParts = [];
+        foreach ($compCounts as $lbl => $n) {
+            $grpParts[] = $n . ' ' . $lbl;
+        }
+        $shortParts = [];
+        foreach ($shortCounts as $lbl => $n) {
+            $shortParts[] = $n . ' ' . $lbl;
+        }
+        $expText = !empty($expDates) ? 'Exp ' . implode(', ', array_keys($expDates)) : '';
+        $bagDisp = (!empty($bagList) ? 'Bag #: ' . implode(', ', $bagList) . ($expText !== '' ? ' • ' : '') : '') . $expText;
+        $rows[] = [
+            'sort_dt' => $first['created_at'] ?: $first['collection_datetime'],
+            'type' => 'IN',
+            'badge_cls' => 'bg-primary-subtle text-primary border border-primary-subtle',
+            'type_label' => 'Purchase In',
+            'ref' => $cnt === 1 ? (bbms_display_bag_no($first['barcode']) ?: '—') : ($cnt . ' Bags'),
+            'sub_ref' => $cnt === 1 ? ($first['comp_short'] ?? 'WB') : 'Batch',
+            'party' => $first['source_name'],
+            'party_sub' => 'Supplier Purchase' . ($cnt > 1 ? ' • ' . $cnt . ' Bag(s)' : ''),
+            'bag_detail' => implode(', ', $shortParts) . ($expText !== '' ? ' • ' . $expText : ''),
+            'group_display' => implode(', ', $grpParts),
+            'bag_display' => $bagDisp,
+            'donor' => $first['source_name'],
+            'consumables' => '—',
+            'amount_total' => 0.0,
+            'amount_paid' => 0.0,
+            'amount_due' => 0.0,
+            'pay_mode' => implode(', ', array_keys($statuses)),
+            'staff' => $first['staff_name'] ?? 'Staff',
         ];
     }
 
