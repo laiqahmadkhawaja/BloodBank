@@ -1059,13 +1059,10 @@ function bbms_get_receivable_khatas(string $mode = 'buyer', bool $onlyWithDue = 
         }
     }
 
-    if ($onlyWithDue) {
-        $groups = array_filter($groups, fn($g) => $g['balance_amount'] > 0.009);
-    }
-
     // Attach Pure Ledger Receipt Vouchers (fixed bills + separate receipt vouchers)
     $recVouchers = bbms_fetch_active_ledger_vouchers('receivable');
     $vByKey = [];
+    $vByHospExact = [];
     foreach ($recVouchers as $rv) {
         $rvScope = (string)($rv['party_scope'] ?? '');
         if ($mode === 'hospital') {
@@ -1075,16 +1072,25 @@ function bbms_get_receivable_khatas(string $mode = 'buyer', bool $onlyWithDue = 
             $vk = ((int)($rv['hospital_id'] ?? 0) > 0)
                 ? (string)(int)$rv['hospital_id']
                 : trim((string)$rv['party_key']);
+            $vByKey[$vk][] = $rv;
         } else {
-            if (!in_array($rvScope, ['patient', 'buyer'], true)) {
-                continue;
+            if (in_array($rvScope, ['patient', 'buyer'], true)) {
+                $vk = trim((string)$rv['party_key']);
+                $vByKey[$vk][] = $rv;
+            } elseif ($mode === 'buyer' && $rvScope === 'hospital' && (int)($rv['hospital_id'] ?? 0) > 0) {
+                $hkMatch = (int)$rv['hospital_id'] . '|' . strtolower(trim(preg_replace('/\s+/', ' ', (string)$rv['party_name'])));
+                $vByHospExact[$hkMatch][] = $rv;
             }
-            $vk = trim((string)$rv['party_key']);
         }
-        $vByKey[$vk][] = $rv;
     }
     foreach ($groups as &$g) {
         $matched = $vByKey[(string)$g['key']] ?? [];
+        if ($mode === 'buyer' && (int)($g['hospital_id'] ?? 0) > 0) {
+            $gHospNameMatch = (int)$g['hospital_id'] . '|' . strtolower(trim(preg_replace('/\s+/', ' ', (string)$g['name'])));
+            if (!empty($vByHospExact[$gHospNameMatch])) {
+                $matched = array_merge($matched, $vByHospExact[$gHospNameMatch]);
+            }
+        }
         $vSum = 0.0;
         foreach ($matched as $mv) {
             $vSum += (float)$mv['amount'];
@@ -1098,9 +1104,41 @@ function bbms_get_receivable_khatas(string $mode = 'buyer', bool $onlyWithDue = 
         if ($vSum > 0) {
             $g['paid_amount'] = round((float)$g['paid_amount'] + $vSum, 2);
             $g['balance_amount'] = max(0.0, round((float)$g['balance_amount'] - $vSum, 2));
+            if ($g['balance_amount'] <= 0.009) {
+                $g['due_bill_count'] = 0;
+            } else {
+                // Allocate receipt vouchers FIFO across due invoices so due_bill_count reflects remaining open bills
+                $invsAsc = $g['invoices'];
+                usort($invsAsc, static function (array $a, array $b): int {
+                    return strcmp((string)$a['invoice_date'], (string)$b['invoice_date'])
+                        ?: ((int)$a['invoice_id'] <=> (int)$b['invoice_id']);
+                });
+                $remCredit = $vSum;
+                $openCount = 0;
+                foreach ($invsAsc as $invRow) {
+                    if (!in_array($invRow['status'], ['Unpaid', 'Partially Paid'], true)) {
+                        continue;
+                    }
+                    $invBal = round((float)$invRow['balance_amount'], 2);
+                    if ($invBal <= 0.009) {
+                        continue;
+                    }
+                    if ($remCredit >= $invBal - 0.009) {
+                        $remCredit = max(0.0, round($remCredit - $invBal, 2));
+                    } else {
+                        $remCredit = 0.0;
+                        $openCount++;
+                    }
+                }
+                $g['due_bill_count'] = $openCount;
+            }
         }
     }
     unset($g);
+
+    if ($onlyWithDue) {
+        $groups = array_filter($groups, fn($g) => $g['balance_amount'] > 0.009);
+    }
 
     usort($groups, function ($a, $b) {
         $balCmp = $b['balance_amount'] <=> $a['balance_amount'];
@@ -4780,7 +4818,7 @@ function bbms_ensure_ledger_vouchers_table(): void
             `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             INDEX `idx_plv_side_key` (`ledger_side`, `party_key`, `status`),
             INDEX `idx_plv_date` (`voucher_date`, `status`)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
     );
     $ensured = true;
 }
@@ -4976,6 +5014,36 @@ function bbms_get_supplier_khatas(): array
         }
         unset($sg);
     }
+
+    foreach ($supplierGroups as &$sg) {
+        if ((float)$sg['voucher_paid_amount'] > 0) {
+            if ($sg['due_amount'] <= 0.009) {
+                $sg['due_count'] = 0;
+            } else {
+                $expAsc = $sg['expenses'];
+                usort($expAsc, static function (array $a, array $b): int {
+                    return strcmp((string)$a['expense_date'], (string)$b['expense_date'])
+                        ?: ((int)$a['id'] <=> (int)$b['id']);
+                });
+                $remPayCredit = (float)$sg['voucher_paid_amount'];
+                $openExpCount = 0;
+                foreach ($expAsc as $exRow) {
+                    if (stripos((string)$exRow['payment_method'], 'Due') === false) {
+                        continue;
+                    }
+                    $exAmt = round((float)$exRow['amount'], 2);
+                    if ($remPayCredit >= $exAmt - 0.009) {
+                        $remPayCredit = max(0.0, round($remPayCredit - $exAmt, 2));
+                    } else {
+                        $remPayCredit = 0.0;
+                        $openExpCount++;
+                    }
+                }
+                $sg['due_count'] = $openExpCount;
+            }
+        }
+    }
+    unset($sg);
 
     $list = array_values($supplierGroups);
     usort($list, fn($a, $b) => ($b['due_amount'] <=> $a['due_amount']) ?: strcmp($b['last_date'], $a['last_date']));

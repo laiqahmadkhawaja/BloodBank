@@ -37,19 +37,19 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
     <div class="pb-4 flex-grow-1">
         <?php if ($simpleMode): ?>
             <div class="bbms-nav-section">Main Menu</div>
-            <?= $navItem('dashboard.php', 'bi-house-heart', 'Home', 'dashboard.view') ?>
-            <?= $navItem('daily_report.php', 'bi-clipboard2-data', 'Daily Stock Report', 'reports.view') ?>
+            <?= $navItem('dashboard.php', 'bi-house-heart', 'Home (Main Working)', 'dashboard.view') ?>
             <?= $navItem('quick_issue.php', 'bi-file-earmark-medical', 'Patient Issue & Report', 'issues.view') ?>
             <?= $navItem('direct_donor_issue.php', 'bi-droplet-half', 'Replacement Bleed & Issue', 'issues.view') ?>
             <?= $navItem('separation_only.php', 'bi-layers-half', 'Separation Only', 'inventory.create') ?>
             <?= $navItem('pending_stock.php', 'bi-hourglass-split', 'Pending Stock', 'inventory.view', $sidebarPendingCount) ?>
             <?= $navItem('stock_purchase.php', 'bi-bag-plus', 'Stock In (Bulk Buy)', 'inventory.create') ?>
-            <?= $navItem('bulk_sale.php', 'bi-truck', 'Bulk Stock Out (Party Sale)', 'issues.view') ?>
+            <?= $navItem('bulk_sale.php', 'bi-truck', 'Stock Out (Bulk Sale)', 'issues.view') ?>
             <?= $navItem('consumables.php', 'bi-box2-heart', 'Consumable Items', 'inventory.view') ?>
             <?= $navItem('shift_sheet.php', 'bi-file-earmark-richtext', 'Shift Register Sheet', 'reports.view') ?>
             <?= $navItem('quick_donate.php', 'bi-heart-pulse', 'Donor Entry (New Donor)', 'donations.create') ?>
             <?= $navItem('activity_history.php', 'bi-activity', 'Live Activity History', 'issues.view') ?>
             <?= $navItem('inventory.php', 'bi-droplet-half', 'Blood Stock & Expiry', 'inventory.view') ?>
+            <?= $navItem('discards.php', 'bi-trash3', 'Discard / Wastage', 'discards.view') ?>
             <?= $navItem('lab_register.php', 'bi-clipboard2-pulse', 'Lab Sheet (لیب رجسٹر)', 'laboratory.view') ?>
             <?= $navItem('simple_reports.php', 'bi-bar-chart-line', 'Sales & Reports', 'reports.view') ?>
             <?php if (has_perm('reports.view')): ?>
@@ -67,6 +67,7 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?= $navItem('patients.php', 'bi-person-vcard', 'Patients List', 'patients.view') ?>
             <?= $navItem('users.php', 'bi-person-gear', 'Staff & Users', 'users.view') ?>
             <?= $navItem('rates_settings.php', 'bi-sliders', 'Rates & Screening Setup', 'settings.view') ?>
+            <?= $navItem('daily_report.php', 'bi-archive', 'Shift Archive & Owner Khata', 'reports.view') ?>
             <?php if (is_super_admin()): ?>
             <?= $navItem('system_update.php', 'bi-cloud-arrow-up', 'System Update', 'settings.edit') ?>
             <?php endif; ?>

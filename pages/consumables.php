@@ -116,13 +116,13 @@ include __DIR__ . '/../includes/layout_start.php';
                 <span class="badge bg-dark"><?= count($items) ?> Item(s)</span>
             </div>
             <div class="table-responsive">
-                <table class="table table-hover align-middle mb-0 small">
+                <table class="table table-hover align-middle mb-0 small" id="consStockTable" data-sortable="1">
                     <thead class="table-light">
                         <tr>
                             <th>Item Name</th>
                             <th>Category</th>
                             <th class="text-center">Available Stock</th>
-                            <?php if ($canEdit): ?><th>Stock In / Use</th><th></th><?php endif; ?>
+                            <?php if ($canEdit): ?><th data-no-sort="1">Stock In / Use</th><th data-no-sort="1"></th><?php endif; ?>
                         </tr>
                     </thead>
                     <tbody>

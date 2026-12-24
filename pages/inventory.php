@@ -346,6 +346,7 @@ if ($viewId > 0) {
 // Inventory Search & FEFO Filter List
 $bgFilter = trim((string)($_GET['blood_group'] ?? ''));
 $compFilter = (int)($_GET['component_id'] ?? 0);
+$excludeFfp = !empty($_GET['exclude_ffp']);
 $statusFilter = trim((string)($_GET['status'] ?? ''));
 $locFilter = (int)($_GET['location_id'] ?? 0);
 $barcodeFilter = trim((string)($_GET['barcode'] ?? ''));
@@ -369,6 +370,8 @@ if ($bgFilter !== '') {
 if ($compFilter > 0) {
     $where[] = "bu.component_id = ?";
     $params[] = $compFilter;
+} elseif ($excludeFfp) {
+    $where[] = "bc.code != 'FFP' AND COALESCE(bu.confirmed_blood_group, bu.initial_blood_group) != 'FFP'";
 }
 if ($statusFilter !== '') {
     $where[] = "bu.inventory_status = ?";
@@ -467,6 +470,7 @@ include __DIR__ . '/../includes/layout_start.php';
 
 <div class="bbms-card p-3 mb-3">
     <form method="get" class="row g-2 align-items-end">
+        <?php if ($excludeFfp): ?><input type="hidden" name="exclude_ffp" value="1"><?php endif; ?>
         <div class="col-6 col-md-2">
             <label class="form-label small fw-semibold">Bag # / Supplier / Donor</label>
             <input type="text" name="barcode" class="form-control form-control-sm" value="<?= e($barcodeFilter) ?>" placeholder="Bag #, Supplier or Donor...">
@@ -515,6 +519,12 @@ include __DIR__ . '/../includes/layout_start.php';
             <button type="submit" class="btn btn-sm btn-blood flex-fill">Filter</button>
             <a href="<?= e(url('pages/inventory.php')) ?>" class="btn btn-sm btn-outline-secondary">Reset</a>
         </div>
+        <?php if ($excludeFfp): ?>
+        <div class="col-12">
+            <span class="badge bg-info-subtle text-dark border"><i class="bi bi-funnel me-1"></i>Showing Whole Blood / Non-FFP Ready Stock Only</span>
+            <a href="<?= e(url('pages/inventory.php?status=' . urlencode($statusFilter))) ?>" class="small ms-2 text-decoration-none">Show All Components (incl. FFP)</a>
+        </div>
+        <?php endif; ?>
     </form>
 </div>
 

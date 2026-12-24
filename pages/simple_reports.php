@@ -155,7 +155,7 @@ foreach ($salesRows as $sr) {
 }
 
 // Separate Due Payments Record (ONLY_FULL_GROUP_BY safe)
-$dueInvoices = db_fetch_all(
+$rawDueInvoices = db_fetch_all(
     "SELECT inv.id AS invoice_id, inv.invoice_number, inv.invoice_date, inv.hospital_id, inv.patient_id, inv.total_amount, inv.paid_amount, inv.balance_amount, inv.status, inv.notes,
             bi.id AS issue_id, bi.issue_code, bi.voucher_number, bi.issue_datetime, bi.received_by,
             p.full_name AS patient_name, p.contact_phone, h.hospital_name,
@@ -166,19 +166,76 @@ $dueInvoices = db_fetch_all(
      LEFT JOIN patients p ON p.id = inv.patient_id
      LEFT JOIN blood_issues bi ON bi.id = inv.issue_id
      WHERE inv.is_deleted = 0 AND inv.status IN ('Unpaid', 'Partially Paid') AND inv.balance_amount > 0
-     ORDER BY inv.invoice_date DESC, inv.id DESC"
+     ORDER BY inv.invoice_date ASC, inv.id ASC"
 );
+$recVouchersPool = [];
+$recHospPool = [];
+foreach (bbms_fetch_active_ledger_vouchers('receivable') as $rv) {
+    $rvScope = (string)($rv['party_scope'] ?? '');
+    if (in_array($rvScope, ['patient', 'buyer'], true)) {
+        $vk = trim((string)$rv['party_key']);
+        $recVouchersPool[$vk] = round(($recVouchersPool[$vk] ?? 0.0) + (float)$rv['amount'], 2);
+    } elseif ($rvScope === 'hospital' && (int)($rv['hospital_id'] ?? 0) > 0) {
+        $hk = (int)$rv['hospital_id'] . '|' . strtolower(trim(preg_replace('/\s+/', ' ', (string)$rv['party_name'])));
+        $recHospPool[$hk] = round(($recHospPool[$hk] ?? 0.0) + (float)$rv['amount'], 2);
+    }
+}
+$dueInvoices = [];
+foreach ($rawDueInvoices as $di) {
+    $pName = trim((string)($di['patient_name'] ?: $di['hospital_name']));
+    $pKey = bbms_party_key_from_row($pName, $di['contact_phone'] ?? '', (int)$di['hospital_id']);
+    $hkMatch = (int)$di['hospital_id'] . '|' . strtolower(trim(preg_replace('/\s+/', ' ', $pName)));
+    $bal = round((float)$di['balance_amount'], 2);
+    if (($recVouchersPool[$pKey] ?? 0.0) > 0.009) {
+        $apply = min($bal, $recVouchersPool[$pKey]);
+        $recVouchersPool[$pKey] = round($recVouchersPool[$pKey] - $apply, 2);
+        $bal = round($bal - $apply, 2);
+        $di['paid_amount'] = round((float)$di['paid_amount'] + $apply, 2);
+    }
+    if ($bal > 0.009 && ($recHospPool[$hkMatch] ?? 0.0) > 0.009) {
+        $apply = min($bal, $recHospPool[$hkMatch]);
+        $recHospPool[$hkMatch] = round($recHospPool[$hkMatch] - $apply, 2);
+        $bal = round($bal - $apply, 2);
+        $di['paid_amount'] = round((float)$di['paid_amount'] + $apply, 2);
+    }
+    $di['balance_amount'] = $bal;
+    if ($bal > 0.009) {
+        $dueInvoices[] = $di;
+    }
+}
+$dueInvoices = array_reverse($dueInvoices);
+
 $dueKhatas = bbms_get_receivable_khatas('buyer', true);
 $totalDueReceivable = 0.0;
 foreach ($dueInvoices as $di) {
     $totalDueReceivable += (float)$di['balance_amount'];
 }
 
-$duePurchases = db_fetch_all(
+$rawDuePurchases = db_fetch_all(
     "SELECT * FROM expenses
      WHERE is_deleted = 0 AND payment_method LIKE '%Due%' AND status != 'Voided'
-     ORDER BY expense_date DESC, id DESC"
+     ORDER BY expense_date ASC, id ASC"
 );
+$payVouchersPool = [];
+foreach (bbms_fetch_active_ledger_vouchers('payable') as $pv) {
+    $vKey = strtolower(trim(preg_replace('/\s+/', ' ', (string)($pv['party_name'] ?: $pv['party_key']))));
+    $payVouchersPool[$vKey] = round(($payVouchersPool[$vKey] ?? 0.0) + (float)$pv['amount'], 2);
+}
+$duePurchases = [];
+foreach ($rawDuePurchases as $dp) {
+    $vKey = strtolower(trim(preg_replace('/\s+/', ' ', (string)($dp['vendor_name'] ?: 'General Supplier'))));
+    $amt = round((float)$dp['amount'], 2);
+    if (($payVouchersPool[$vKey] ?? 0.0) > 0.009) {
+        $apply = min($amt, $payVouchersPool[$vKey]);
+        $payVouchersPool[$vKey] = round($payVouchersPool[$vKey] - $apply, 2);
+        $amt = round($amt - $apply, 2);
+    }
+    $dp['amount'] = $amt;
+    if ($amt > 0.009) {
+        $duePurchases[] = $dp;
+    }
+}
+$duePurchases = array_reverse($duePurchases);
 $unpaidIssueShares = db_fetch_all(
     "SELECT bi.id AS issue_id, bi.issue_code, bi.voucher_number, bi.issue_datetime, bi.ref_by, bi.share_amount,
             p.full_name AS patient_name, h.hospital_name
@@ -513,7 +570,7 @@ include __DIR__ . '/../includes/layout_start.php';
         <a href="<?= e(url('pages/party_ledger.php')) ?>" class="btn btn-sm btn-khata-rec py-1 px-2 bbms-no-print fw-semibold"><i class="bi bi-journal-text me-1"></i>Open Full Khata Module</a>
     </div>
     <div class="table-responsive">
-        <table class="table table-sm table-hover align-middle mb-0 small">
+        <table class="table table-sm table-hover align-middle mb-0 small" id="srDueSummaryTable" data-sortable="1">
             <thead class="table-light">
                 <tr>
                     <th>Party / Customer</th>
@@ -522,8 +579,8 @@ include __DIR__ . '/../includes/layout_start.php';
                     <th class="text-end">Total Billed</th>
                     <th class="text-end text-success">Paid</th>
                     <th class="text-end khata-rec">Total Party Due</th>
-                    <th class="bbms-no-print">Receive Lump-Sum (اکٹھی وصولی)</th>
-                    <th class="bbms-no-print">Khata</th>
+                    <th class="bbms-no-print" data-no-sort="1">Receive Lump-Sum (اکٹھی وصولی)</th>
+                    <th class="bbms-no-print" data-no-sort="1">Khata</th>
                 </tr>
             </thead>
             <tbody>
@@ -635,8 +692,8 @@ include __DIR__ . '/../includes/layout_start.php';
         <span class="badge khata-pay-badge"><?= count($duePurchases) ?> Pending</span>
     </div>
     <div class="table-responsive">
-        <table class="table table-sm table-hover align-middle mb-0 small">
-            <thead class="table-light"><tr><th>Code</th><th>Date</th><th>Supplier</th><th>Description</th><th class="text-end khata-pay">Payable Due</th><th class="bbms-no-print">Pay Supplier</th></tr></thead>
+        <table class="table table-sm table-hover align-middle mb-0 small" id="srPayableTable" data-sortable="1">
+            <thead class="table-light"><tr><th>Code</th><th>Date</th><th>Supplier</th><th>Description</th><th class="text-end khata-pay">Payable Due</th><th class="bbms-no-print" data-no-sort="1">Pay Supplier</th></tr></thead>
             <tbody>
                 <?php foreach ($duePurchases as $dp):
                     $dpSearch = strtolower(trim(($dp['vendor_name'] ?? '') . ' ' . ($dp['expense_code'] ?? '') . ' ' . ($dp['description'] ?? '')));
@@ -712,8 +769,8 @@ include __DIR__ . '/../includes/layout_start.php';
         <span class="badge bg-warning text-dark"><?= count($pendingStockRows) ?> Pending</span>
     </div>
     <div class="table-responsive">
-        <table class="table table-sm table-hover align-middle mb-0 small">
-            <thead class="table-light"><tr><th>Date</th><th>Bag #</th><th>Group</th><th>Comp</th><th>Source</th><th>Expiry</th><th class="bbms-no-print">Approve</th></tr></thead>
+        <table class="table table-sm table-hover align-middle mb-0 small" id="srPendingStockTable" data-sortable="1">
+            <thead class="table-light"><tr><th>Date</th><th>Bag #</th><th>Group</th><th>Comp</th><th>Source</th><th>Expiry</th><th class="bbms-no-print" data-no-sort="1">Approve</th></tr></thead>
             <tbody>
                 <?php foreach ($pendingStockRows as $ps): $psBag = bbms_display_bag_no($ps['barcode']); ?>
                 <tr>

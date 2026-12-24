@@ -578,8 +578,53 @@
     window.initPkDates(document);
 
     // Global DataTable-like Click-to-Sort Columns (auto-applies across all data tables + explicit data-sortable="1")
+    function cleanSortThText(th) {
+        if (!th) return '';
+        return th.textContent.replace(/[▲▼⇅]+/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+    }
+
+    function hashSortStr(str) {
+        let h = 5381;
+        for (let i = 0; i < str.length; i++) {
+            h = ((h << 5) + h) ^ str.charCodeAt(i);
+        }
+        return (h >>> 0).toString(36);
+    }
+
+    function getSortStorageKey(tbl, tblIdx, hdrSig) {
+        const pathKey = (window.location && window.location.pathname) ? window.location.pathname : 'default';
+        const tblKey = tbl.id ? tbl.id : ('idx_' + tblIdx);
+        return 'bbms_tbl_sort:' + pathKey + ':' + tblKey + ':' + hashSortStr(hdrSig || '');
+    }
+
+    function readSavedTableSort(storageKey) {
+        try {
+            const raw = window.localStorage ? window.localStorage.getItem(storageKey) : null;
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            if (!parsed || typeof parsed.col !== 'number' || (parsed.dir !== 'asc' && parsed.dir !== 'desc')) {
+                return null;
+            }
+            return parsed;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function writeSavedTableSort(storageKey, colIdx, dir, colLabel) {
+        try {
+            if (window.localStorage) {
+                window.localStorage.setItem(storageKey, JSON.stringify({
+                    col: colIdx,
+                    dir: dir,
+                    label: colLabel || ''
+                }));
+            }
+        } catch (_) {}
+    }
+
     window.initSortableTables = function (root) {
-        (root || document).querySelectorAll('table.table, table[data-sortable="1"]').forEach(function (tbl) {
+        (root || document).querySelectorAll('table.table, table[data-sortable="1"]').forEach(function (tbl, tblIdx) {
             if (tbl.dataset.sortWired === '1') return;
             if (tbl.getAttribute('data-no-sort') === '1') return;
             if (tbl.closest('[data-no-sort="1"], .bill-sheet, .a4-sheet, .cert-sheet')) return;
@@ -592,7 +637,14 @@
             const hdrRow = thead.rows[thead.rows.length - 1];
             if (!hdrRow || hdrRow.cells.length < 2) return;
             if (!explicitOptIn && Array.from(hdrRow.cells).some(function (c) { return c.colSpan > 1 || c.rowSpan > 1; })) return;
-            if (!explicitOptIn && tbody.querySelector('input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), select, textarea')) return;
+            if (!explicitOptIn) {
+                const hasGridInputs = Array.from(
+                    tbody.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), select, textarea')
+                ).some(function (el) {
+                    return !el.closest('td form, th form');
+                });
+                if (hasGridInputs) return;
+            }
 
             tbl.dataset.sortWired = '1';
 
@@ -600,6 +652,42 @@
             const initCol = tbl.hasAttribute('data-init-sort-col') ? parseInt(tbl.getAttribute('data-init-sort-col'), 10) : -1;
             const initDir = tbl.getAttribute('data-init-sort-dir') === 'desc' ? 'desc' : 'asc';
             const skipLabels = { pick: 1, action: 1, actions: 1, print: 1, remove: 1, view: 1 };
+            const hdrSig = ths.map(cleanSortThText).filter(function (t) { return t !== ''; }).join('|');
+            const storageKey = getSortStorageKey(tbl, tblIdx, hdrSig);
+            const rowNumCols = ths.reduce(function (acc, th, i) {
+                if (th.getAttribute('data-row-num') === '1') acc.push(i);
+                return acc;
+            }, []);
+
+            function isSortableTh(th) {
+                if (!th) return false;
+                if (th.getAttribute('data-no-sort') === '1') return false;
+                if (th.querySelector('input, select, button')) return false;
+                const hdrTxt = cleanSortThText(th);
+                if (th.getAttribute('data-sort-col') !== '1' && (hdrTxt === '' || skipLabels[hdrTxt])) return false;
+                return true;
+            }
+
+            function resolveSavedCol(saved) {
+                if (!saved) return -1;
+                if (saved.label) {
+                    for (let i = 0; i < ths.length; i++) {
+                        if (cleanSortThText(ths[i]) === saved.label && isSortableTh(ths[i])) {
+                            return i;
+                        }
+                    }
+                }
+                if (saved.col >= 0 && saved.col < ths.length && isSortableTh(ths[saved.col])) {
+                    return saved.col;
+                }
+                return -1;
+            }
+
+            const savedSort = readSavedTableSort(storageKey);
+            const resolvedSavedCol = resolveSavedCol(savedSort);
+            const hasValidSavedSort = resolvedSavedCol >= 0;
+            const activeInitCol = hasValidSavedSort ? resolvedSavedCol : initCol;
+            const activeInitDir = hasValidSavedSort ? savedSort.dir : initDir;
 
             function parsePkOrIsoDate(raw) {
                 const mIso = raw.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?)?(?:\s|$)/);
@@ -674,7 +762,19 @@
                 if (typeof r._bbmsOrigIdx === 'undefined') r._bbmsOrigIdx = i;
             });
 
-            function sortByColumn(colIdx, dir) {
+            function renumberVisibleRows() {
+                if (!rowNumCols.length) return;
+                let visNo = 1;
+                Array.from(tbody.rows).forEach(function (r) {
+                    if (isFixedRow(r) || r.style.display === 'none') return;
+                    const no = visNo++;
+                    rowNumCols.forEach(function (ci) {
+                        if (r.cells[ci]) r.cells[ci].textContent = no;
+                    });
+                });
+            }
+
+            function sortByColumn(colIdx, dir, persist) {
                 const allRows = Array.from(tbody.rows);
                 const fixedRows = allRows.filter(isFixedRow);
                 const dataRows = allRows.filter(function (r) { return !isFixedRow(r); });
@@ -699,6 +799,7 @@
 
                 dataRows.forEach(function (r) { tbody.appendChild(r); });
                 fixedRows.forEach(function (r) { tbody.appendChild(r); });
+                renumberVisibleRows();
 
                 ths.forEach(function (th, i) {
                     const icon = th.querySelector('.bbms-sort-icon');
@@ -714,13 +815,14 @@
                         }
                     }
                 });
+
+                if (persist) {
+                    writeSavedTableSort(storageKey, colIdx, dir, cleanSortThText(ths[colIdx]));
+                }
             }
 
             ths.forEach(function (th, idx) {
-                if (th.getAttribute('data-no-sort') === '1') return;
-                if (th.querySelector('input, select, button')) return;
-                const hdrTxt = th.textContent.replace(/\s+/g, ' ').trim().toLowerCase();
-                if (th.getAttribute('data-sort-col') !== '1' && (hdrTxt === '' || skipLabels[hdrTxt])) return;
+                if (!isSortableTh(th)) return;
 
                 th.classList.add('bbms-th-sort');
                 th.setAttribute('role', 'button');
@@ -728,10 +830,10 @@
                 if (!th.title) th.title = 'Click to sort column';
                 const icon = document.createElement('span');
                 icon.className = 'bbms-sort-icon';
-                if (idx === initCol) {
-                    th.classList.add(initDir === 'desc' ? 'sort-desc' : 'sort-asc');
-                    th.dataset.sortDir = initDir;
-                    icon.textContent = initDir === 'desc' ? '▼' : '▲';
+                if (idx === activeInitCol) {
+                    th.classList.add(activeInitDir === 'desc' ? 'sort-desc' : 'sort-asc');
+                    th.dataset.sortDir = activeInitDir;
+                    icon.textContent = activeInitDir === 'desc' ? '▼' : '▲';
                 } else {
                     icon.textContent = '⇅';
                 }
@@ -740,7 +842,7 @@
                 function trigger(e) {
                     if (e && e.target && e.target.closest('a, button, input, select')) return;
                     const nextDir = th.dataset.sortDir === 'asc' ? 'desc' : 'asc';
-                    sortByColumn(idx, nextDir);
+                    sortByColumn(idx, nextDir, true);
                 }
                 th.addEventListener('click', trigger);
                 th.addEventListener('keydown', function (e) {
@@ -750,9 +852,35 @@
                     }
                 });
             });
+
+            tbl._bbmsApplySavedSort = function () {
+                const latest = readSavedTableSort(storageKey);
+                const latestCol = resolveSavedCol(latest);
+                if (latestCol >= 0) {
+                    sortByColumn(latestCol, latest.dir, false);
+                } else if (initCol >= 0 && initCol < ths.length && isSortableTh(ths[initCol])) {
+                    sortByColumn(initCol, initDir, false);
+                } else {
+                    renumberVisibleRows();
+                }
+            };
+
+            if (activeInitCol >= 0 && activeInitCol < ths.length && isSortableTh(ths[activeInitCol])) {
+                sortByColumn(activeInitCol, activeInitDir, false);
+            } else {
+                renumberVisibleRows();
+            }
         });
     };
     window.initSortableTables(document);
+    window.addEventListener('pageshow', function (e) {
+        if (!e.persisted) return;
+        document.querySelectorAll('table[data-sort-wired="1"]').forEach(function (tbl) {
+            if (typeof tbl._bbmsApplySavedSort === 'function') {
+                tbl._bbmsApplySavedSort();
+            }
+        });
+    });
 
     // Mobile-Fit Document Stage Scaling (keeps full A4 Report / Bill visible on narrow phones without right-edge clipping)
     function fitDocStages() {

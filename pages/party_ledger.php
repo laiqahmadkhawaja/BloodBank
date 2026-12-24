@@ -1455,9 +1455,9 @@ if (!$isDetailView):
         <span><i class="bi bi-list-ol text-primary me-2"></i>All Registered &amp; Active Parties (تمام پارٹیز کی فہرست)</span>
         <span class="badge bg-dark" id="plPartyCount" data-unit="Parties"><?= count($filteredUnified) ?> Parties</span>
     </div>
-    <div class="table-responsive">
+    <div class="table-responsive" style="max-height:70vh; overflow:auto;">
         <table class="table table-sm table-hover align-middle mb-0 small" id="plUnifiedTable" data-sortable="1">
-            <thead class="table-light">
+            <thead class="table-light" style="position:sticky; top:0; z-index:2;">
                 <tr>
                     <th style="width:45px;">#</th>
                     <th>Party Name</th>
@@ -1570,7 +1570,7 @@ if (!$isDetailView):
 <?php if ($isPatientScope): ?>
 <div class="row g-3 align-items-start">
     <!-- LEFT MAIN AREA: Receivable Card + All Patients Khata List -->
-    <div class="col-lg-8">
+    <div class="col-xl-9 col-lg-8">
         <div class="bbms-stat-card py-2 px-3 mb-3 border-start border-4 khata-rec-border khata-rec-bg bbms-no-print">
             <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
                 <div>
@@ -1586,18 +1586,17 @@ if (!$isDetailView):
                 <span><i class="bi bi-person-vcard me-2"></i>All Patients Khata (مریض کھاتہ — لینے ہیں)</span>
                 <span class="badge khata-rec-badge badge-due-bills" id="plPartyCount" data-unit="Patients"><?= count($filtered) ?> Patients</span>
             </div>
-            <div class="table-responsive">
-                <table class="table table-hover align-middle mb-0" style="font-size:0.9rem;" id="plUnifiedTable" data-sortable="1">
-                    <thead class="table-light">
+            <div class="table-responsive" style="max-height:70vh; overflow:auto;">
+                <table class="table table-sm table-hover align-middle mb-0" style="font-size:0.82rem;" id="plUnifiedTable" data-sortable="1">
+                    <thead class="table-light" style="position:sticky; top:0; z-index:2;">
                         <tr>
-                            <th style="width:40px;">#</th>
+                            <th style="width:32px;">#</th>
                             <th>Patient Name &amp; Hospital</th>
-                            <th>Code / Phone</th>
-                            <th>Last Bill</th>
-                            <th class="text-center">Bills (Due)</th>
+                            <th>Code / Last Bill</th>
+                            <th class="text-center">Bills</th>
                             <th class="text-end">Total</th>
                             <th class="text-end text-success">Paid</th>
-                            <th class="text-end khata-rec">Due Balance</th>
+                            <th class="text-end khata-rec">Due</th>
                             <th data-no-sort="1">Action</th>
                         </tr>
                     </thead>
@@ -1610,13 +1609,13 @@ if (!$isDetailView):
                                 <?php if (!empty($k['blood_group'])): ?>
                                     <span class="badge bg-danger-subtle text-danger ms-1"><?= e(format_blood_group($k['blood_group'])) ?></span>
                                 <?php endif; ?>
-                                <?php if ($k['hospital_name'] !== ''): ?><div class="text-muted small"><?= e($k['hospital_name']) ?></div><?php endif; ?>
+                                <?php if ($k['hospital_name'] !== ''): ?><div class="text-muted" style="font-size:0.74rem;"><?= e($k['hospital_name']) ?></div><?php endif; ?>
                             </td>
-                            <td class="small">
+                            <td style="font-size:0.75rem;">
                                 <?php if (!empty($k['codes'])): ?><code><?= e(implode(', ', array_slice($k['codes'], 0, 2))) ?></code><?php endif; ?>
+                                <?php if ($k['last_date'] !== ''): ?><div class="text-muted"><?= e(format_date($k['last_date'])) ?></div><?php endif; ?>
                                 <?php if ($k['phone'] !== ''): ?><div class="text-muted"><?= e($k['phone']) ?></div><?php endif; ?>
                             </td>
-                            <td class="text-nowrap"><?= $k['last_date'] !== '' ? e(format_date($k['last_date'])) : '<span class="text-muted">—</span>' ?></td>
                             <td class="text-center text-nowrap">
                                 <span class="fw-semibold"><?= (int)$k['bill_count'] ?></span>
                                 <?= $k['due_bill_count'] > 0 ? '<span class="badge khata-rec-badge badge-due-bills ms-1">' . (int)$k['due_bill_count'] . ' due</span>' : '' ?>
@@ -1624,19 +1623,19 @@ if (!$isDetailView):
                             <td class="text-end text-nowrap"><?= format_money($k['total_amount']) ?></td>
                             <td class="text-end text-success text-nowrap"><?= format_money($k['paid_amount']) ?></td>
                             <td class="text-end fw-bold text-nowrap <?= $k['balance_amount'] > 0 ? 'khata-rec' : 'text-muted' ?>"><?= format_money($k['balance_amount']) ?></td>
-                            <td>
+                            <td class="text-nowrap">
                                 <div class="d-flex gap-1">
-                                    <a href="<?= e(url('pages/party_ledger.php?mode=' . urlencode($mode) . '&key=' . urlencode($k['key']))) ?>" class="btn btn-sm <?= $k['balance_amount'] > 0 ? 'btn-khata-rec' : 'btn-outline-dark' ?> py-1 px-2 text-nowrap fw-semibold">
-                                        <?= $k['balance_amount'] > 0 ? 'Khata / Collect' : 'Open Khata' ?>
+                                    <a href="<?= e(url('pages/party_ledger.php?mode=' . urlencode($mode) . '&key=' . urlencode($k['key']))) ?>" class="btn btn-sm <?= $k['balance_amount'] > 0 ? 'btn-khata-rec' : 'btn-outline-dark' ?> py-0 px-2 text-nowrap fw-semibold">
+                                        <?= $k['balance_amount'] > 0 ? 'Collect' : 'Open' ?>
                                     </a>
                                     <?php if (!empty($k['patient_ids'])): ?>
-                                    <a href="<?= e(url('pages/quick_issue.php?mode=existing&party=' . urlencode('P:' . (int)$k['patient_ids'][0]))) ?>" class="btn btn-sm btn-outline-danger py-1 px-2 text-nowrap" title="Issue Blood"><i class="bi bi-droplet-half"></i></a>
+                                    <a href="<?= e(url('pages/quick_issue.php?mode=existing&party=' . urlencode('P:' . (int)$k['patient_ids'][0]))) ?>" class="btn btn-sm btn-outline-danger py-0 px-1 text-nowrap" title="Issue Blood"><i class="bi bi-droplet-half"></i></a>
                                     <?php endif; ?>
                                 </div>
                             </td>
                         </tr>
                         <?php endforeach; ?>
-                        <?php if (empty($filtered)): ?><tr><td colspan="9" class="text-center text-muted py-4">No patient accounts found.</td></tr><?php endif; ?>
+                        <?php if (empty($filtered)): ?><tr><td colspan="8" class="text-center text-muted py-4">No patient accounts found.</td></tr><?php endif; ?>
                     </tbody>
                 </table>
             </div>
@@ -1644,7 +1643,7 @@ if (!$isDetailView):
     </div>
 
     <!-- RIGHT SIDEBAR RAIL: Quick Buttons, Search, Filter & Add Patient -->
-    <div class="col-lg-4 bbms-no-print">
+    <div class="col-xl-3 col-lg-4 bbms-no-print">
         <div class="bbms-card p-3 mb-3">
             <div class="small fw-bold text-uppercase text-muted mb-2"><i class="bi bi-lightning-charge me-1"></i>Quick Actions</div>
             <div class="d-grid gap-2">
@@ -1756,9 +1755,9 @@ if (!$isDetailView):
         <span><i class="bi bi-hospital me-2"></i>Hospital / Regular Party Khatas</span>
         <span class="badge khata-rec-badge badge-due-bills" id="plPartyCount" data-unit="Accounts"><?= count($filtered) ?> Accounts</span>
     </div>
-    <div class="table-responsive">
-        <table class="table table-hover align-middle mb-0" style="font-size:0.9rem;" id="plUnifiedTable" data-sortable="1">
-            <thead class="table-light">
+    <div class="table-responsive" style="max-height:70vh; overflow:auto;">
+        <table class="table table-sm table-hover align-middle mb-0" style="font-size:0.84rem;" id="plUnifiedTable" data-sortable="1">
+            <thead class="table-light" style="position:sticky; top:0; z-index:2;">
                 <tr>
                     <th style="width:45px;">#</th>
                     <th>Hospital / Account Name</th>

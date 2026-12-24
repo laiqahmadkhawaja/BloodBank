@@ -35,28 +35,120 @@ if (!empty($expiredRows)) {
     }
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'cancel_return_issue') {
+$openShiftNow = bbms_get_open_shift();
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verify_csrf();
-    require_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create']);
+    $postAction = (string)($_POST['action'] ?? '');
     $pDate = bbms_parse_date((string)($_POST['progress_date'] ?? ''), date('Y-m-d')) ?: date('Y-m-d');
-    try {
-        $res = bbms_cancel_or_return_issue((int)($_POST['issue_id'] ?? 0), 'Returned / Cancelled from Dashboard', (int)current_user()['id']);
-        set_flash('success', bbms_format_return_issue_flash($res));
-    } catch (Throwable $e) {
-        set_flash('danger', $e->getMessage());
+    $pScope = (($_POST['prog_scope'] ?? '') === 'shift') ? 'shift' : 'day';
+    $dashBack = 'pages/dashboard.php?progress_date=' . urlencode($pDate) . ($pScope === 'shift' ? '&prog_scope=shift' : '');
+
+    if ($postAction === 'cancel_return_issue') {
+        require_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create']);
+        try {
+            $res = bbms_cancel_or_return_issue((int)($_POST['issue_id'] ?? 0), 'Returned / Cancelled from Dashboard', (int)current_user()['id']);
+            set_flash('success', bbms_format_return_issue_flash($res));
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+        }
+        redirect($dashBack);
+    } elseif ($postAction === 'mark_issue_share_paid') {
+        require_any_perm(['issues.issue', 'finance.create', 'dashboard.view']);
+        try {
+            $res = bbms_mark_issue_share_paid((int)($_POST['issue_id'] ?? 0), (int)current_user()['id']);
+            set_flash('success', "Share (" . format_money($res['share_amount']) . ") marked Paid in Cash for {$res['issue_code']}.");
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+        }
+        redirect($dashBack);
+    } elseif ($postAction === 'add_daily_expense') {
+        require_any_perm(['reports.view', 'finance.create', 'issues.view']);
+        try {
+            $desc = trim((string)($_POST['expense_desc'] ?? ''));
+            $amt = round((float)($_POST['expense_amount'] ?? 0), 2);
+            if ($desc === '') {
+                throw new RuntimeException('Please enter expense description (e.g. Ballpoints, Chair repair).');
+            }
+            if ($amt <= 0) {
+                throw new RuntimeException('Please enter an expense amount greater than 0.');
+            }
+            $uid = (int)current_user()['id'];
+            $expCode = next_document_number('expense');
+            $expId = db_insert(
+                "INSERT INTO expenses (expense_code, expense_date, category, amount, payment_method, vendor_name, description, created_by, approved_by, approved_at, status)
+                 VALUES (?, ?, 'Daily Expense', ?, 'Cash', 'Counter Daily Expense', ?, ?, ?, NOW(), 'Approved')",
+                [$expCode, $pDate, $amt, $desc, $uid, $uid]
+            );
+            audit_log('DAILY_SHIFT_EXPENSE_ADDED', 'reports', $expId, $expCode, null, ['amount' => $amt, 'desc' => $desc, 'shift_id' => $openShiftNow ? (int)$openShiftNow['id'] : null]);
+            set_flash('success', "Daily Expense added ({$desc}: " . format_money($amt) . ") and deducted from Cash.");
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+        }
+        redirect($dashBack);
+    } elseif ($postAction === 'void_daily_expense') {
+        require_any_perm(['reports.view', 'finance.create', 'issues.view']);
+        try {
+            $uid = (int)current_user()['id'];
+            $expId = (int)($_POST['expense_id'] ?? 0);
+            $expRow = db_fetch_one("SELECT * FROM expenses WHERE id = ? AND category = 'Daily Expense' AND is_deleted = 0", [$expId], 'i');
+            if (!$expRow) {
+                throw new RuntimeException('Daily expense entry not found.');
+            }
+            if ($openShiftNow) {
+                bbms_assert_shift_mutable((int)$openShiftNow['id'], (string)($expRow['created_at'] ?? ''));
+            }
+            db_exec(
+                "UPDATE expenses SET status = 'Voided', is_deleted = 1, deleted_at = NOW(), deleted_by = ? WHERE id = ?",
+                [$uid, $expId],
+                'ii'
+            );
+            audit_log('DAILY_SHIFT_EXPENSE_VOIDED', 'reports', $expId, (string)$expRow['expense_code']);
+            set_flash('info', "Removed Daily Expense {$expRow['expense_code']} (" . format_money($expRow['amount']) . ").");
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+        }
+        redirect($dashBack);
+    } elseif ($postAction === 'start_shift') {
+        require_any_perm(['reports.view', 'inventory.view', 'issues.view']);
+        try {
+            $uid = (int)current_user()['id'];
+            $staffUser = db_fetch_one("SELECT id, full_name, username, status FROM users WHERE id = ? AND is_deleted = 0 LIMIT 1", [$uid], 'i');
+            if (!$staffUser || $staffUser['status'] !== 'active') {
+                throw new RuntimeException('Your user account is not active.');
+            }
+            $openingCash = max(0.0, (float)($_POST['opening_cash'] ?? 0));
+            $notes = trim((string)($_POST['shift_notes'] ?? ''));
+            $shiftId = bbms_start_daily_shift((int)$staffUser['id'], (string)$staffUser['full_name'], $openingCash, $notes, '');
+            set_flash('success', "Shift started for {$staffUser['full_name']} (" . date('h:i A') . ") at Opening Cash " . format_money($openingCash) . ".");
+            redirect('pages/dashboard.php?prog_scope=shift');
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+            redirect($dashBack);
+        }
+    } elseif ($postAction === 'close_shift') {
+        require_any_perm(['reports.view', 'inventory.view', 'issues.view']);
+        try {
+            $uid = (int)current_user()['id'];
+            $shiftId = (int)($_POST['shift_id'] ?? 0);
+            $handoverTo = trim((string)($_POST['handover_to'] ?? ''));
+            $notes = trim((string)($_POST['handover_notes'] ?? ''));
+            if ($handoverTo === '') {
+                throw new RuntimeException('Please select the next employee to hand over this shift to.');
+            }
+            $closed = bbms_close_daily_shift($shiftId, $uid, $handoverTo, $notes);
+            logout_user();
+            session_start();
+            set_flash(
+                'success',
+                "Shift {$closed['shift_code']} closed & handed over to {$handoverTo} (Closing Cash: " . format_money($closed['closing_cash']) . ")."
+            );
+            redirect('login.php');
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+            redirect($dashBack);
+        }
     }
-    redirect('pages/dashboard.php?progress_date=' . urlencode($pDate));
-} elseif ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'mark_issue_share_paid') {
-    verify_csrf();
-    require_any_perm(['issues.issue', 'finance.create', 'dashboard.view']);
-    $pDate = bbms_parse_date((string)($_POST['progress_date'] ?? ''), date('Y-m-d')) ?: date('Y-m-d');
-    try {
-        $res = bbms_mark_issue_share_paid((int)($_POST['issue_id'] ?? 0), (int)current_user()['id']);
-        set_flash('success', "Share (" . format_money($res['share_amount']) . ") marked Paid in Cash for {$res['issue_code']}.");
-    } catch (Throwable $e) {
-        set_flash('danger', $e->getMessage());
-    }
-    redirect('pages/dashboard.php?progress_date=' . urlencode($pDate));
 }
 
 $simpleMode = is_simple_mode();
@@ -130,14 +222,26 @@ $issueStats = db_fetch_one(
 ) ?: [];
 
 $wastageTotal = (int)db_fetch_val("SELECT COUNT(*) FROM blood_units WHERE is_deleted = 0 AND inventory_status IN ('Discarded','Expired')");
+$discardedTotalCount = (int)db_fetch_val("SELECT COUNT(*) FROM blood_units WHERE is_deleted = 0 AND inventory_status = 'Discarded'");
+$discardedTodayCount = (int)db_fetch_val("SELECT COUNT(*) FROM inventory_movements WHERE to_status = 'Discarded' AND DATE(transaction_at) = CURDATE()");
+$wbAvailableCount = max(0, (int)($invSummary['total_available'] ?? 0) - $ffpAvailableCount);
 $openTempAlerts = (int)db_fetch_val("SELECT COUNT(*) FROM temperature_alerts WHERE status != 'Resolved'");
 $pendingStockCount = bbms_get_pending_stock_count();
 $consumableItems = $simpleMode ? bbms_get_consumables() : [];
 $progressDate = $simpleMode ? (bbms_parse_date((string)($_GET['progress_date'] ?? ''), date('Y-m-d')) ?: date('Y-m-d')) : date('Y-m-d');
-$dailyProgress = $simpleMode ? bbms_get_daily_working_summary($progressDate) : [];
-$todayProgress = $simpleMode ? (($progressDate === date('Y-m-d')) ? $dailyProgress : bbms_get_daily_working_summary(date('Y-m-d'))) : [];
+$progScope = ($simpleMode && $openShiftNow && (($_GET['prog_scope'] ?? '') === 'shift')) ? 'shift' : 'day';
+if ($progScope === 'shift' && $openShiftNow) {
+    $progressDate = (string)$openShiftNow['shift_date'];
+    $dailyProgress = bbms_get_daily_working_summary($progressDate, null, (string)$openShiftNow['started_at'], null, (float)$openShiftNow['opening_cash']);
+    $progLabSummary = has_perm('laboratory.view') ? bbms_lab_get_summary($progressDate, (string)$openShiftNow['started_at'], null, (int)$openShiftNow['id']) : ['totals' => []];
+} else {
+    $dailyProgress = $simpleMode ? bbms_get_daily_working_summary($progressDate) : [];
+    $progLabSummary = ($simpleMode && has_perm('laboratory.view')) ? bbms_lab_get_summary($progressDate) : ['totals' => []];
+}
+$todayProgress = $simpleMode ? (($progressDate === date('Y-m-d') && $progScope === 'day') ? $dailyProgress : bbms_get_daily_working_summary(date('Y-m-d'))) : [];
 $todayTotals = $todayProgress['totals'] ?? [];
 $progTotals = $dailyProgress['totals'] ?? [];
+$progLabTotals = $progLabSummary['totals'] ?? [];
 
 $isLabOnlyUser = has_perm('laboratory.view') && !has_any_perm(['inventory.view', 'issues.view', 'requests.view', 'donations.create', 'reports.view']);
 $labTodaySummary = $isLabOnlyUser ? (bbms_lab_get_summary(date('Y-m-d'))['totals'] ?? []) : [];
@@ -250,7 +354,7 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
 </div>
 
-<!-- ROW 2: Patient Issue & Report | Daily Stock Report -->
+<!-- ROW 2: Patient Issue & Report | Shift Register Sheet -->
 <div class="row g-2 g-md-3 mb-2 mb-md-3">
     <?php if (has_perm('issues.view')): ?>
     <div class="col-6">
@@ -264,12 +368,12 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
     <?php endif; ?>
     <div class="<?= has_perm('issues.view') ? 'col-6' : 'col-12' ?>">
-        <a href="<?= e(url('pages/daily_report.php')) ?>" class="text-decoration-none">
+        <a href="<?= e(url('pages/shift_sheet.php')) ?>" class="text-decoration-none">
             <div class="bbms-stat-card border-success-subtle text-center p-3 h-100">
-                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-success-subtle text-success mb-2" style="width:46px;height:46px;"><i class="bi bi-clipboard2-data fs-4"></i></div>
-                <div class="fw-bold text-dark fs-6 lh-sm">Daily Stock Report</div>
-                <div class="small text-muted">روزانہ ورکنگ اور ہینڈ اوور</div>
-                <div class="mt-1"><span class="badge bg-success-subtle text-success">Cash: <?= format_money($todayTotals['net_cash_hand'] ?? 0) ?></span></div>
+                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-success-subtle text-success mb-2" style="width:46px;height:46px;"><i class="bi bi-file-earmark-richtext fs-4"></i></div>
+                <div class="fw-bold text-dark fs-6 lh-sm">Shift Register Sheet</div>
+                <div class="small text-muted">روزانہ رجسٹر اور پرنٹ شیٹ</div>
+                <div class="mt-1"><span class="badge bg-success-subtle text-success">Today Cash: <?= format_money($todayTotals['net_cash_hand'] ?? 0) ?></span></div>
             </div>
         </a>
     </div>
@@ -419,9 +523,26 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
     </div>
 </div>
 
-<!-- ROW 7: FFP Stock | Separation Only -->
+<!-- ROW 7: 4 Stock & Operations Boxes (Whole Blood Stock | FFP Stock | Separation Only | Discard) -->
 <div class="row g-2 g-md-3 mb-3">
-    <div class="col-6">
+    <div class="col-6 col-md-3">
+        <div class="bbms-stat-card border-danger-subtle h-100 d-flex flex-column justify-content-between p-3 position-relative">
+            <a href="<?= e(url('pages/inventory.php?exclude_ffp=1&status=Available')) ?>" class="stretched-link text-decoration-none">
+                <div class="d-flex align-items-center justify-content-between gap-1 mb-1">
+                    <span class="badge bg-danger">Whole Blood Stock</span>
+                    <i class="bi bi-droplet-fill text-danger"></i>
+                </div>
+                <div class="fs-4 fw-bold text-dark lh-sm"><?= $wbAvailableCount ?> <span class="small fw-normal text-muted">Bags</span></div>
+                <div class="small text-muted">Issue / Discard / Labels</div>
+            </a>
+            <?php if (has_perm('inventory.create')): ?>
+            <div class="mt-2" style="position:relative;z-index:2;">
+                <a href="<?= e(url('pages/stock_purchase.php')) ?>" class="btn btn-sm btn-outline-danger py-1 px-2 w-100"><i class="bi bi-plus-circle me-1"></i>Stock In</a>
+            </div>
+            <?php endif; ?>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
         <div class="bbms-stat-card border-info-subtle bg-info-subtle h-100 d-flex flex-column justify-content-between p-3 position-relative">
             <a href="<?= e(url($ffpCompId > 0 ? 'pages/inventory.php?component_id=' . $ffpCompId . '&status=Available' : 'pages/inventory.php?status=Available')) ?>" class="stretched-link text-decoration-none">
                 <div class="d-flex align-items-center justify-content-between gap-1 mb-1">
@@ -438,7 +559,7 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
             <?php endif; ?>
         </div>
     </div>
-    <div class="col-6">
+    <div class="col-6 col-md-3">
         <a href="<?= e(url('pages/separation_only.php')) ?>" class="text-decoration-none">
             <div class="bbms-stat-card border-danger-subtle h-100 d-flex flex-column justify-content-between p-3">
                 <div>
@@ -450,10 +571,25 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                     <div class="small text-muted">PCV / FFP / PLT سیپریشن</div>
                 </div>
                 <div class="mt-2">
-                    <span class="btn btn-sm btn-outline-danger py-1 px-2 w-100">Open Entry (Today: <?= (int)($todayTotals['separation_count'] ?? 0) ?>)</span>
+                    <span class="btn btn-sm btn-outline-danger py-1 px-2 w-100">Open (Today: <?= (int)($todayTotals['separation_count'] ?? 0) ?>)</span>
                 </div>
             </div>
         </a>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="bbms-stat-card border-secondary-subtle h-100 d-flex flex-column justify-content-between p-3 position-relative">
+            <a href="<?= e(url('pages/discards.php')) ?>" class="stretched-link text-decoration-none">
+                <div class="d-flex align-items-center justify-content-between gap-1 mb-1">
+                    <span class="badge bg-dark text-white">Discard</span>
+                    <i class="bi bi-trash3 text-secondary"></i>
+                </div>
+                <div class="fs-4 fw-bold text-dark lh-sm"><?= $discardedTodayCount ?> <span class="small fw-normal text-muted">Today</span></div>
+                <div class="small text-muted">Total Discarded: <strong><?= $discardedTotalCount ?></strong></div>
+            </a>
+            <div class="mt-2" style="position:relative;z-index:2;">
+                <a href="<?= e(url('pages/inventory.php?status=Discarded')) ?>" class="btn btn-sm btn-outline-dark py-1 px-2 w-100"><i class="bi bi-list-ul me-1"></i>Discarded Bags</a>
+            </div>
+        </div>
     </div>
 </div>
 
@@ -486,73 +622,59 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
 </div>
 <?php endif; ?>
 
-<!-- ROW 9: Current Progress Datewise (Linked to Separate Daily Stock Report) -->
-<div class="bbms-card">
+<!-- ROW 9: Daily Working, Live Entries, Daily Expense & Shift Control (Unified Home Workspace) -->
+<?php
+$dashDailyExpenses = array_values(array_filter(
+    $dailyProgress['expense_rows'] ?? [],
+    fn($er) => ($er['category'] ?? '') === 'Daily Expense'
+));
+$dashDailyExpTotal = 0.0;
+foreach ($dashDailyExpenses as $deRow) {
+    $dashDailyExpTotal += (float)$deRow['amount'];
+}
+$dashShiftHref = ($progScope === 'shift' && $openShiftNow)
+    ? 'pages/shift_sheet.php?shift_id=' . (int)$openShiftNow['id']
+    : 'pages/shift_sheet.php?date=' . urlencode($progressDate);
+$dashLabHref = ($progScope === 'shift' && $openShiftNow)
+    ? 'pages/lab_register.php?date=' . urlencode($progressDate) . '&scope=shift&shift_id=' . (int)$openShiftNow['id']
+    : 'pages/lab_register.php?date=' . urlencode($progressDate) . '&scope=day';
+?>
+<div class="bbms-card mb-3" id="dashDailyWorking">
     <div class="bbms-card-header flex-wrap gap-2">
-        <span><i class="bi bi-calendar2-check text-success me-2"></i>Current Progress Datewise (<?= e(format_date($progressDate)) ?>)</span>
+        <div class="d-flex align-items-center flex-wrap gap-2">
+            <span><i class="bi bi-calendar2-check text-success me-2"></i>Daily Working &amp; Progress (<?= e(format_date($progressDate)) ?>)</span>
+            <?php if ($openShiftNow): ?>
+                <div class="btn-group btn-group-sm bbms-no-print">
+                    <a href="<?= e(url('pages/dashboard.php?progress_date=' . urlencode($progressDate))) ?>" class="btn <?= $progScope === 'day' ? 'btn-dark' : 'btn-outline-dark' ?> py-0 px-2">Full Day</a>
+                    <a href="<?= e(url('pages/dashboard.php?prog_scope=shift')) ?>" class="btn <?= $progScope === 'shift' ? 'btn-primary' : 'btn-outline-primary' ?> py-0 px-2">Active Shift (<?= e($openShiftNow['shift_code']) ?>)</a>
+                </div>
+            <?php else: ?>
+                <form method="post" class="d-inline-flex align-items-center gap-1 bbms-no-print">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="start_shift">
+                    <input type="hidden" name="opening_cash" value="0">
+                    <button type="submit" class="btn btn-sm btn-success py-0 px-2 fw-semibold"><i class="bi bi-play-circle me-1"></i>Start My Shift</button>
+                </form>
+            <?php endif; ?>
+        </div>
         <div class="d-flex align-items-center gap-2 flex-wrap">
             <form method="get" class="d-flex align-items-center gap-1">
                 <input type="text" name="progress_date" data-pk-date="1" class="form-control form-control-sm" style="width:115px;" value="<?= e(date('d/m/Y', strtotime($progressDate))) ?>" placeholder="DD/MM/YYYY">
                 <button type="submit" class="btn btn-sm btn-outline-dark py-0 px-2">View</button>
             </form>
-            <a href="<?= e(url('pages/daily_report.php?date=' . urlencode($progressDate))) ?>" class="btn btn-sm btn-success">
-                <i class="bi bi-clipboard2-data me-1"></i>Open Full Daily Report &amp; Handover
+            <a href="<?= e(url($dashShiftHref)) ?>" class="btn btn-sm btn-dark fw-semibold">
+                <i class="bi bi-printer me-1"></i>Shift Register Sheet
             </a>
         </div>
     </div>
     <div class="p-3">
-        <div class="row g-2 mb-3">
-            <div class="col-6 col-md-3">
-                <div class="border border-primary-subtle rounded p-2 bg-light-subtle h-100 d-flex flex-column justify-content-between">
-                    <div>
-                        <div class="mb-1"><span class="badge bg-primary text-white fw-bold px-2 py-1">Stock In</span></div>
-                        <button type="button" class="btn btn-sm btn-outline-primary fw-bold fs-5 px-3 py-1 my-1 dash-prog-filter-btn" id="dashCardStockInBtn" data-act-jump="in" title="Show Stock In bags below">
-                            <?= (int)($progTotals['bags_in'] ?? 0) ?> <span class="small fw-semibold">Bags</span>
-                        </button>
-                    </div>
-                    <div class="text-muted" style="font-size:0.72rem;">Buy: <?= (int)($progTotals['bags_in_purchased'] ?? 0) ?> &bull; Donor: <?= max(0, (int)($progTotals['bags_in_donated'] ?? 0) - (int)($progTotals['bags_in_separation'] ?? 0)) ?> &bull; Sep: <?= (int)($progTotals['bags_in_separation'] ?? 0) ?></div>
-                </div>
-            </div>
-            <div class="col-6 col-md-3">
-                <div class="border border-danger-subtle rounded p-2 bg-light-subtle h-100 d-flex flex-column justify-content-between">
-                    <div>
-                        <div class="mb-1"><span class="badge bg-danger text-white fw-bold px-2 py-1">Stock Out / Issued</span></div>
-                        <button type="button" class="btn btn-sm btn-outline-danger fw-bold fs-5 px-3 py-1 my-1 dash-prog-filter-btn" id="dashCardStockOutBtn" data-act-jump="out" title="Show Stock Out / Issued bags below">
-                            <?= (int)($progTotals['bags_out'] ?? 0) ?> <span class="small fw-semibold">Bags</span>
-                        </button>
-                    </div>
-                    <div class="text-muted" style="font-size:0.72rem;"><?= (int)($progTotals['out_tx_count'] ?? 0) ?> Issue / Sale Bills</div>
-                </div>
-            </div>
-            <div class="col-6 col-md-3">
-                <div class="border border-success-subtle rounded p-2 bg-light-subtle h-100 d-flex flex-column justify-content-between">
-                    <div>
-                        <div class="mb-1"><span class="badge bg-success text-white fw-bold px-2 py-1">Cash &amp; Bank In</span></div>
-                        <a href="<?= e(url('pages/simple_reports.php?tab=cash&from=' . urlencode($progressDate) . '&to=' . urlencode($progressDate))) ?>" id="dashCardCashInBtn" class="btn btn-sm btn-outline-success fw-bold fs-6 px-3 py-1 my-1" title="View Cash &amp; Bank Receipts">
-                            <?= format_money((float)($progTotals['cash_in'] ?? 0) + (float)($progTotals['bank_in'] ?? 0)) ?>
-                        </a>
-                    </div>
-                    <div class="text-muted" style="font-size:0.72rem;">Cash: <?= format_money($progTotals['cash_in'] ?? 0) ?> &bull; Bank: <?= format_money($progTotals['bank_in'] ?? 0) ?></div>
-                </div>
-            </div>
-            <div class="col-6 col-md-3">
-                <div class="border border-dark-subtle rounded p-2 bg-light-subtle h-100 d-flex flex-column justify-content-between">
-                    <div>
-                        <div class="mb-1"><span class="badge bg-dark text-white fw-bold px-2 py-1">Due &amp; Cash Handover</span></div>
-                        <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" id="dashCardDueHandoverBtn" class="btn btn-sm btn-outline-dark fw-bold fs-6 px-3 py-1 my-1" title="View Due &amp; Handover Details">
-                            <?= format_money($progTotals['net_cash_hand'] ?? 0) ?>
-                        </a>
-                    </div>
-                    <div class="text-muted" style="font-size:0.72rem;">Recv Due: <?= format_money($progTotals['receivable_due'] ?? 0) ?> &bull; Pay Due: <?= format_money($progTotals['payable_due'] ?? 0) ?></div>
-                </div>
-            </div>
-        </div>
-
         <?php
         $activityTimeline = [];
         $dashSepIssueMeta = [];
+        $dashIssuedIds = [];
         foreach (($dailyProgress['stock_out_rows'] ?? []) as $po) {
             $issId = (int)$po['issue_id'];
+            $dashIssuedIds[$issId] = true;
             if (!empty($po['sep_code'])) {
                 $dashSepIssueMeta[$issId] = $po;
                 continue; // Merged into single Separation Only row below
@@ -567,6 +689,7 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
             ];
         }
         foreach (($dailyProgress['direct_bleed_rows'] ?? []) as $dbRow) {
+            $dashIssuedIds[(int)$dbRow['issue_id']] = true;
             $ts = (int)strtotime((string)$dbRow['issue_datetime']);
             $activityTimeline[] = [
                 'sort_ts' => $ts,
@@ -600,6 +723,30 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                 'row' => $sp,
             ];
         }
+        foreach (($dailyProgress['expense_rows'] ?? []) as $exRow) {
+            $ts = (int)strtotime((string)($exRow['created_at'] ?: $exRow['expense_date']));
+            $activityTimeline[] = [
+                'sort_ts' => $ts,
+                'sort_seq' => 400000 + (int)$exRow['id'],
+                'kind' => 'expense',
+                'is_sep' => false,
+                'row' => $exRow,
+            ];
+        }
+        foreach (($dailyProgress['payment_rows'] ?? []) as $pyRow) {
+            $pyIssId = (int)($pyRow['issue_id'] ?? 0);
+            if ($pyIssId > 0 && isset($dashIssuedIds[$pyIssId])) {
+                continue;
+            }
+            $ts = (int)strtotime((string)($pyRow['created_at'] ?: $pyRow['payment_date']));
+            $activityTimeline[] = [
+                'sort_ts' => $ts,
+                'sort_seq' => 500000 + (int)$pyRow['id'],
+                'kind' => 'receipt',
+                'is_sep' => false,
+                'row' => $pyRow,
+            ];
+        }
         usort($activityTimeline, static function (array $a, array $b): int {
             $c = $a['sort_ts'] <=> $b['sort_ts'];
             return $c !== 0 ? $c : ($a['sort_seq'] <=> $b['sort_seq']);
@@ -611,16 +758,18 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                 <button type="button" class="btn btn-outline-primary" data-act-filter="in">Stock In</button>
                 <button type="button" class="btn btn-outline-danger" data-act-filter="out">Stock Out</button>
                 <button type="button" class="btn btn-outline-warning text-dark" data-act-filter="sep">Separation (<?= (int)($progTotals['separation_count'] ?? 0) ?>)</button>
+                <button type="button" class="btn btn-outline-secondary" data-act-filter="fin">Exp / Due</button>
             </div>
             <input type="text" id="dashActSearch" class="form-control form-control-sm" style="width:195px;" placeholder="Filter patient, bag, time...">
         </div>
-        <div class="table-responsive bbms-scroll-table">
-            <table id="dashActivityTable" class="table table-sm table-hover align-middle mb-0 small" data-sortable="1" data-init-sort-col="0" data-init-sort-dir="asc">
+        <div class="table-responsive bbms-scroll-table mb-3">
+            <table id="dashActivityTable" class="table table-sm table-hover align-middle mb-0 small" data-sortable="1" data-init-sort-col="1" data-init-sort-dir="desc">
                 <thead class="table-light sticky-top">
-                    <tr><th>Time</th><th>Type</th><th>Patient / Donor / Source</th><th>Blood / Bags</th><th class="text-end">Amount / Status &amp; Action</th><th class="text-center bbms-no-print" style="width:128px;">Return / Cancel</th></tr>
+                    <tr><th style="width:36px;" data-no-sort="1" data-row-num="1">#</th><th>Time</th><th>Type</th><th>Patient / Donor / Source</th><th>Blood / Detail</th><th class="text-end">Amount / Status &amp; Action</th><th class="text-center bbms-no-print" style="width:128px;">Return / Action</th></tr>
                 </thead>
                 <tbody>
-                    <?php foreach ($activityTimeline as $act):
+                    <?php $actSerial = 0; foreach ($activityTimeline as $act):
+                        $actSerial++;
                         $ts = (int)$act['sort_ts'];
                         if ($act['kind'] === 'out' || $act['kind'] === 'sep_out' || $act['kind'] === 'direct_bleed'):
                             $po = $act['row'];
@@ -633,6 +782,7 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                             $issId = (int)$po['issue_id'];
                     ?>
                     <tr class="dash-act-row" data-act-cat="<?= e($filterCat) ?>" data-search="<?= e($searchStr) ?>">
+                        <td class="text-muted fw-semibold dash-row-num"><?= $actSerial ?></td>
                         <td class="text-nowrap" data-sort-val="<?= $ts ?>"><?= e(date('h:i A', $ts)) ?></td>
                         <td data-sort-val="<?= e($typeLabel) ?>">
                             <?php if ($isDirectBleed): ?>
@@ -666,6 +816,7 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                                     <input type="hidden" name="action" value="mark_issue_share_paid">
                                     <input type="hidden" name="issue_id" value="<?= $issId ?>">
                                     <input type="hidden" name="progress_date" value="<?= e($progressDate) ?>">
+                                    <input type="hidden" name="prog_scope" value="<?= e($progScope) ?>">
                                     <button type="submit" class="btn btn-sm btn-outline-success py-0 px-2">Pay Share</button>
                                 </form>
                                 <?php endif; ?>
@@ -680,7 +831,7 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                             <?= bbms_render_return_issue_form(
                                 $issId,
                                 (string)($po['patient_name'] ?: $po['hospital_name']),
-                                '<input type="hidden" name="progress_date" value="' . e($progressDate) . '">',
+                                '<input type="hidden" name="progress_date" value="' . e($progressDate) . '"><input type="hidden" name="prog_scope" value="' . e($progScope) . '">',
                                 'btn btn-sm btn-outline-danger py-0 px-2'
                             ) ?>
                             <?php else: ?>
@@ -701,6 +852,7 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                             $searchStr = strtolower($typeLabel . ' ' . $linkedPat . ' ' . $linkedHosp . ' ' . $pi['source_name'] . ' ' . $srcLbl . ' ' . $piBg . ' ' . $pi['comp_short'] . ' ' . $dispBagPi . ' ' . date('h:i A', $ts));
                     ?>
                     <tr class="dash-act-row" data-act-cat="<?= e($filterCat) ?>" data-search="<?= e($searchStr) ?>">
+                        <td class="text-muted fw-semibold dash-row-num"><?= $actSerial ?></td>
                         <td class="text-nowrap" data-sort-val="<?= $ts ?>"><?= e(date('h:i A', $ts)) ?></td>
                         <td data-sort-val="<?= e($typeLabel) ?>">
                             <span class="badge bg-primary text-white fw-bold px-3 py-2" style="font-size:0.86rem;">Stock In</span>
@@ -738,6 +890,62 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                         </td>
                         <td class="text-center border-start text-muted small bbms-no-print">—</td>
                     </tr>
+                    <?php elseif ($act['kind'] === 'expense'):
+                            $ex = $act['row'];
+                            $isDailyExp = (($ex['category'] ?? '') === 'Daily Expense');
+                            $isDueExp = stripos((string)$ex['payment_method'], 'Due') !== false;
+                            $searchStr = strtolower('expense ' . $ex['expense_code'] . ' ' . $ex['category'] . ' ' . ($ex['vendor_name'] ?? '') . ' ' . ($ex['description'] ?? '') . ' ' . date('h:i A', $ts));
+                    ?>
+                    <tr class="dash-act-row" data-act-cat="fin" data-search="<?= e($searchStr) ?>">
+                        <td class="text-muted fw-semibold dash-row-num"><?= $actSerial ?></td>
+                        <td class="text-nowrap" data-sort-val="<?= $ts ?>"><?= e(date('h:i A', $ts)) ?></td>
+                        <td data-sort-val="Expense">
+                            <span class="badge <?= $isDailyExp ? 'bg-warning text-dark' : 'bg-secondary' ?> fw-bold px-2 py-2" style="font-size:0.82rem;"><?= $isDailyExp ? 'Daily Exp' : 'Expense' ?></span>
+                        </td>
+                        <td>
+                            <div class="fw-semibold"><?= e($ex['vendor_name'] ?: $ex['category']) ?></div>
+                            <small class="text-muted"><?= e($ex['expense_code']) ?> &bull; <?= e($ex['staff_name'] ?? 'Staff') ?></small>
+                        </td>
+                        <td><small><?= e($ex['description']) ?></small></td>
+                        <td class="text-end fw-bold <?= $isDueExp ? 'text-primary' : 'text-danger' ?>" data-sort-val="<?= e(number_format((float)$ex['amount'], 2, '.', '')) ?>">
+                            -<?= format_money($ex['amount']) ?>
+                            <div class="text-muted fw-normal" style="font-size:0.7rem;"><?= e($ex['payment_method']) ?></div>
+                        </td>
+                        <td class="text-center border-start bbms-no-print">
+                            <?php if ($isDailyExp): ?>
+                            <form method="post" class="d-inline" onsubmit="return confirm('Remove this daily expense?');">
+                                <?= csrf_field() ?>
+                                <input type="hidden" name="action" value="void_daily_expense">
+                                <input type="hidden" name="expense_id" value="<?= (int)$ex['id'] ?>">
+                                <input type="hidden" name="progress_date" value="<?= e($progressDate) ?>">
+                                <input type="hidden" name="prog_scope" value="<?= e($progScope) ?>">
+                                <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-2" title="Remove Expense"><i class="bi bi-x"></i></button>
+                            </form>
+                            <?php else: ?>
+                            <span class="text-muted small">—</span>
+                            <?php endif; ?>
+                        </td>
+                    </tr>
+                    <?php elseif ($act['kind'] === 'receipt'):
+                            $py = $act['row'];
+                            $isRefPy = !empty($py['is_refund']);
+                            $pParty = (string)($py['patient_name'] ?: ($py['hospital_name'] ?: 'Party'));
+                            $searchStr = strtolower('due receive receipt ' . $py['receipt_number'] . ' ' . $pParty . ' ' . ($py['notes'] ?? '') . ' ' . date('h:i A', $ts));
+                    ?>
+                    <tr class="dash-act-row" data-act-cat="fin" data-search="<?= e($searchStr) ?>">
+                        <td class="text-muted fw-semibold dash-row-num"><?= $actSerial ?></td>
+                        <td class="text-nowrap" data-sort-val="<?= $ts ?>"><?= e(date('h:i A', $ts)) ?></td>
+                        <td data-sort-val="Due Receive">
+                            <span class="badge <?= $isRefPy ? 'bg-danger' : 'bg-success' ?> text-white fw-bold px-2 py-2" style="font-size:0.82rem;"><?= $isRefPy ? 'Refund' : 'Due Receive' ?></span>
+                        </td>
+                        <td>
+                            <div class="fw-semibold"><?= e($pParty) ?></div>
+                            <small class="text-muted"><?= e($py['receipt_number']) ?><?= !empty($py['invoice_number']) ? ' &bull; ' . e($py['invoice_number']) : '' ?></small>
+                        </td>
+                        <td><small><?= e($py['payment_type']) ?> (<?= e($py['payment_method']) ?>)</small></td>
+                        <td class="text-end fw-bold <?= $isRefPy ? 'text-danger' : 'text-success' ?>"><?= ($isRefPy ? '-' : '+') . format_money($py['amount']) ?></td>
+                        <td class="text-center border-start text-muted small bbms-no-print">—</td>
+                    </tr>
                     <?php else:
                             $sp = $act['row'];
                             $spIssId = (int)($sp['issue_id'] ?? 0);
@@ -753,6 +961,7 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                             $searchStr = strtolower('separation ' . $sp['sep_code'] . ' ' . $sp['hospital_name'] . ' ' . ($sp['blood_group'] ?? '') . ' ' . $issComps . ' ' . $resComps . ' ' . date('h:i A', $ts));
                     ?>
                     <tr class="dash-act-row" data-act-cat="sep" data-search="<?= e($searchStr) ?>">
+                        <td class="text-muted fw-semibold dash-row-num"><?= $actSerial ?></td>
                         <td class="text-nowrap" data-sort-val="<?= $ts ?>"><?= e(date('h:i A', $ts)) ?></td>
                         <td data-sort-val="Separation Only"><span class="badge bg-warning text-dark fw-bold px-2 py-2" style="font-size:0.82rem;">Separation Only</span></td>
                         <td data-sort-val="<?= e(strtolower($sp['hospital_name'])) ?>">
@@ -773,14 +982,135 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                     </tr>
                     <?php endif; endforeach;
                     if (empty($activityTimeline)): ?>
-                    <tr><td colspan="6" class="text-center text-muted py-3">No Stock In, Stock Out, or Separation recorded on <?= e(format_date($progressDate)) ?>.</td></tr>
+                    <tr><td colspan="7" class="text-center text-muted py-3">No working entries recorded on <?= e(format_date($progressDate)) ?>.</td></tr>
                     <?php endif; ?>
                 </tbody>
             </table>
         </div>
+
+        <!-- 4 Summary Totals Below Working Entries (Stock In, Stock Out, Cash/Bank, Net Cash & Due) -->
+        <div class="row g-2 mb-3">
+            <div class="col-6 col-md-3">
+                <div class="border border-primary-subtle rounded p-2 bg-light-subtle h-100 d-flex flex-column justify-content-between">
+                    <div>
+                        <div class="mb-1"><span class="badge bg-primary text-white fw-bold px-2 py-1">Stock In</span></div>
+                        <button type="button" class="btn btn-sm btn-outline-primary fw-bold fs-5 px-3 py-1 my-1 dash-prog-filter-btn" id="dashCardStockInBtn" data-act-jump="in" title="Show Stock In bags above">
+                            <?= (int)($progTotals['bags_in'] ?? 0) ?> <span class="small fw-semibold">Bags</span>
+                        </button>
+                    </div>
+                    <div class="text-muted" style="font-size:0.72rem;">Buy: <?= (int)($progTotals['bags_in_purchased'] ?? 0) ?> &bull; Donor: <?= max(0, (int)($progTotals['bags_in_donated'] ?? 0) - (int)($progTotals['bags_in_separation'] ?? 0)) ?> &bull; Sep: <?= (int)($progTotals['bags_in_separation'] ?? 0) ?></div>
+                </div>
+            </div>
+            <div class="col-6 col-md-3">
+                <div class="border border-danger-subtle rounded p-2 bg-light-subtle h-100 d-flex flex-column justify-content-between">
+                    <div>
+                        <div class="mb-1"><span class="badge bg-danger text-white fw-bold px-2 py-1">Stock Out / Issued</span></div>
+                        <button type="button" class="btn btn-sm btn-outline-danger fw-bold fs-5 px-3 py-1 my-1 dash-prog-filter-btn" id="dashCardStockOutBtn" data-act-jump="out" title="Show Stock Out / Issued bags above">
+                            <?= (int)($progTotals['bags_out'] ?? 0) ?> <span class="small fw-semibold">Bags</span>
+                        </button>
+                    </div>
+                    <div class="text-muted" style="font-size:0.72rem;"><?= (int)($progTotals['out_tx_count'] ?? 0) ?> Issue / Sale Bills</div>
+                </div>
+            </div>
+            <div class="col-6 col-md-3">
+                <div class="border border-success-subtle rounded p-2 bg-light-subtle h-100 d-flex flex-column justify-content-between">
+                    <div>
+                        <div class="mb-1"><span class="badge bg-success text-white fw-bold px-2 py-1">Cash &amp; Bank In</span></div>
+                        <a href="<?= e(url('pages/simple_reports.php?tab=cash&from=' . urlencode($progressDate) . '&to=' . urlencode($progressDate))) ?>" id="dashCardCashInBtn" class="btn btn-sm btn-outline-success fw-bold fs-6 px-3 py-1 my-1" title="View Cash &amp; Bank Receipts">
+                            <?= format_money((float)($progTotals['cash_in'] ?? 0) + (float)($progTotals['bank_in'] ?? 0)) ?>
+                        </a>
+                    </div>
+                    <div class="text-muted" style="font-size:0.72rem;">Cash: <?= format_money($progTotals['cash_in'] ?? 0) ?> &bull; Bank: <?= format_money($progTotals['bank_in'] ?? 0) ?> &bull; Exp: <?= format_money($progTotals['cash_out'] ?? 0) ?></div>
+                </div>
+            </div>
+            <div class="col-6 col-md-3">
+                <div class="border border-dark-subtle rounded p-2 bg-light-subtle h-100 d-flex flex-column justify-content-between">
+                    <div>
+                        <div class="mb-1"><span class="badge bg-dark text-white fw-bold px-2 py-1">Net Cash in Hand</span></div>
+                        <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" id="dashCardDueHandoverBtn" class="btn btn-sm btn-outline-dark fw-bold fs-6 px-3 py-1 my-1" title="View Due &amp; Handover Details">
+                            <?= format_money($progTotals['net_cash_hand'] ?? 0) ?>
+                        </a>
+                    </div>
+                    <div class="text-muted" style="font-size:0.72rem;">Recv Due: <?= format_money($progTotals['receivable_due'] ?? 0) ?> &bull; Pay Due: <?= format_money($progTotals['payable_due'] ?? 0) ?></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Daily Expense Quick Add (Deducted from Cash) -->
+        <div class="border rounded p-2 px-3 bg-warning-subtle bg-opacity-25 mb-3 bbms-no-print">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+                <span class="small fw-bold text-dark"><i class="bi bi-cash-coin text-warning me-1"></i>Daily Expense (روزمرہ خرچہ — Deducted from Cash)</span>
+                <span class="badge bg-danger-subtle text-danger"><?= format_money($dashDailyExpTotal) ?></span>
+            </div>
+            <form method="post" class="row g-2 align-items-end">
+                <?= csrf_field() ?>
+                <input type="hidden" name="action" value="add_daily_expense">
+                <input type="hidden" name="progress_date" value="<?= e($progressDate) ?>">
+                <input type="hidden" name="prog_scope" value="<?= e($progScope) ?>">
+                <div class="col-12 col-md-6">
+                    <input type="text" name="expense_desc" class="form-control form-control-sm" placeholder="Expense Item / Description (e.g. Tea, Ballpoints, Petrol) *" required>
+                </div>
+                <div class="col-6 col-md-3">
+                    <input type="number" step="0.01" min="1" name="expense_amount" class="form-control form-control-sm" placeholder="Amount (PKR) *" required>
+                </div>
+                <div class="col-6 col-md-3">
+                    <button type="submit" class="btn btn-sm btn-warning text-dark fw-semibold w-100"><i class="bi bi-dash-circle me-1"></i>Deduct Expense</button>
+                </div>
+            </form>
+        </div>
+
+        <?php if (has_perm('laboratory.view')): ?>
+        <!-- Lab Sheet Summary Strip -->
+        <div class="border rounded p-2 px-3 bg-light-subtle mb-3">
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                <span class="small fw-bold text-dark"><i class="bi bi-clipboard2-pulse text-primary me-1"></i>Lab Sheet Summary (لیب رجسٹر)</span>
+                <a href="<?= e(url($dashLabHref)) ?>" class="btn btn-sm btn-outline-primary py-0 px-2">Open / Add Lab Entry</a>
+            </div>
+            <div class="row g-2 text-center small">
+                <div class="col-4 col-md-2"><div class="border rounded p-1 bg-white"><div class="text-muted" style="font-size:0.7rem;">Tests</div><strong><?= (int)($progLabTotals['entry_count'] ?? 0) ?></strong></div></div>
+                <div class="col-4 col-md-2"><div class="border rounded p-1 bg-white"><div class="text-success" style="font-size:0.7rem;">Received</div><strong class="text-success"><?= format_money($progLabTotals['received_amount'] ?? 0) ?></strong></div></div>
+                <div class="col-4 col-md-2"><div class="border rounded p-1 bg-white"><div class="text-primary" style="font-size:0.7rem;">Due (لینے)</div><strong class="text-primary"><?= format_money($progLabTotals['total_lenay_hain'] ?? 0) ?></strong></div></div>
+                <div class="col-4 col-md-2"><div class="border rounded p-1 bg-white"><div class="text-danger" style="font-size:0.7rem;">Shares Due</div><strong class="text-danger"><?= format_money($progLabTotals['total_denay_hain'] ?? 0) ?></strong></div></div>
+                <div class="col-4 col-md-2"><div class="border rounded p-1 bg-white"><div class="text-muted" style="font-size:0.7rem;">Lab Exp</div><strong class="text-danger"><?= format_money($progLabTotals['expense_paid'] ?? 0) ?></strong></div></div>
+                <div class="col-4 col-md-2"><div class="border rounded p-1 bg-white border-success"><div class="text-success fw-semibold" style="font-size:0.7rem;">Lab Cash</div><strong><?= format_money($progLabTotals['final_amount'] ?? 0) ?></strong></div></div>
+            </div>
+        </div>
+        <?php endif; ?>
+
+        <?php if ($openShiftNow):
+            $dashStaffUsers = db_fetch_all("SELECT id, username, full_name FROM users WHERE is_deleted = 0 AND status = 'active' ORDER BY full_name ASC");
+            $dashCurUid = (int)current_user()['id'];
+            $dashHandoverChoices = array_values(array_filter($dashStaffUsers, fn($su) => (int)$su['id'] !== $dashCurUid)) ?: $dashStaffUsers;
+        ?>
+        <!-- Close & Handover Active Shift (Directly on Home) -->
+        <div class="border rounded p-2 px-3 bg-light mb-2 bbms-no-print">
+            <div class="small fw-bold text-dark mb-1"><i class="bi bi-box-arrow-right text-danger me-1"></i>Close &amp; Handover Active Shift (<?= e($openShiftNow['shift_code']) ?> — <?= e($openShiftNow['staff_name']) ?>)</div>
+            <form method="post" class="row g-2 align-items-end" onsubmit="return confirm('Close this shift, save handover, and log out?');">
+                <?= csrf_field() ?>
+                <input type="hidden" name="action" value="close_shift">
+                <input type="hidden" name="shift_id" value="<?= (int)$openShiftNow['id'] ?>">
+                <div class="col-12 col-md-4">
+                    <select name="handover_to" class="form-select form-select-sm" data-searchable="1" required>
+                        <option value="">-- Select Next Employee / Owner --</option>
+                        <?php foreach ($dashHandoverChoices as $su): ?>
+                        <option value="<?= e($su['full_name']) ?>"><?= e($su['full_name']) ?> (<?= e($su['username']) ?>)</option>
+                        <?php endforeach; ?>
+                        <option value="Doctor Sahib (Owner)">Doctor Sahib (Owner)</option>
+                    </select>
+                </div>
+                <div class="col-12 col-md-5">
+                    <input type="text" name="handover_notes" class="form-control form-control-sm" placeholder="Optional handover note...">
+                </div>
+                <div class="col-12 col-md-3">
+                    <button type="submit" class="btn btn-sm btn-dark w-100 fw-semibold"><i class="bi bi-box-arrow-right me-1"></i>Close &amp; Handover</button>
+                </div>
+            </form>
+        </div>
+        <?php endif; ?>
+
         <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-2 pt-2 border-top small">
             <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" class="text-decoration-none"><i class="bi bi-exclamation-circle text-warning me-1"></i>View Due Payments &amp; Sales Reports</a>
-            <a href="<?= e(url('pages/daily_report.php?date=' . urlencode($progressDate))) ?>" class="fw-bold text-success text-decoration-none">Open Full Daily Stock Report &amp; Shift Handover &rarr;</a>
+            <a href="<?= e(url('pages/daily_report.php?date=' . urlencode($progressDate))) ?>" class="text-muted text-decoration-none">Shift History &amp; Owner Cash Handover &rarr;</a>
         </div>
     </div>
 </div>
@@ -835,11 +1165,15 @@ document.addEventListener("DOMContentLoaded", function(){
     let curCat = "all";
     function applyActFilter() {
         const q = (searchInp ? searchInp.value : "").trim().toLowerCase();
+        let visNo = 1;
         document.querySelectorAll("#dashActivityTable tr.dash-act-row").forEach(function(tr){
             const cats = (tr.getAttribute("data-act-cat") || "").split(" ");
             const okCat = (curCat === "all") || cats.indexOf(curCat) !== -1;
             const okTxt = !q || (tr.getAttribute("data-search") || "").indexOf(q) !== -1;
-            tr.style.display = (okCat && okTxt) ? "" : "none";
+            const show = okCat && okTxt;
+            tr.style.display = show ? "" : "none";
+            const numCell = tr.querySelector(".dash-row-num");
+            if (numCell && show) numCell.textContent = visNo++;
         });
     }
     if (btnsWrap) {
