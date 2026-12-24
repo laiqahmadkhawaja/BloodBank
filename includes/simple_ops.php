@@ -1063,6 +1063,45 @@ function bbms_get_receivable_khatas(string $mode = 'buyer', bool $onlyWithDue = 
         $groups = array_filter($groups, fn($g) => $g['balance_amount'] > 0.009);
     }
 
+    // Attach Pure Ledger Receipt Vouchers (fixed bills + separate receipt vouchers)
+    $recVouchers = bbms_fetch_active_ledger_vouchers('receivable');
+    $vByKey = [];
+    foreach ($recVouchers as $rv) {
+        $rvScope = (string)($rv['party_scope'] ?? '');
+        if ($mode === 'hospital') {
+            if ($rvScope !== 'hospital') {
+                continue;
+            }
+            $vk = ((int)($rv['hospital_id'] ?? 0) > 0)
+                ? (string)(int)$rv['hospital_id']
+                : trim((string)$rv['party_key']);
+        } else {
+            if (!in_array($rvScope, ['patient', 'buyer'], true)) {
+                continue;
+            }
+            $vk = trim((string)$rv['party_key']);
+        }
+        $vByKey[$vk][] = $rv;
+    }
+    foreach ($groups as &$g) {
+        $matched = $vByKey[(string)$g['key']] ?? [];
+        $vSum = 0.0;
+        foreach ($matched as $mv) {
+            $vSum += (float)$mv['amount'];
+            if (!empty($mv['voucher_date']) && (string)$mv['voucher_date'] > (string)$g['last_date']) {
+                $g['last_date'] = (string)$mv['voucher_date'];
+            }
+        }
+        $vSum = round($vSum, 2);
+        $g['vouchers'] = $matched;
+        $g['voucher_paid_amount'] = $vSum;
+        if ($vSum > 0) {
+            $g['paid_amount'] = round((float)$g['paid_amount'] + $vSum, 2);
+            $g['balance_amount'] = max(0.0, round((float)$g['balance_amount'] - $vSum, 2));
+        }
+    }
+    unset($g);
+
     usort($groups, function ($a, $b) {
         $balCmp = $b['balance_amount'] <=> $a['balance_amount'];
         if ($balCmp !== 0) {
@@ -1100,7 +1139,8 @@ function bbms_find_matching_party_patient(string $name, string $phone, int $hosp
 }
 
 /**
- * Apply a single lump-sum payment across all open invoices of a Party Khata (oldest bill first / FIFO).
+ * Record a separate Receivable Receipt Voucher (RV-...) without mutating/editing old invoices.
+ * Keeps original bills 100% fixed as historical records.
  */
 function bbms_collect_khata_lumpsum(
     string $mode,
@@ -1133,98 +1173,39 @@ function bbms_collect_khata_lumpsum(
         throw new RuntimeException('Selected Party Khata was not found.');
     }
 
-    $invIds = array_map(fn($inv) => (int)$inv['invoice_id'], $target['invoices']);
-    if (empty($invIds)) {
-        throw new RuntimeException('No invoices found for this Party.');
+    $totalOpen = round((float)$target['balance_amount'], 2);
+    if ($totalOpen <= 0.009) {
+        throw new RuntimeException('No due balance remaining for ' . $target['name'] . '.');
+    }
+    if ($amount > $totalOpen + 0.01) {
+        throw new RuntimeException('Payment (' . format_money($amount) . ') cannot exceed total remaining Khata balance (' . format_money($totalOpen) . ').');
     }
 
-    db_begin();
-    try {
-        $placeholders = implode(',', array_fill(0, count($invIds), '?'));
-        $openInvoices = db_fetch_all(
-            "SELECT * FROM invoices
-             WHERE id IN ({$placeholders}) AND is_deleted = 0 AND status IN ('Unpaid','Partially Paid') AND balance_amount > 0
-             ORDER BY invoice_date ASC, id ASC FOR UPDATE",
-            $invIds
-        );
+    $applied = round(min($amount, $totalOpen), 2);
+    $hospId = ($mode === 'hospital') ? (int)($target['hospital_id'] ?? 0) : ((int)($target['hospital_id'] ?? 0) ?: null);
 
-        $totalOpen = 0.0;
-        foreach ($openInvoices as $oi) {
-            $totalOpen += (float)$oi['balance_amount'];
-        }
-        $totalOpen = round($totalOpen, 2);
-        if ($totalOpen <= 0.009) {
-            throw new RuntimeException('No due balance remaining for ' . $target['name'] . '.');
-        }
-        if ($amount > $totalOpen + 0.01) {
-            throw new RuntimeException('Payment (' . format_money($amount) . ') cannot exceed total remaining Khata balance (' . format_money($totalOpen) . ').');
-        }
+    $voucher = bbms_record_ledger_voucher(
+        'receivable',
+        $mode,
+        (string)$target['key'],
+        (string)$target['name'],
+        $hospId,
+        $applied,
+        $paymentMethod,
+        $parsedDate,
+        $referenceNo,
+        $notes,
+        $uid
+    );
 
-        $remainingToApply = min($amount, $totalOpen);
-        $receipts = [];
-        $settledCount = 0;
-        $batchRef = $referenceNo !== '' ? " [Ref: {$referenceNo}]" : '';
-        $extraNote = $notes !== '' ? " - {$notes}" : '';
-
-        foreach ($openInvoices as $oi) {
-            if ($remainingToApply <= 0.009) {
-                break;
-            }
-            $invBal = round((float)$oi['balance_amount'], 2);
-            if ($invBal <= 0) {
-                continue;
-            }
-            $apply = round(min($invBal, $remainingToApply), 2);
-            $newPaid = round((float)$oi['paid_amount'] + $apply, 2);
-            $newBal = max(0.0, round((float)$oi['total_amount'] - $newPaid, 2));
-            $newStatus = $newBal <= 0.009 ? 'Paid' : 'Partially Paid';
-
-            $rcptNo = next_document_number('receipt');
-            db_insert(
-                "INSERT INTO payments (receipt_number, invoice_id, hospital_id, payment_date, payment_method, amount, payment_type, reference_no, notes, received_by, status)
-                 VALUES (?, ?, ?, ?, ?, ?, 'Invoice Payment', ?, ?, ?, 'Completed')",
-                [
-                    $rcptNo,
-                    (int)$oi['id'],
-                    (int)$oi['hospital_id'],
-                    $parsedDate,
-                    $paymentMethod,
-                    $apply,
-                    $referenceNo ?: null,
-                    "Khata Lump-Sum ({$target['name']} / {$oi['invoice_number']}){$batchRef}{$extraNote}",
-                    $uid,
-                ]
-            );
-            db_exec(
-                "UPDATE invoices SET paid_amount = ?, balance_amount = ?, status = ? WHERE id = ?",
-                [$newPaid, $newBal, $newStatus, (int)$oi['id']],
-                'ddsi'
-            );
-            audit_log('KHATA_LUMPSUM_COLLECTED', 'finance', (int)$oi['id'], $oi['invoice_number'], null, [
-                'party' => $target['name'],
-                'applied' => $apply,
-                'remaining_inv_bal' => $newBal,
-                'method' => $paymentMethod,
-                'receipt' => $rcptNo,
-            ]);
-
-            $receipts[] = $rcptNo;
-            $settledCount++;
-            $remainingToApply = round($remainingToApply - $apply, 2);
-        }
-
-        db_commit();
-        return [
-            'party_name' => $target['name'],
-            'applied' => min($amount, $totalOpen),
-            'receipts' => $receipts,
-            'settled_invoices' => $settledCount,
-            'remaining_due' => max(0.0, round($totalOpen - min($amount, $totalOpen), 2)),
-        ];
-    } catch (Throwable $e) {
-        db_rollback();
-        throw $e;
-    }
+    return [
+        'party_name' => $target['name'],
+        'applied' => $applied,
+        'voucher_code' => (string)$voucher['voucher_code'],
+        'receipts' => [(string)$voucher['voucher_code']],
+        'settled_invoices' => 0,
+        'remaining_due' => max(0.0, round($totalOpen - $applied, 2)),
+    ];
 }
 
 
@@ -4767,6 +4748,155 @@ function bbms_build_shift_chronological_log(array $summary): array
     return $rows;
 }
 
+/**
+ * Auto-ensure the Pure Ledger Voucher table (`party_ledger_vouchers`) exists.
+ * Stores separate Payable Payment Vouchers (PV-...) and Receivable Receipt Vouchers (RV-...)
+ * so original purchase/sale bills remain permanently fixed and untouched.
+ */
+function bbms_ensure_ledger_vouchers_table(): void
+{
+    static $ensured = false;
+    if ($ensured) {
+        return;
+    }
+    db()->query(
+        "CREATE TABLE IF NOT EXISTS `party_ledger_vouchers` (
+            `id` INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            `voucher_code` VARCHAR(40) NOT NULL UNIQUE,
+            `ledger_side` ENUM('payable','receivable') NOT NULL,
+            `party_scope` ENUM('supplier','hospital','patient','buyer') NOT NULL,
+            `party_key` VARCHAR(190) NOT NULL,
+            `party_name` VARCHAR(190) NOT NULL,
+            `hospital_id` INT UNSIGNED DEFAULT NULL,
+            `voucher_date` DATE NOT NULL,
+            `payment_method` VARCHAR(60) NOT NULL DEFAULT 'Cash',
+            `amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+            `reference_no` VARCHAR(100) DEFAULT NULL,
+            `notes` VARCHAR(500) DEFAULT NULL,
+            `status` ENUM('Active','Voided') NOT NULL DEFAULT 'Active',
+            `created_by` INT UNSIGNED DEFAULT NULL,
+            `voided_by` INT UNSIGNED DEFAULT NULL,
+            `voided_at` DATETIME DEFAULT NULL,
+            `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            INDEX `idx_plv_side_key` (`ledger_side`, `party_key`, `status`),
+            INDEX `idx_plv_date` (`voucher_date`, `status`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+    );
+    $ensured = true;
+}
+
+function bbms_fetch_active_ledger_vouchers(?string $ledgerSide = null): array
+{
+    bbms_ensure_ledger_vouchers_table();
+    if ($ledgerSide !== null && in_array($ledgerSide, ['payable', 'receivable'], true)) {
+        return db_fetch_all(
+            "SELECT * FROM party_ledger_vouchers WHERE status = 'Active' AND ledger_side = ? ORDER BY voucher_date ASC, id ASC",
+            [$ledgerSide],
+            's'
+        );
+    }
+    return db_fetch_all(
+        "SELECT * FROM party_ledger_vouchers WHERE status = 'Active' ORDER BY voucher_date ASC, id ASC"
+    );
+}
+
+function bbms_record_ledger_voucher(
+    string $ledgerSide,
+    string $partyScope,
+    string $partyKey,
+    string $partyName,
+    ?int $hospitalId,
+    float $amount,
+    string $paymentMethod,
+    string $voucherDate,
+    string $referenceNo,
+    string $notes,
+    int $uid
+): array {
+    bbms_ensure_ledger_vouchers_table();
+    if (!in_array($ledgerSide, ['payable', 'receivable'], true)) {
+        throw new RuntimeException('Invalid ledger side.');
+    }
+    if (!in_array($partyScope, ['supplier', 'hospital', 'patient', 'buyer'], true)) {
+        throw new RuntimeException('Invalid party scope.');
+    }
+    $amount = round($amount, 2);
+    if ($amount <= 0) {
+        throw new RuntimeException('Voucher amount must be greater than zero.');
+    }
+    $cleanMethod = trim($paymentMethod) !== '' ? trim($paymentMethod) : 'Cash';
+    if (stripos($cleanMethod, 'Due') !== false) {
+        $cleanMethod = 'Cash';
+    }
+    $parsedDate = bbms_parse_date($voucherDate, date('Y-m-d')) ?: date('Y-m-d');
+    $prefix = ($ledgerSide === 'payable') ? 'PV' : 'RV';
+    $year = substr($parsedDate, 0, 4);
+    $seq = (int)db_fetch_val("SELECT COUNT(*) FROM party_ledger_vouchers WHERE voucher_code LIKE ?", ["{$prefix}-{$year}-%"], 's') + 1;
+    $code = sprintf('%s-%s-%06d', $prefix, $year, $seq);
+    while ((int)db_fetch_val("SELECT COUNT(*) FROM party_ledger_vouchers WHERE voucher_code = ?", [$code], 's') > 0) {
+        $seq++;
+        $code = sprintf('%s-%s-%06d', $prefix, $year, $seq);
+    }
+
+    $id = db_insert(
+        "INSERT INTO party_ledger_vouchers
+         (voucher_code, ledger_side, party_scope, party_key, party_name, hospital_id, voucher_date, payment_method, amount, reference_no, notes, status, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?)",
+        [
+            $code,
+            $ledgerSide,
+            $partyScope,
+            mb_substr(trim($partyKey), 0, 190),
+            mb_substr(trim($partyName), 0, 190),
+            ($hospitalId && $hospitalId > 0) ? $hospitalId : null,
+            $parsedDate,
+            mb_substr($cleanMethod, 0, 60),
+            $amount,
+            $referenceNo !== '' ? mb_substr(trim($referenceNo), 0, 100) : null,
+            $notes !== '' ? mb_substr(trim($notes), 0, 500) : null,
+            $uid > 0 ? $uid : null,
+        ]
+    );
+
+    audit_log(
+        $ledgerSide === 'payable' ? 'LEDGER_PAYMENT_VOUCHER_CREATED' : 'LEDGER_RECEIPT_VOUCHER_CREATED',
+        'finance',
+        $id,
+        $code,
+        null,
+        [
+            'party_scope' => $partyScope,
+            'party_name' => $partyName,
+            'amount' => $amount,
+            'method' => $cleanMethod,
+            'date' => $parsedDate,
+            'note' => $notes,
+        ]
+    );
+
+    return db_fetch_one("SELECT * FROM party_ledger_vouchers WHERE id = ?", [$id], 'i') ?: ['id' => $id, 'voucher_code' => $code, 'amount' => $amount];
+}
+
+function bbms_void_ledger_voucher(int $voucherId, int $uid): array
+{
+    bbms_ensure_ledger_vouchers_table();
+    $row = db_fetch_one("SELECT * FROM party_ledger_vouchers WHERE id = ? AND status = 'Active'", [$voucherId], 'i');
+    if (!$row) {
+        throw new RuntimeException('Voucher not found or already reversed.');
+    }
+    db_exec(
+        "UPDATE party_ledger_vouchers SET status = 'Voided', voided_by = ?, voided_at = NOW() WHERE id = ?",
+        [$uid, $voucherId],
+        'ii'
+    );
+    audit_log('LEDGER_VOUCHER_VOIDED', 'finance', $voucherId, (string)$row['voucher_code'], [
+        'ledger_side' => $row['ledger_side'],
+        'party_name' => $row['party_name'],
+        'amount' => $row['amount'],
+    ], ['status' => 'Voided']);
+    return $row;
+}
+
 function bbms_get_supplier_khatas(): array
 {
     $allPurchaseExpenses = db_fetch_all(
@@ -4791,8 +4921,10 @@ function bbms_get_supplier_khatas(): array
                 'total_amount' => 0.0,
                 'paid_amount' => 0.0,
                 'due_amount' => 0.0,
+                'voucher_paid_amount' => 0.0,
                 'last_date' => $ex['expense_date'],
                 'expenses' => [],
+                'vouchers' => [],
             ];
         }
         $sg = &$supplierGroups[$vKey];
@@ -4812,6 +4944,39 @@ function bbms_get_supplier_khatas(): array
         $sg['expenses'][] = $ex;
         unset($sg);
     }
+
+    // Apply separate Pure Ledger Payment Vouchers (PV-...) without modifying original purchase bills
+    $payVouchers = bbms_fetch_active_ledger_vouchers('payable');
+    foreach ($payVouchers as $pv) {
+        $pvName = trim((string)($pv['party_name'] ?: $pv['party_key']));
+        $pvKey = strtolower(preg_replace('/\s+/', ' ', $pvName));
+        if (!isset($supplierGroups[$pvKey])) {
+            $supplierGroups[$pvKey] = [
+                'key' => $pvName,
+                'name' => $pvName,
+                'bill_count' => 0,
+                'due_count' => 0,
+                'total_amount' => 0.0,
+                'paid_amount' => 0.0,
+                'due_amount' => 0.0,
+                'voucher_paid_amount' => 0.0,
+                'last_date' => $pv['voucher_date'],
+                'expenses' => [],
+                'vouchers' => [],
+            ];
+        }
+        $sg = &$supplierGroups[$pvKey];
+        $pAmt = (float)$pv['amount'];
+        $sg['vouchers'][] = $pv;
+        $sg['voucher_paid_amount'] = round($sg['voucher_paid_amount'] + $pAmt, 2);
+        $sg['paid_amount'] = round($sg['paid_amount'] + $pAmt, 2);
+        $sg['due_amount'] = max(0.0, round($sg['due_amount'] - $pAmt, 2));
+        if (!empty($pv['voucher_date']) && (string)$pv['voucher_date'] > (string)$sg['last_date']) {
+            $sg['last_date'] = (string)$pv['voucher_date'];
+        }
+        unset($sg);
+    }
+
     $list = array_values($supplierGroups);
     usort($list, fn($a, $b) => ($b['due_amount'] <=> $a['due_amount']) ?: strcmp($b['last_date'], $a['last_date']));
     return $list;
@@ -4851,6 +5016,8 @@ function bbms_get_unified_party_directory(bool $includeBuyers = true): array
                 'net_balance' => 0.0,
                 'invoices' => [],
                 'expenses' => [],
+                'rec_vouchers' => [],
+                'pay_vouchers' => [],
             ];
         }
         return $nk;
@@ -4876,6 +5043,7 @@ function bbms_get_unified_party_directory(bool $includeBuyers = true): array
         $p['receivable_due'] = (float)$hk['balance_amount'];
         $p['receivable_bills'] = (int)$hk['bill_count'];
         $p['invoices'] = $hk['invoices'];
+        $p['rec_vouchers'] = $hk['vouchers'] ?? [];
         unset($p);
     }
 
@@ -4902,6 +5070,7 @@ function bbms_get_unified_party_directory(bool $includeBuyers = true): array
             $p['receivable_due'] += (float)$bk['balance_amount'];
             $p['receivable_bills'] += (int)$bk['bill_count'];
             $p['invoices'] = array_merge($p['invoices'], $bk['invoices']);
+            $p['rec_vouchers'] = array_merge($p['rec_vouchers'], $bk['vouchers'] ?? []);
         }
         unset($p);
     }
@@ -4919,6 +5088,7 @@ function bbms_get_unified_party_directory(bool $includeBuyers = true): array
         $p['payable_due'] += (float)$sk['due_amount'];
         $p['payable_bills'] += (int)$sk['bill_count'];
         $p['expenses'] = array_merge($p['expenses'], $sk['expenses']);
+        $p['pay_vouchers'] = array_merge($p['pay_vouchers'], $sk['vouchers'] ?? []);
         unset($p);
     }
 

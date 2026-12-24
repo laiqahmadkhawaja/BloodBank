@@ -57,6 +57,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             redirect('pages/party_ledger.php?mode=' . urlencode($returnMode) . '&party=' . urlencode($returnParty));
         }
         redirect('pages/party_ledger.php?mode=' . urlencode($postModeRaw) . ($postKey !== '' ? '&key=' . urlencode($postKey) : ''));
+    } elseif ($action === 'void_ledger_voucher') {
+        if (!is_admin()) {
+            set_flash('danger', 'Only Admin / Super Admin can reverse a ledger voucher.');
+        } else {
+            $vId = (int)($_POST['voucher_id'] ?? 0);
+            try {
+                $row = bbms_void_ledger_voucher($vId, $uid);
+                set_flash('success', "Voucher {$row['voucher_code']} (" . format_money($row['amount']) . ") reversed safely. Ledger balance restored.");
+            } catch (Throwable $e) {
+                set_flash('danger', $e->getMessage());
+            }
+        }
+        $postModeRaw = (string)($_POST['mode'] ?? 'party');
+        $postKey = trim((string)($_POST['party_key'] ?? ''));
+        if ($returnParty !== '') {
+            redirect('pages/party_ledger.php?mode=' . urlencode($returnMode) . '&party=' . urlencode($returnParty));
+        }
+        redirect('pages/party_ledger.php?mode=' . urlencode($postModeRaw) . ($postKey !== '' ? '&key=' . urlencode($postKey) : ''));
     } elseif ($action === 'collect_khata_lumpsum') {
         require_any_perm(['finance.create', 'issues.issue']);
         $postModeRaw = (string)($_POST['mode'] ?? 'patient');
@@ -71,9 +89,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         try {
             $res = bbms_collect_khata_lumpsum($postMode, $postKey, $payAmt, $payMethod, $payDate, $refNo, $notes, $uid);
+            $vTag = !empty($res['voucher_code']) ? " [Voucher {$res['voucher_code']}]" : '';
             set_flash(
                 'success',
-                "Received " . format_money($res['applied']) . " from {$res['party_name']} via {$payMethod} across {$res['settled_invoices']} bill(s). Remaining Khata Due: " . format_money($res['remaining_due'])
+                "Received " . format_money($res['applied']) . " from {$res['party_name']} via {$payMethod}{$vTag}. Old bills remain fixed. Remaining Khata Due: " . format_money($res['remaining_due'])
             );
         } catch (Throwable $e) {
             set_flash('danger', $e->getMessage());
@@ -85,84 +104,78 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             redirect('pages/party_ledger.php?mode=' . urlencode($returnMode) . '&party=' . urlencode($returnParty));
         }
         redirect('pages/party_ledger.php?mode=' . urlencode($postMode) . '&key=' . urlencode($postKey));
-    } elseif ($action === 'settle_supplier_expense') {
+    } elseif ($action === 'record_supplier_payment_voucher' || $action === 'settle_supplier_expense') {
         require_any_perm(['finance.approve', 'inventory.create']);
         $expId = (int)($_POST['expense_id'] ?? 0);
         $vendorKey = trim((string)($_POST['party_key'] ?? ''));
         $payMethod = trim((string)($_POST['payment_method'] ?? 'Cash'));
+        $payDate = trim((string)($_POST['payment_date'] ?? date('d/m/Y')));
+        $refNo = trim((string)($_POST['reference_no'] ?? ''));
+        $payNote = trim((string)($_POST['pay_note'] ?? $_POST['notes'] ?? ''));
         if (stripos($payMethod, 'Due') !== false) {
             $payMethod = 'Cash';
         }
-        if ($expId > 0) {
-            $exp = db_fetch_one("SELECT * FROM expenses WHERE id = ? AND is_deleted = 0", [$expId], 'i');
-            if ($exp) {
-                $fullAmt = round((float)$exp['amount'], 2);
-                $payAmtRaw = (float)($_POST['pay_amount'] ?? $fullAmt);
-                $payAmt = ($payAmtRaw > 0) ? round(min($payAmtRaw, $fullAmt), 2) : $fullAmt;
-                $payNote = trim((string)($_POST['pay_note'] ?? ''));
-                $noteSuffix = $payNote !== '' ? " — {$payNote}" : '';
-                if ($payAmt > 0 && $payAmt < $fullAmt - 0.009) {
-                    $remAmt = round($fullAmt - $payAmt, 2);
-                    db_begin();
-                    try {
-                        $newExpCode = next_document_number('expense');
-                        db_insert(
-                            "INSERT INTO expenses (expense_code, expense_date, category, description, amount, payment_method, vendor_name, status, approved_by, approved_at, created_by)
-                             VALUES (?, ?, ?, ?, ?, ?, ?, 'Approved', ?, NOW(), ?)",
-                            [
-                                $newExpCode,
-                                date('Y-m-d'),
-                                (string)($exp['category'] ?: 'Blood Bags Purchase'),
-                                mb_substr("Partial payment against {$exp['expense_code']} ({$exp['vendor_name']}){$noteSuffix}", 0, 250),
-                                $payAmt,
-                                $payMethod,
-                                $exp['vendor_name'],
-                                $uid,
-                                $uid,
-                            ]
-                        );
-                        db_exec(
-                            "UPDATE expenses SET amount = ?, description = CONCAT(description, ?) WHERE id = ?",
-                            [$remAmt, " [Paid " . format_money($payAmt) . " on " . date('d/m/Y') . ", Rem Due " . format_money($remAmt) . "{$noteSuffix}]", $expId],
-                            'dsi'
-                        );
-                        audit_log('DUE_PURCHASE_PARTIAL_PAID', 'finance', $expId, $exp['expense_code'], ['amount' => $fullAmt], ['paid' => $payAmt, 'remaining_due' => $remAmt, 'method' => $payMethod, 'note' => $payNote]);
-                        db_commit();
-                        set_flash('success', "Paid " . format_money($payAmt) . " against {$exp['expense_code']} via {$payMethod}. Remaining Due: " . format_money($remAmt) . ".");
-                    } catch (Throwable $e) {
-                        db_rollback();
-                        set_flash('danger', $e->getMessage());
-                    }
-                } else {
-                    db_exec(
-                        "UPDATE expenses SET payment_method = ?, status = 'Approved', approved_by = ?, approved_at = NOW(), description = CONCAT(description, ?) WHERE id = ?",
-                        [$payMethod, $uid, " [Settled via {$payMethod} on " . date('d/m/Y') . "{$noteSuffix}]", $expId],
-                        'sisi'
-                    );
-                    audit_log('DUE_PURCHASE_SETTLED', 'finance', $expId, $exp['expense_code'], null, ['method' => $payMethod, 'note' => $payNote]);
-                    set_flash('success', "Payable {$exp['expense_code']} marked Paid via {$payMethod}.");
+        try {
+            $expVendor = '';
+            $expRefNote = '';
+            if ($expId > 0) {
+                $exp = db_fetch_one("SELECT * FROM expenses WHERE id = ? AND is_deleted = 0", [$expId], 'i');
+                if (!$exp) {
+                    throw new RuntimeException('Purchase expense record not found.');
+                }
+                $expVendor = trim((string)($exp['vendor_name'] ?: $vendorKey));
+                if ($vendorKey === '') {
+                    $vendorKey = $expVendor;
+                }
+                $expRefNote = "Ref bill {$exp['expense_code']}" . ($payNote !== '' ? " — {$payNote}" : '');
+                $payAmtRaw = (float)($_POST['pay_amount'] ?? (float)$exp['amount']);
+            } else {
+                $expVendor = $vendorKey;
+                $expRefNote = $payNote;
+                $payAmtRaw = (float)($_POST['pay_amount'] ?? 0);
+            }
+
+            if ($expVendor === '') {
+                throw new RuntimeException('Supplier name is required.');
+            }
+            $suppliersNow = bbms_get_supplier_khatas();
+            $targetSup = null;
+            foreach ($suppliersNow as $skRow) {
+                if (strcasecmp(trim((string)$skRow['key']), $expVendor) === 0 || strcasecmp(trim((string)$skRow['name']), $expVendor) === 0) {
+                    $targetSup = $skRow;
+                    break;
                 }
             }
-        } elseif ($vendorKey !== '') {
-            $openRows = db_fetch_all(
-                "SELECT * FROM expenses WHERE is_deleted = 0 AND payment_method LIKE '%Due%' AND status != 'Voided' AND LOWER(TRIM(COALESCE(vendor_name,''))) = LOWER(?)",
-                [$vendorKey]
+            $supDue = $targetSup ? round((float)$targetSup['due_amount'], 2) : 0.0;
+            if ($supDue <= 0.009) {
+                throw new RuntimeException("No payable due remaining for {$expVendor}.");
+            }
+            $payAmt = ($payAmtRaw > 0) ? round($payAmtRaw, 2) : $supDue;
+            if ($payAmt > $supDue + 0.01) {
+                throw new RuntimeException('Payment (' . format_money($payAmt) . ') cannot exceed remaining payable due (' . format_money($supDue) . ').');
+            }
+            $payAmt = min($payAmt, $supDue);
+
+            $voucher = bbms_record_ledger_voucher(
+                'payable',
+                'supplier',
+                $targetSup ? (string)$targetSup['key'] : $expVendor,
+                $targetSup ? (string)$targetSup['name'] : $expVendor,
+                null,
+                $payAmt,
+                $payMethod,
+                $payDate,
+                $refNo,
+                $expRefNote,
+                $uid
             );
-            $cnt = 0;
-            $tot = 0.0;
-            foreach ($openRows as $er) {
-                db_exec(
-                    "UPDATE expenses SET payment_method = ?, status = 'Approved', approved_by = ?, approved_at = NOW(), description = CONCAT(description, ?) WHERE id = ?",
-                    [$payMethod, $uid, " [Bulk Settled via {$payMethod} on " . date('d/m/Y') . "]", (int)$er['id']],
-                    'sisi'
-                );
-                $cnt++;
-                $tot += (float)$er['amount'];
-            }
-            if ($cnt > 0) {
-                audit_log('SUPPLIER_KHATA_SETTLED', 'finance', 0, $vendorKey, null, ['count' => $cnt, 'amount' => $tot, 'method' => $payMethod]);
-                set_flash('success', "Settled {$cnt} due bill(s) totaling " . format_money($tot) . " for {$vendorKey} via {$payMethod}.");
-            }
+            $remDue = max(0.0, round($supDue - $payAmt, 2));
+            set_flash(
+                'success',
+                "Paid " . format_money($payAmt) . " to " . ($targetSup['name'] ?? $expVendor) . " via {$payMethod} [Voucher {$voucher['voucher_code']}]. Old bills remain fixed. Remaining Payable Due: " . format_money($remDue) . "."
+            );
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
         }
         if ($returnParty !== '') {
             redirect('pages/party_ledger.php?mode=' . urlencode($returnMode) . '&party=' . urlencode($returnParty));
@@ -344,9 +357,9 @@ if (in_array($mode, ['party', 'all'], true) && $selectedPartyParam !== '') {
     }
 }
 
-$buildReceivableTimeline = static function (array $invoices, string $mode, bool $includePatient): array {
+$buildReceivableTimeline = static function (array $invoices, string $mode, bool $includePatient, array $recVouchers = []): array {
     $timeline = [];
-    if (empty($invoices)) {
+    if (empty($invoices) && empty($recVouchers)) {
         return $timeline;
     }
     $invById = [];
@@ -354,15 +367,18 @@ $buildReceivableTimeline = static function (array $invoices, string $mode, bool 
         $invById[(int)$inv['invoice_id']] = $inv;
     }
     $invIds = array_keys($invById);
-    $ph = implode(',', array_fill(0, count($invIds), '?'));
-    $payRows = db_fetch_all(
-        "SELECT p.*, inv.invoice_number, inv.issue_id AS inv_issue_id
-         FROM payments p
-         INNER JOIN invoices inv ON inv.id = p.invoice_id
-         WHERE p.invoice_id IN ({$ph}) AND p.status = 'Completed'
-         ORDER BY p.payment_date ASC, p.id ASC",
-        $invIds
-    );
+    $payRows = [];
+    if (!empty($invIds)) {
+        $ph = implode(',', array_fill(0, count($invIds), '?'));
+        $payRows = db_fetch_all(
+            "SELECT p.*, inv.invoice_number, inv.issue_id AS inv_issue_id
+             FROM payments p
+             INNER JOIN invoices inv ON inv.id = p.invoice_id
+             WHERE p.invoice_id IN ({$ph}) AND p.status = 'Completed'
+             ORDER BY p.payment_date ASC, p.id ASC",
+            $invIds
+        );
+    }
     $sameDayPaidByInv = [];
     $sameDayRcptsByInv = [];
     $sameDayMethodsByInv = [];
@@ -394,6 +410,8 @@ $buildReceivableTimeline = static function (array $invoices, string $mode, bool 
             'same_day_rcpt' => !empty($sameDayRcptsByInv[$iid]) ? implode(', ', $sameDayRcptsByInv[$iid]) : '',
             'same_day_method' => $methodsTxt,
             'is_payment_row' => false,
+            'is_ledger_voucher' => false,
+            'voucher_id' => 0,
             'particulars' => ($includePatient && !empty($inv['patient_name']) ? $inv['patient_name'] . ' — ' : '')
                 . (bbms_format_bags_list($inv['bags_list'] ?? '') ?: ($inv['notes'] ?: 'Blood Issue / Bill')),
             'debit' => (float)$inv['total_amount'],
@@ -415,10 +433,33 @@ $buildReceivableTimeline = static function (array $invoices, string $mode, bool 
             'same_day_rcpt' => '',
             'same_day_method' => (string)$pr['payment_method'],
             'is_payment_row' => true,
+            'is_ledger_voucher' => false,
+            'voucher_id' => 0,
             'particulars' => "Payment ({$pr['payment_method']})" . ($pr['reference_no'] ? " [Ref: {$pr['reference_no']}]" : '') . ($pr['notes'] ? " — {$pr['notes']}" : ''),
             'debit' => $isRef ? (float)$pr['amount'] : 0.0,
             'credit' => $isRef ? 0.0 : (float)$pr['amount'],
             'status' => $isRef ? 'Refund' : 'Received',
+        ];
+    }
+    foreach ($recVouchers as $rv) {
+        $timeline[] = [
+            'sort_date' => (string)$rv['voucher_date'],
+            'sort_type' => 3,
+            'sort_id' => (int)$rv['id'],
+            'date' => (string)$rv['voucher_date'],
+            'ref' => (string)$rv['voucher_code'],
+            'voucher' => '',
+            'invoice_id' => 0,
+            'issue_id' => 0,
+            'same_day_rcpt' => '',
+            'same_day_method' => (string)$rv['payment_method'],
+            'is_payment_row' => true,
+            'is_ledger_voucher' => true,
+            'voucher_id' => (int)$rv['id'],
+            'particulars' => "Receipt Voucher ({$rv['payment_method']})" . (!empty($rv['reference_no']) ? " [Ref: {$rv['reference_no']}]" : '') . (!empty($rv['notes']) ? " — {$rv['notes']}" : ''),
+            'debit' => 0.0,
+            'credit' => (float)$rv['amount'],
+            'status' => 'Received',
         ];
     }
     usort($timeline, static function (array $a, array $b): int {
@@ -429,10 +470,60 @@ $buildReceivableTimeline = static function (array $invoices, string $mode, bool 
     return $timeline;
 };
 
+$buildPayableTimeline = static function (array $expenses, array $payVouchers = []): array {
+    $timeline = [];
+    foreach ($expenses as $ex) {
+        $isDue = stripos((string)$ex['payment_method'], 'Due') !== false;
+        $amt = (float)$ex['amount'];
+        $timeline[] = [
+            'sort_date' => (string)$ex['expense_date'],
+            'sort_type' => 1,
+            'sort_id' => (int)$ex['id'],
+            'date' => (string)$ex['expense_date'],
+            'code' => (string)$ex['expense_code'],
+            'is_voucher' => false,
+            'is_due' => $isDue,
+            'expense' => $ex,
+            'voucher_id' => 0,
+            'description' => (string)$ex['description'],
+            'method' => (string)$ex['payment_method'],
+            'debit' => $amt,
+            'credit' => $isDue ? 0.0 : $amt,
+        ];
+    }
+    foreach ($payVouchers as $pv) {
+        $timeline[] = [
+            'sort_date' => (string)$pv['voucher_date'],
+            'sort_type' => 2,
+            'sort_id' => (int)$pv['id'],
+            'date' => (string)$pv['voucher_date'],
+            'code' => (string)$pv['voucher_code'],
+            'is_voucher' => true,
+            'is_due' => false,
+            'expense' => null,
+            'voucher_id' => (int)$pv['id'],
+            'description' => "Payment Voucher ({$pv['payment_method']})" . (!empty($pv['reference_no']) ? " [Ref: {$pv['reference_no']}]" : '') . (!empty($pv['notes']) ? " — {$pv['notes']}" : ''),
+            'method' => (string)$pv['payment_method'],
+            'debit' => 0.0,
+            'credit' => (float)$pv['amount'],
+        ];
+    }
+    usort($timeline, static function (array $a, array $b): int {
+        return strcmp($a['sort_date'], $b['sort_date'])
+            ?: ($a['sort_type'] <=> $b['sort_type'])
+            ?: ($a['sort_id'] <=> $b['sort_id']);
+    });
+    return $timeline;
+};
+
+$payableTimeline = [];
 if ($selectedUnified !== null) {
-    $ledgerTimeline = $buildReceivableTimeline($selectedUnified['invoices'], $mode, true);
+    $ledgerTimeline = $buildReceivableTimeline($selectedUnified['invoices'], $mode, true, $selectedUnified['rec_vouchers'] ?? []);
+    $payableTimeline = $buildPayableTimeline($selectedUnified['expenses'], $selectedUnified['pay_vouchers'] ?? []);
 } elseif ($selectedKhata !== null) {
-    $ledgerTimeline = $buildReceivableTimeline($selectedKhata['invoices'], $mode, ($mode === 'hospital'));
+    $ledgerTimeline = $buildReceivableTimeline($selectedKhata['invoices'], $mode, ($mode === 'hospital'), $selectedKhata['vouchers'] ?? []);
+} elseif ($selectedSupplier !== null) {
+    $payableTimeline = $buildPayableTimeline($selectedSupplier['expenses'], $selectedSupplier['vouchers'] ?? []);
 }
 
 $page_title = $isPatientScope ? 'Patient Khata (مریض کھاتہ)' : 'Party Khata (پارٹی کھاتہ)';
@@ -749,7 +840,16 @@ if (!$isDetailView):
                         <span class="ms-1"><?= e($tRow['particulars']) ?></span>
                     </td>
                     <td class="text-center bbms-no-print">
-                        <?php if ($isRecPayRow && is_admin() && (int)($tRow['sort_id'] ?? 0) > 0): ?>
+                        <?php if ($isRecPayRow && !empty($tRow['is_ledger_voucher']) && is_admin() && (int)($tRow['voucher_id'] ?? 0) > 0): ?>
+                        <form method="post" class="d-inline" onsubmit="return confirm('Reverse receipt voucher <?= e($tRow['ref']) ?> (<?= e(format_money($tRow['credit'])) ?>)?\nKhata due balance will be restored.');">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="action" value="void_ledger_voucher">
+                            <input type="hidden" name="voucher_id" value="<?= (int)$tRow['voucher_id'] ?>">
+                            <input type="hidden" name="return_party" value="<?= e($selectedUnified['name']) ?>">
+                            <input type="hidden" name="return_mode" value="<?= e($backUnifiedMode) ?>">
+                            <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-2 text-nowrap" title="Reverse receipt voucher"><i class="bi bi-arrow-counterclockwise me-1"></i>Reverse</button>
+                        </form>
+                        <?php elseif ($isRecPayRow && is_admin() && (int)($tRow['sort_id'] ?? 0) > 0): ?>
                         <form method="post" class="d-inline" onsubmit="return confirm('Reverse receipt <?= e($tRow['ref']) ?> (<?= e(format_money($tRow['credit'])) ?>)?\nInvoice due balance will be restored.');">
                             <?= csrf_field() ?>
                             <input type="hidden" name="action" value="void_payment_receipt">
@@ -781,67 +881,123 @@ if (!$isDetailView):
     </div>
 </div>
 
-<!-- SECTION B: PAYABLE KHATA -->
+<!-- SECTION B: PAYABLE KHATA (CHRONOLOGICAL FIXED BILLS + SEPARATE PAYMENT VOUCHERS) -->
 <div class="bbms-card border khata-pay-border <?= ($activePane === 'rec') ? 'd-none' : '' ?>" id="plPanePay">
     <div class="bbms-card-header khata-pay-bg fw-bold">
-        <span><i class="bi bi-arrow-up-right-circle-fill me-2"></i>PAYABLE KHATA — دینے ہیں (<?= count($selectedUnified['expenses']) ?> Entries)</span>
-        <div class="d-flex align-items-center gap-2">
-            <span class="badge khata-pay-badge">Due: <?= format_money($selectedUnified['payable_due']) ?></span>
-            <?php if ($selectedUnified['payable_due'] > 0.009 && $selectedUnified['supplier_key'] !== '' && has_any_perm(['finance.approve', 'inventory.create'])): ?>
-            <form method="post" class="d-flex gap-1 bbms-no-print">
-                <?= csrf_field() ?>
-                <input type="hidden" name="action" value="settle_supplier_expense">
-                <input type="hidden" name="party_key" value="<?= e($selectedUnified['supplier_key']) ?>">
-                <input type="hidden" name="return_party" value="<?= e($selectedUnified['name']) ?>">
-                <input type="hidden" name="return_mode" value="<?= e($backUnifiedMode) ?>">
-                <select name="payment_method" class="form-select form-select-sm" style="width:105px;" data-no-search="1">
+        <span><i class="bi bi-arrow-up-right-circle-fill me-2"></i>PAYABLE KHATA — دینے ہیں (<?= count($selectedUnified['expenses']) ?> Bills &bull; <?= count($selectedUnified['pay_vouchers'] ?? []) ?> Vouchers)</span>
+        <span class="badge khata-pay-badge">Due: <?= format_money($selectedUnified['payable_due']) ?></span>
+    </div>
+    <?php if ($selectedUnified['payable_due'] > 0.009 && $selectedUnified['supplier_key'] !== '' && has_any_perm(['finance.approve', 'inventory.create'])): ?>
+    <div class="p-3 border-bottom bg-light bbms-no-print">
+        <form method="post" class="row g-2 align-items-end">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="record_supplier_payment_voucher">
+            <input type="hidden" name="party_key" value="<?= e($selectedUnified['supplier_key']) ?>">
+            <input type="hidden" name="return_party" value="<?= e($selectedUnified['name']) ?>">
+            <input type="hidden" name="return_mode" value="<?= e($backUnifiedMode) ?>">
+            <div class="col-md-2">
+                <label class="form-label small fw-semibold mb-1">Pay Amount (PKR)</label>
+                <input type="number" step="0.01" min="0.01" max="<?= e(number_format($selectedUnified['payable_due'], 2, '.', '')) ?>" name="pay_amount" class="form-control form-control-sm fw-bold" value="<?= e(number_format($selectedUnified['payable_due'], 2, '.', '')) ?>" required>
+            </div>
+            <div class="col-md-2">
+                <label class="form-label small fw-semibold mb-1">Method</label>
+                <select name="payment_method" class="form-select form-select-sm" data-no-search="1">
                     <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
                 </select>
-                <button type="submit" class="btn btn-sm btn-khata-pay text-nowrap">Pay All Due</button>
-            </form>
-            <?php endif; ?>
-        </div>
+            </div>
+            <div class="col-md-2">
+                <label class="form-label small fw-semibold mb-1">Date</label>
+                <input type="text" name="payment_date" data-pk-date="1" class="form-control form-control-sm" value="<?= e(date('d/m/Y')) ?>" required>
+            </div>
+            <div class="col-md-4">
+                <label class="form-label small fw-semibold mb-1">Note / Ref</label>
+                <input type="text" name="pay_note" class="form-control form-control-sm" placeholder="e.g. Sent cash / online transfer">
+            </div>
+            <div class="col-md-2">
+                <button type="submit" class="btn btn-sm btn-khata-pay w-100 fw-semibold">Pay Voucher</button>
+            </div>
+        </form>
     </div>
+    <?php endif; ?>
     <div class="table-responsive">
-        <table class="table table-sm align-middle mb-0 small">
-            <thead class="table-light"><tr><th>Code</th><th>Date</th><th>Description</th><th>Method</th><th class="text-end khata-pay">Amount</th><th class="bbms-no-print">Action</th></tr></thead>
-            <tbody>
-                <?php foreach ($selectedUnified['expenses'] as $ex): $isDue = stripos((string)$ex['payment_method'], 'Due') !== false; ?>
+        <table class="table table-sm table-hover align-middle mb-0 small">
+            <thead class="table-light">
                 <tr>
-                    <td><code><?= e($ex['expense_code']) ?></code></td>
+                    <th>Date</th>
+                    <th>Code / Voucher</th>
+                    <th>Description (بل اور ادائیگی کی تاریخ وائز تفصیل)</th>
+                    <th>Method</th>
+                    <th class="text-end">Bill / Debit (+)</th>
+                    <th class="text-end text-success">Paid (-)</th>
+                    <th class="text-end khata-pay">Running Balance (دینے ہیں)</th>
+                    <th class="text-center bbms-no-print">Action</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php
+                $pRunning = 0.0;
+                foreach ($payableTimeline as $ptRow):
+                    $pRunning = round($pRunning + $ptRow['debit'] - $ptRow['credit'], 2);
+                    $isVch = !empty($ptRow['is_voucher']);
+                    $ex = $ptRow['expense'];
+                ?>
+                <tr class="<?= $isVch ? 'table-success bg-opacity-10' : '' ?>">
                     <td class="text-nowrap">
-                        <div><?= e(format_date($ex['expense_date'])) ?></div>
+                        <div class="fw-semibold"><?= e(format_date($ptRow['date'])) ?></div>
+                        <?php if (!$isVch && $ex): ?>
                         <div class="d-flex gap-2 align-items-center bbms-no-print" style="font-size:0.7rem;">
-                            <a href="<?= e(url('pages/shift_sheet.php?date=' . urlencode($ex['expense_date']))) ?>" class="text-muted text-decoration-none" title="Check this date's Shift Register Sheet"><i class="bi bi-calendar2-check"></i> Sheet</a>
-                            <a href="<?= e(url('pages/purchase_bill.php?id=' . (int)$ex['id'])) ?>" class="khata-pay text-decoration-none fw-semibold" title="Open Printable Purchase Bill"><i class="bi bi-receipt"></i> Bill</a>
+                            <a href="<?= e(url('pages/shift_sheet.php?date=' . urlencode($ex['expense_date']))) ?>" class="text-muted text-decoration-none"><i class="bi bi-calendar2-check"></i> Sheet</a>
+                            <a href="<?= e(url('pages/purchase_bill.php?id=' . (int)$ex['id'])) ?>" class="khata-pay text-decoration-none fw-semibold"><i class="bi bi-receipt"></i> Bill</a>
                         </div>
+                        <?php endif; ?>
                     </td>
-                    <td><?= e($ex['description']) ?></td>
-                    <td><span class="badge <?= $isDue ? 'khata-pay-bg border' : 'bg-success-subtle text-success' ?>"><?= e($ex['payment_method']) ?></span></td>
-                    <td class="text-end fw-bold <?= $isDue ? 'khata-pay' : '' ?>"><?= format_money($ex['amount']) ?></td>
+                    <td><code><?= e($ptRow['code']) ?></code></td>
+                    <td>
+                        <?php if ($isVch): ?>
+                            <span class="badge bg-success-subtle text-success me-1">Payment Voucher</span>
+                        <?php elseif ($ptRow['is_due']): ?>
+                            <span class="badge khata-pay-bg border me-1">Due Bill</span>
+                        <?php else: ?>
+                            <span class="badge bg-secondary-subtle text-dark me-1">Paid Bill</span>
+                        <?php endif; ?>
+                        <span><?= e($ptRow['description']) ?></span>
+                    </td>
+                    <td><span class="badge <?= (!$isVch && $ptRow['is_due']) ? 'khata-pay-bg border' : 'bg-success-subtle text-success' ?>"><?= e($ptRow['method']) ?></span></td>
+                    <td class="text-end fw-semibold"><?= $ptRow['debit'] > 0 ? format_money($ptRow['debit']) : '—' ?></td>
+                    <td class="text-end fw-bold text-success"><?= $ptRow['credit'] > 0 ? format_money($ptRow['credit']) : '—' ?></td>
+                    <td class="text-end fw-bold <?= $pRunning > 0.009 ? 'khata-pay' : 'text-success' ?>"><?= format_money($pRunning) ?></td>
                     <td class="bbms-no-print text-center">
-                        <?php if (has_any_perm(['finance.approve', 'inventory.create'])): ?>
+                        <?php if ($isVch && is_admin() && (int)$ptRow['voucher_id'] > 0): ?>
+                        <form method="post" class="d-inline" onsubmit="return confirm('Reverse payment voucher <?= e($ptRow['code']) ?> (<?= e(format_money($ptRow['credit'])) ?>)?\nSupplier due balance will be restored.');">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="action" value="void_ledger_voucher">
+                            <input type="hidden" name="voucher_id" value="<?= (int)$ptRow['voucher_id'] ?>">
+                            <input type="hidden" name="return_party" value="<?= e($selectedUnified['name']) ?>">
+                            <input type="hidden" name="return_mode" value="<?= e($backUnifiedMode) ?>">
+                            <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-2 text-nowrap"><i class="bi bi-arrow-counterclockwise me-1"></i>Reverse</button>
+                        </form>
+                        <?php elseif (!$isVch && $ex && has_any_perm(['finance.approve', 'inventory.create'])): ?>
                         <button type="button"
-                                class="btn btn-sm <?= $isDue ? 'btn-khata-pay' : 'btn-outline-dark' ?> py-0 px-2 text-nowrap pl-btn-edit-exp"
+                                class="btn btn-sm btn-outline-dark py-0 px-2 text-nowrap pl-btn-edit-exp"
                                 data-id="<?= (int)$ex['id'] ?>"
                                 data-code="<?= e($ex['expense_code']) ?>"
                                 data-vendor="<?= e($ex['vendor_name']) ?>"
                                 data-amount="<?= e(number_format((float)$ex['amount'], 2, '.', '')) ?>"
                                 data-method="<?= e($ex['payment_method']) ?>"
-                                data-is-due="<?= $isDue ? '1' : '0' ?>"
+                                data-is-due="<?= ($ptRow['is_due'] && $selectedUnified['payable_due'] > 0.009) ? '1' : '0' ?>"
                                 data-party-key="<?= e($selectedUnified['supplier_key']) ?>"
                                 data-return-party="<?= e($selectedUnified['name']) ?>"
                                 data-return-mode="<?= e($backUnifiedMode) ?>"
-                                title="Pay, Switch Cash/Due, or Edit">
-                            <i class="bi bi-pencil-square me-1"></i><?= $isDue ? 'Pay / Edit' : 'Edit' ?>
+                                title="Pay Voucher or Edit Entry">
+                            <i class="bi bi-pencil-square me-1"></i><?= ($ptRow['is_due'] && $selectedUnified['payable_due'] > 0.009) ? 'Pay / Edit' : 'Edit' ?>
                         </button>
                         <?php else: ?>
-                        <span class="text-muted small"><?= $isDue ? 'Due' : 'Settled' ?></span>
+                        <span class="text-muted">—</span>
                         <?php endif; ?>
                     </td>
                 </tr>
                 <?php endforeach; ?>
-                <?php if (empty($selectedUnified['expenses'])): ?><tr><td colspan="6" class="text-center text-muted py-3">No payable entries for this party.</td></tr><?php endif; ?>
+                <?php if (empty($payableTimeline)): ?><tr><td colspan="8" class="text-center text-muted py-3">No payable entries for this party.</td></tr><?php endif; ?>
             </tbody>
         </table>
     </div>
@@ -1025,7 +1181,16 @@ if (!$isDetailView):
                     </td>
                     <td><?= e($row['particulars']) ?></td>
                     <td class="text-center bbms-no-print">
-                        <?php if (!$isPatPayRow && $row['voucher'] !== '' && $row['issue_id'] > 0 && has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
+                        <?php if ($isPatPayRow && !empty($row['is_ledger_voucher']) && is_admin() && (int)($row['voucher_id'] ?? 0) > 0): ?>
+                        <form method="post" class="d-inline" onsubmit="return confirm('Reverse receipt voucher <?= e($row['ref']) ?> (<?= e(format_money($row['credit'])) ?>)?\nKhata due balance will be restored.');">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="action" value="void_ledger_voucher">
+                            <input type="hidden" name="voucher_id" value="<?= (int)$row['voucher_id'] ?>">
+                            <input type="hidden" name="mode" value="<?= e($mode) ?>">
+                            <input type="hidden" name="party_key" value="<?= e($selectedKey) ?>">
+                            <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-2 text-nowrap" title="Reverse receipt voucher"><i class="bi bi-arrow-counterclockwise me-1"></i>Reverse</button>
+                        </form>
+                        <?php elseif (!$isPatPayRow && $row['voucher'] !== '' && $row['issue_id'] > 0 && has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
                         <?= bbms_render_return_issue_form(
                             (int)$row['issue_id'],
                             (string)$selectedKhata['name'],
@@ -1051,17 +1216,7 @@ if (!$isDetailView):
 <?php elseif ($selectedSupplier !== null): ?>
 <div class="d-flex justify-content-between align-items-center mb-3 bbms-no-print">
     <a href="<?= e(url('pages/party_ledger.php?mode=supplier')) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>All Suppliers Khata</a>
-    <?php if ($selectedSupplier['due_amount'] > 0 && has_any_perm(['finance.approve', 'inventory.create'])): ?>
-    <form method="post" class="d-flex gap-2 align-items-center">
-        <?= csrf_field() ?>
-        <input type="hidden" name="action" value="settle_supplier_expense">
-        <input type="hidden" name="party_key" value="<?= e($selectedSupplier['key']) ?>">
-        <select name="payment_method" class="form-select form-select-sm" style="width:140px;" data-no-search="1">
-            <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
-        </select>
-        <button type="submit" class="btn btn-sm btn-khata-pay text-nowrap"><i class="bi bi-check2-all me-1"></i>Pay All Due (<?= format_money($selectedSupplier['due_amount']) ?>)</button>
-    </form>
-    <?php endif; ?>
+    <button type="button" onclick="window.print()" class="btn btn-sm btn-outline-dark"><i class="bi bi-printer me-1"></i>Print Khata Statement</button>
 </div>
 
 <div class="bbms-card p-3 mb-3 border khata-pay-border">
@@ -1078,44 +1233,121 @@ if (!$isDetailView):
     </div>
 </div>
 
+<?php if ($selectedSupplier['due_amount'] > 0.009 && has_any_perm(['finance.approve', 'inventory.create'])): ?>
+<div class="bbms-card p-3 mb-3 border khata-pay-border bg-light bbms-no-print">
+    <div class="fw-bold khata-pay small mb-2"><i class="bi bi-cash-coin me-1"></i>Record Supplier Payment Voucher (رقم ادائیگی — پرانے بل فکس رہیں گے)</div>
+    <form method="post" class="row g-2 align-items-end">
+        <?= csrf_field() ?>
+        <input type="hidden" name="action" value="record_supplier_payment_voucher">
+        <input type="hidden" name="party_key" value="<?= e($selectedSupplier['key']) ?>">
+        <div class="col-md-2">
+            <label class="form-label small fw-semibold mb-1">Amount (PKR) *</label>
+            <input type="number" step="0.01" min="0.01" max="<?= e(number_format($selectedSupplier['due_amount'], 2, '.', '')) ?>" name="pay_amount" class="form-control form-control-sm fw-bold" value="<?= e(number_format($selectedSupplier['due_amount'], 2, '.', '')) ?>" required>
+        </div>
+        <div class="col-md-2">
+            <label class="form-label small fw-semibold mb-1">Method</label>
+            <select name="payment_method" class="form-select form-select-sm" data-no-search="1">
+                <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
+            </select>
+        </div>
+        <div class="col-md-2">
+            <label class="form-label small fw-semibold mb-1">Date (DD/MM/YYYY)</label>
+            <input type="text" name="payment_date" data-pk-date="1" class="form-control form-control-sm" value="<?= e(date('d/m/Y')) ?>" required>
+        </div>
+        <div class="col-md-2">
+            <label class="form-label small fw-semibold mb-1">Ref / Slip #</label>
+            <input type="text" name="reference_no" class="form-control form-control-sm" placeholder="Optional">
+        </div>
+        <div class="col-md-2">
+            <label class="form-label small fw-semibold mb-1">Note</label>
+            <input type="text" name="pay_note" class="form-control form-control-sm" placeholder="Optional note">
+        </div>
+        <div class="col-md-2">
+            <button type="submit" class="btn btn-sm btn-khata-pay w-100 fw-semibold"><i class="bi bi-check2-circle me-1"></i>Pay Voucher</button>
+        </div>
+    </form>
+</div>
+<?php endif; ?>
+
 <div class="bbms-card">
+    <div class="bbms-card-header"><span><i class="bi bi-list-check me-2"></i>Running Payable Statement (بل اور ادائیگی کا مکمل کھاتہ)</span></div>
     <div class="table-responsive">
-        <table class="table table-sm align-middle mb-0 small">
-            <thead class="table-light"><tr><th>Code</th><th>Date</th><th>Description</th><th>Method</th><th class="text-end">Amount</th><th class="bbms-no-print">Action</th></tr></thead>
-            <tbody>
-                <?php foreach ($selectedSupplier['expenses'] as $ex): $isDue = stripos((string)$ex['payment_method'], 'Due') !== false; ?>
+        <table class="table table-sm table-hover align-middle mb-0 small">
+            <thead class="table-light">
                 <tr>
-                    <td><code><?= e($ex['expense_code']) ?></code></td>
+                    <th>Date</th>
+                    <th>Code / Voucher</th>
+                    <th>Description (تفصیل)</th>
+                    <th>Method</th>
+                    <th class="text-end">Bill / Debit (+)</th>
+                    <th class="text-end text-success">Paid (-)</th>
+                    <th class="text-end khata-pay">Running Balance (دینے ہیں)</th>
+                    <th class="text-center bbms-no-print">Action</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php
+                $spRunning = 0.0;
+                foreach ($payableTimeline as $ptRow):
+                    $spRunning = round($spRunning + $ptRow['debit'] - $ptRow['credit'], 2);
+                    $isVch = !empty($ptRow['is_voucher']);
+                    $ex = $ptRow['expense'];
+                ?>
+                <tr class="<?= $isVch ? 'table-success bg-opacity-10' : '' ?>">
                     <td class="text-nowrap">
-                        <div><?= e(format_date($ex['expense_date'])) ?></div>
+                        <div class="fw-semibold"><?= e(format_date($ptRow['date'])) ?></div>
+                        <?php if (!$isVch && $ex): ?>
                         <div class="d-flex gap-2 align-items-center bbms-no-print" style="font-size:0.7rem;">
                             <a href="<?= e(url('pages/shift_sheet.php?date=' . urlencode($ex['expense_date']))) ?>" class="text-muted text-decoration-none"><i class="bi bi-calendar2-check"></i> Sheet</a>
                             <a href="<?= e(url('pages/purchase_bill.php?id=' . (int)$ex['id'])) ?>" class="khata-pay text-decoration-none fw-semibold"><i class="bi bi-receipt"></i> Bill</a>
                         </div>
+                        <?php endif; ?>
                     </td>
-                    <td><?= e($ex['description']) ?></td>
-                    <td><span class="badge <?= $isDue ? 'khata-pay-bg border' : 'bg-success-subtle text-success' ?>"><?= e($ex['payment_method']) ?></span></td>
-                    <td class="text-end fw-bold <?= $isDue ? 'khata-pay' : '' ?>"><?= format_money($ex['amount']) ?></td>
+                    <td><code><?= e($ptRow['code']) ?></code></td>
+                    <td>
+                        <?php if ($isVch): ?>
+                            <span class="badge bg-success-subtle text-success me-1">Payment Voucher</span>
+                        <?php elseif ($ptRow['is_due']): ?>
+                            <span class="badge khata-pay-bg border me-1">Due Bill</span>
+                        <?php else: ?>
+                            <span class="badge bg-secondary-subtle text-dark me-1">Paid Bill</span>
+                        <?php endif; ?>
+                        <span><?= e($ptRow['description']) ?></span>
+                    </td>
+                    <td><span class="badge <?= (!$isVch && $ptRow['is_due']) ? 'khata-pay-bg border' : 'bg-success-subtle text-success' ?>"><?= e($ptRow['method']) ?></span></td>
+                    <td class="text-end fw-semibold"><?= $ptRow['debit'] > 0 ? format_money($ptRow['debit']) : '—' ?></td>
+                    <td class="text-end fw-bold text-success"><?= $ptRow['credit'] > 0 ? format_money($ptRow['credit']) : '—' ?></td>
+                    <td class="text-end fw-bold <?= $spRunning > 0.009 ? 'khata-pay' : 'text-success' ?>"><?= format_money($spRunning) ?></td>
                     <td class="bbms-no-print text-center">
-                        <?php if (has_any_perm(['finance.approve', 'inventory.create'])): ?>
+                        <?php if ($isVch && is_admin() && (int)$ptRow['voucher_id'] > 0): ?>
+                        <form method="post" class="d-inline" onsubmit="return confirm('Reverse payment voucher <?= e($ptRow['code']) ?> (<?= e(format_money($ptRow['credit'])) ?>)?\nSupplier due balance will be restored.');">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="action" value="void_ledger_voucher">
+                            <input type="hidden" name="voucher_id" value="<?= (int)$ptRow['voucher_id'] ?>">
+                            <input type="hidden" name="mode" value="supplier">
+                            <input type="hidden" name="party_key" value="<?= e($selectedSupplier['key']) ?>">
+                            <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-2 text-nowrap"><i class="bi bi-arrow-counterclockwise me-1"></i>Reverse</button>
+                        </form>
+                        <?php elseif (!$isVch && $ex && has_any_perm(['finance.approve', 'inventory.create'])): ?>
                         <button type="button"
-                                class="btn btn-sm <?= $isDue ? 'btn-khata-pay' : 'btn-outline-dark' ?> py-0 px-2 text-nowrap pl-btn-edit-exp"
+                                class="btn btn-sm btn-outline-dark py-0 px-2 text-nowrap pl-btn-edit-exp"
                                 data-id="<?= (int)$ex['id'] ?>"
                                 data-code="<?= e($ex['expense_code']) ?>"
                                 data-vendor="<?= e($ex['vendor_name']) ?>"
                                 data-amount="<?= e(number_format((float)$ex['amount'], 2, '.', '')) ?>"
                                 data-method="<?= e($ex['payment_method']) ?>"
-                                data-is-due="<?= $isDue ? '1' : '0' ?>"
+                                data-is-due="<?= ($ptRow['is_due'] && $selectedSupplier['due_amount'] > 0.009) ? '1' : '0' ?>"
                                 data-party-key="<?= e($selectedSupplier['key']) ?>"
-                                title="Pay, Switch Cash/Due, or Edit">
-                            <i class="bi bi-pencil-square me-1"></i><?= $isDue ? 'Pay / Edit' : 'Edit' ?>
+                                title="Pay Voucher or Edit Entry">
+                            <i class="bi bi-pencil-square me-1"></i><?= ($ptRow['is_due'] && $selectedSupplier['due_amount'] > 0.009) ? 'Pay / Edit' : 'Edit' ?>
                         </button>
                         <?php else: ?>
-                        <span class="text-muted small"><?= $isDue ? 'Due' : 'Settled' ?></span>
+                        <span class="text-muted">—</span>
                         <?php endif; ?>
                     </td>
                 </tr>
                 <?php endforeach; ?>
+                <?php if (empty($payableTimeline)): ?><tr><td colspan="8" class="text-center text-muted py-4">No payable entries recorded yet.</td></tr><?php endif; ?>
             </tbody>
         </table>
     </div>
