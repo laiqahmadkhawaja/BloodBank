@@ -1145,4 +1145,45 @@
             if (window.bbmsToast) window.bbmsToast('success', 'Summary copied to clipboard — ready to share!');
         }
     });
+
+    // Global safety confirmation for all payment collection / settlement forms
+    document.addEventListener('submit', function (e) {
+        const form = e.target;
+        if (!form || form.tagName !== 'FORM' || form.getAttribute('onsubmit')) return;
+        const actionEl = form.querySelector('input[name="action"]');
+        if (!actionEl) return;
+        const act = String(actionEl.value || '');
+        const guarded = {
+            collect_khata_lumpsum: 'Collect / Receive Payment',
+            collect_due_invoice: 'Collect Due Payment',
+            settle_supplier_expense: 'Pay / Settle Supplier Due',
+            record_payment: 'Record Payment',
+            mark_lab_due_collected: 'Collect Lab Due',
+            mark_lab_expense_paid: 'Mark Lab Expense Paid',
+            mark_share_paid: 'Mark Ref Share Paid',
+            mark_dr_share_paid: 'Mark Doctor Share Paid',
+            mark_issue_share_paid: 'Mark Share Paid',
+            record_owner_cash_sheet: 'Save Owner Received Cash'
+        };
+        if (!guarded[act]) return;
+
+        const amtEl = form.querySelector('input[name="pay_amount"], input[name="amount"]');
+        const methodEl = form.querySelector('select[name="payment_method"], input[name="payment_method"]');
+        const keyEl = form.querySelector('input[name="party_key"], input[name="return_party"]');
+        const lines = [guarded[act] + '?'];
+        if (keyEl && keyEl.value && !/^\d+$/.test(keyEl.value)) {
+            lines.push('Party: ' + keyEl.value);
+        }
+        if (amtEl && amtEl.value) {
+            lines.push('Amount: PKR ' + amtEl.value);
+        }
+        if (methodEl && methodEl.value) {
+            lines.push('Method: ' + methodEl.value);
+        }
+        lines.push('Please confirm before proceeding.');
+        if (!window.confirm(lines.join('\n'))) {
+            e.preventDefault();
+            e.stopPropagation();
+        }
+    }, true);
 })();

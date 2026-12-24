@@ -20,7 +20,44 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $returnModeRaw = (string)($_POST['return_mode'] ?? 'party');
     $returnMode = in_array($returnModeRaw, ['party', 'all'], true) ? $returnModeRaw : 'party';
 
-    if ($action === 'collect_khata_lumpsum') {
+    if ($action === 'void_payment_receipt') {
+        if (!is_admin()) {
+            set_flash('danger', 'Only Admin / Super Admin can reverse a payment receipt.');
+            redirect('pages/party_ledger.php?mode=' . urlencode($returnMode) . ($returnParty !== '' ? '&party=' . urlencode($returnParty) : ''));
+        }
+        $payId = (int)($_POST['payment_id'] ?? 0);
+        try {
+            db_begin();
+            $pay = db_fetch_one("SELECT * FROM payments WHERE id = ? AND status != 'Voided' FOR UPDATE", [$payId], 'i');
+            if (!$pay) {
+                throw new RuntimeException('Payment receipt not found or already reversed.');
+            }
+            $invId = (int)($pay['invoice_id'] ?? 0);
+            db_exec("UPDATE payments SET status = 'Voided', notes = CONCAT(COALESCE(notes,''), ?) WHERE id = ?", [" [Reversed by " . (current_user()['full_name'] ?? 'Admin') . " on " . date('d/m/Y h:i A') . "]", $payId], 'si');
+            if ($invId > 0) {
+                $inv = db_fetch_one("SELECT id, invoice_number, total_amount FROM invoices WHERE id = ? FOR UPDATE", [$invId], 'i');
+                if ($inv) {
+                    $paidSum = (float)db_fetch_val("SELECT COALESCE(SUM(CASE WHEN is_refund = 1 THEN -amount ELSE amount END), 0) FROM payments WHERE invoice_id = ? AND status = 'Completed'", [$invId], 'i');
+                    $newPaid = max(0.0, round($paidSum, 2));
+                    $newBal = max(0.0, round((float)$inv['total_amount'] - $newPaid, 2));
+                    $newStat = $newBal <= 0.009 ? 'Paid' : ($newPaid > 0.009 ? 'Partially Paid' : 'Unpaid');
+                    db_exec("UPDATE invoices SET paid_amount = ?, balance_amount = ?, status = ? WHERE id = ?", [$newPaid, $newBal, $newStat, $invId], 'ddsi');
+                }
+            }
+            audit_log('PAYMENT_RECEIPT_VOIDED', 'finance', $payId, (string)$pay['receipt_number'], ['amount' => $pay['amount'], 'invoice_id' => $invId], ['status' => 'Voided']);
+            db_commit();
+            set_flash('success', "Receipt {$pay['receipt_number']} (" . format_money($pay['amount']) . ") reversed safely. Invoice balance restored.");
+        } catch (Throwable $e) {
+            db_rollback();
+            set_flash('danger', $e->getMessage());
+        }
+        $postModeRaw = (string)($_POST['mode'] ?? 'party');
+        $postKey = trim((string)($_POST['party_key'] ?? ''));
+        if ($returnParty !== '') {
+            redirect('pages/party_ledger.php?mode=' . urlencode($returnMode) . '&party=' . urlencode($returnParty));
+        }
+        redirect('pages/party_ledger.php?mode=' . urlencode($postModeRaw) . ($postKey !== '' ? '&key=' . urlencode($postKey) : ''));
+    } elseif ($action === 'collect_khata_lumpsum') {
         require_any_perm(['finance.create', 'issues.issue']);
         $postModeRaw = (string)($_POST['mode'] ?? 'patient');
         $postMode = in_array($postModeRaw, ['patient', 'buyer', 'hospital'], true) ? $postModeRaw : 'patient';
@@ -59,13 +96,52 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($expId > 0) {
             $exp = db_fetch_one("SELECT * FROM expenses WHERE id = ? AND is_deleted = 0", [$expId], 'i');
             if ($exp) {
-                db_exec(
-                    "UPDATE expenses SET payment_method = ?, status = 'Approved', approved_by = ?, approved_at = NOW(), description = CONCAT(description, ?) WHERE id = ?",
-                    [$payMethod, $uid, " [Settled via {$payMethod} on " . date('d/m/Y') . "]", $expId],
-                    'sisi'
-                );
-                audit_log('DUE_PURCHASE_SETTLED', 'finance', $expId, $exp['expense_code'], null, ['method' => $payMethod]);
-                set_flash('success', "Payable {$exp['expense_code']} marked Paid via {$payMethod}.");
+                $fullAmt = round((float)$exp['amount'], 2);
+                $payAmtRaw = (float)($_POST['pay_amount'] ?? $fullAmt);
+                $payAmt = ($payAmtRaw > 0) ? round(min($payAmtRaw, $fullAmt), 2) : $fullAmt;
+                $payNote = trim((string)($_POST['pay_note'] ?? ''));
+                $noteSuffix = $payNote !== '' ? " — {$payNote}" : '';
+                if ($payAmt > 0 && $payAmt < $fullAmt - 0.009) {
+                    $remAmt = round($fullAmt - $payAmt, 2);
+                    db_begin();
+                    try {
+                        $newExpCode = next_document_number('expense');
+                        db_insert(
+                            "INSERT INTO expenses (expense_code, expense_date, category, description, amount, payment_method, vendor_name, status, approved_by, approved_at, created_by)
+                             VALUES (?, ?, ?, ?, ?, ?, ?, 'Approved', ?, NOW(), ?)",
+                            [
+                                $newExpCode,
+                                date('Y-m-d'),
+                                (string)($exp['category'] ?: 'Blood Bags Purchase'),
+                                mb_substr("Partial payment against {$exp['expense_code']} ({$exp['vendor_name']}){$noteSuffix}", 0, 250),
+                                $payAmt,
+                                $payMethod,
+                                $exp['vendor_name'],
+                                $uid,
+                                $uid,
+                            ]
+                        );
+                        db_exec(
+                            "UPDATE expenses SET amount = ?, description = CONCAT(description, ?) WHERE id = ?",
+                            [$remAmt, " [Paid " . format_money($payAmt) . " on " . date('d/m/Y') . ", Rem Due " . format_money($remAmt) . "{$noteSuffix}]", $expId],
+                            'dsi'
+                        );
+                        audit_log('DUE_PURCHASE_PARTIAL_PAID', 'finance', $expId, $exp['expense_code'], ['amount' => $fullAmt], ['paid' => $payAmt, 'remaining_due' => $remAmt, 'method' => $payMethod, 'note' => $payNote]);
+                        db_commit();
+                        set_flash('success', "Paid " . format_money($payAmt) . " against {$exp['expense_code']} via {$payMethod}. Remaining Due: " . format_money($remAmt) . ".");
+                    } catch (Throwable $e) {
+                        db_rollback();
+                        set_flash('danger', $e->getMessage());
+                    }
+                } else {
+                    db_exec(
+                        "UPDATE expenses SET payment_method = ?, status = 'Approved', approved_by = ?, approved_at = NOW(), description = CONCAT(description, ?) WHERE id = ?",
+                        [$payMethod, $uid, " [Settled via {$payMethod} on " . date('d/m/Y') . "{$noteSuffix}]", $expId],
+                        'sisi'
+                    );
+                    audit_log('DUE_PURCHASE_SETTLED', 'finance', $expId, $exp['expense_code'], null, ['method' => $payMethod, 'note' => $payNote]);
+                    set_flash('success', "Payable {$exp['expense_code']} marked Paid via {$payMethod}.");
+                }
             }
         } elseif ($vendorKey !== '') {
             $openRows = db_fetch_all(
@@ -673,7 +749,16 @@ if (!$isDetailView):
                         <span class="ms-1"><?= e($tRow['particulars']) ?></span>
                     </td>
                     <td class="text-center bbms-no-print">
-                        <?php if (!$isRecPayRow && $tRow['voucher'] !== '' && $tRow['issue_id'] > 0 && has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
+                        <?php if ($isRecPayRow && is_admin() && (int)($tRow['sort_id'] ?? 0) > 0): ?>
+                        <form method="post" class="d-inline" onsubmit="return confirm('Reverse receipt <?= e($tRow['ref']) ?> (<?= e(format_money($tRow['credit'])) ?>)?\nInvoice due balance will be restored.');">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="action" value="void_payment_receipt">
+                            <input type="hidden" name="payment_id" value="<?= (int)$tRow['sort_id'] ?>">
+                            <input type="hidden" name="return_party" value="<?= e($selectedUnified['name']) ?>">
+                            <input type="hidden" name="return_mode" value="<?= e($backUnifiedMode) ?>">
+                            <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-2 text-nowrap" title="Reverse accidental payment receipt"><i class="bi bi-arrow-counterclockwise me-1"></i>Reverse</button>
+                        </form>
+                        <?php elseif (!$isRecPayRow && $tRow['voucher'] !== '' && $tRow['issue_id'] > 0 && has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
                         <?= bbms_render_return_issue_form(
                             (int)$tRow['issue_id'],
                             (string)$selectedUnified['name'],
@@ -737,17 +822,19 @@ if (!$isDetailView):
                     <td class="bbms-no-print">
                         <div class="d-flex flex-wrap gap-1 align-items-center">
                         <?php if ($isDue && has_any_perm(['finance.approve', 'inventory.create'])): ?>
-                        <form method="post" class="d-flex gap-1">
+                        <form method="post" class="d-flex flex-wrap gap-1 align-items-center">
                             <?= csrf_field() ?>
                             <input type="hidden" name="action" value="settle_supplier_expense">
                             <input type="hidden" name="expense_id" value="<?= (int)$ex['id'] ?>">
                             <input type="hidden" name="party_key" value="<?= e($selectedUnified['supplier_key']) ?>">
                             <input type="hidden" name="return_party" value="<?= e($selectedUnified['name']) ?>">
                             <input type="hidden" name="return_mode" value="<?= e($backUnifiedMode) ?>">
-                            <select name="payment_method" class="form-select form-select-sm" style="width:100px;" data-no-search="1">
+                            <input type="number" step="0.01" min="0.01" max="<?= e(number_format((float)$ex['amount'], 2, '.', '')) ?>" name="pay_amount" class="form-control form-control-sm" style="width:92px;" value="<?= e(number_format((float)$ex['amount'], 2, '.', '')) ?>" title="Partial or full amount to pay" required>
+                            <select name="payment_method" class="form-select form-select-sm" style="width:92px;" data-no-search="1">
                                 <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
                             </select>
-                            <button type="submit" class="btn btn-sm btn-khata-pay">Mark Paid</button>
+                            <input type="text" name="pay_note" class="form-control form-control-sm" style="width:110px;" placeholder="Note (opt)">
+                            <button type="submit" class="btn btn-sm btn-khata-pay text-nowrap">Pay</button>
                         </form>
                         <?php elseif (!$isDue && has_any_perm(['finance.approve', 'inventory.create'])): ?>
                         <form method="post" class="d-inline" onsubmit="return confirm('Switch this Paid entry back to Payment Due (Payable Khata) so cash expense is reversed?');">
@@ -1037,15 +1124,17 @@ if (!$isDetailView):
                     <td class="bbms-no-print">
                         <div class="d-flex flex-wrap gap-1 align-items-center">
                         <?php if ($isDue && has_any_perm(['finance.approve', 'inventory.create'])): ?>
-                        <form method="post" class="d-flex gap-1">
+                        <form method="post" class="d-flex flex-wrap gap-1 align-items-center">
                             <?= csrf_field() ?>
                             <input type="hidden" name="action" value="settle_supplier_expense">
                             <input type="hidden" name="expense_id" value="<?= (int)$ex['id'] ?>">
                             <input type="hidden" name="party_key" value="<?= e($selectedSupplier['key']) ?>">
-                            <select name="payment_method" class="form-select form-select-sm" style="width:105px;" data-no-search="1">
+                            <input type="number" step="0.01" min="0.01" max="<?= e(number_format((float)$ex['amount'], 2, '.', '')) ?>" name="pay_amount" class="form-control form-control-sm" style="width:92px;" value="<?= e(number_format((float)$ex['amount'], 2, '.', '')) ?>" title="Partial or full amount to pay" required>
+                            <select name="payment_method" class="form-select form-select-sm" style="width:92px;" data-no-search="1">
                                 <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
                             </select>
-                            <button type="submit" class="btn btn-sm btn-khata-pay">Mark Paid</button>
+                            <input type="text" name="pay_note" class="form-control form-control-sm" style="width:110px;" placeholder="Note (opt)">
+                            <button type="submit" class="btn btn-sm btn-khata-pay text-nowrap">Pay</button>
                         </form>
                         <?php elseif (!$isDue && has_any_perm(['finance.approve', 'inventory.create'])): ?>
                         <form method="post" class="d-inline" onsubmit="return confirm('Switch this Paid purchase back to Payment Due?');">

@@ -3495,6 +3495,7 @@ function bbms_get_daily_working_summary(
     // 2a. Pending / Side Stock entered in this window (tracked separately so Ready Stock math stays exact)
     [$pendMovWhere, $pendMovParams] = $buildTimeWhere('im.transaction_at', 'im.transaction_at');
     [$pendBaseWhere, $pendBaseParams] = $buildTimeWhere('bu.collection_datetime', 'bu.created_at');
+    [$imDoneWhere, $imDoneParams] = $buildTimeWhere('im_done.transaction_at', 'im_done.transaction_at');
     $pendSql = "SELECT bu.id, bu.barcode, bu.confirmed_blood_group, bu.initial_blood_group, bu.inventory_status,
                        bu.is_quarantined, bu.expiry_date, bu.collection_datetime, bu.created_at, bu.notes,
                        bc.code AS comp_code, bc.short_code AS comp_short,
@@ -3510,11 +3511,18 @@ function bbms_get_daily_working_summary(
                 LEFT JOIN donations don ON don.id = bu.donation_id
                 LEFT JOIN users u ON u.id = bu.collection_staff_id
                 WHERE bu.is_deleted = 0
+                  AND NOT EXISTS (
+                      SELECT 1 FROM inventory_movements im_done
+                      WHERE im_done.blood_unit_id = bu.id
+                        AND im_done.to_status = 'Available'
+                        AND (im_done.from_status = 'Testing Pending' OR im_done.reference_type = 'pending_approval')
+                        AND ({$imDoneWhere})
+                  )
                   AND (
                       EXISTS (SELECT 1 FROM inventory_movements im WHERE im.blood_unit_id = bu.id AND im.to_status = 'Testing Pending' AND ({$pendMovWhere}))
                       OR (bu.inventory_status = 'Testing Pending' AND NOT EXISTS (SELECT 1 FROM inventory_movements im2 WHERE im2.blood_unit_id = bu.id AND im2.to_status = 'Testing Pending') AND ({$pendBaseWhere}))
                   )";
-    $pendParams = array_merge($pendMovParams, $pendBaseParams);
+    $pendParams = array_merge($imDoneParams, $pendMovParams, $pendBaseParams);
     if ($staffUserId !== null && $staffUserId > 0) {
         $pendSql .= " AND bu.collection_staff_id = ?";
         $pendParams[] = $staffUserId;
@@ -6577,7 +6585,8 @@ function bbms_record_owner_cash_handover(
     string $notes,
     int $uid,
     ?int $shiftId = null,
-    string $fromStaffName = ''
+    string $fromStaffName = '',
+    ?string $handoverDate = null
 ): array {
     bbms_daily_report_ensure();
     $amt = round($amount, 2);
@@ -6586,9 +6595,9 @@ function bbms_record_owner_cash_handover(
     }
     $recipient = trim($toRecipient) !== '' ? mb_substr(trim($toRecipient), 0, 120) : 'Doctor Sahib (Owner)';
     $mode = in_array($paymentMode, ['Cash', 'Bank Transfer', 'Online'], true) ? $paymentMode : 'Cash';
-    $today = date('Y-m-d');
-    $seq = (int)db_fetch_val("SELECT COUNT(*) FROM owner_cash_handovers WHERE handover_date = ?", [$today]) + 1;
-    $code = 'DRH-' . date('Ymd') . '-' . str_pad((string)$seq, 2, '0', STR_PAD_LEFT);
+    $hDate = ($handoverDate !== null && preg_match('/^\d{4}-\d{2}-\d{2}$/', $handoverDate)) ? $handoverDate : date('Y-m-d');
+    $seq = (int)db_fetch_val("SELECT COUNT(*) FROM owner_cash_handovers WHERE handover_date = ?", [$hDate]) + 1;
+    $code = 'DRH-' . str_replace('-', '', $hDate) . '-' . str_pad((string)$seq, 2, '0', STR_PAD_LEFT);
     $staff = trim($fromStaffName);
     if ($staff === '' && function_exists('current_user') && current_user()) {
         $staff = (string)(current_user()['full_name'] ?? 'Counter Staff');
@@ -6602,7 +6611,7 @@ function bbms_record_owner_cash_handover(
     $id = db_insert(
         "INSERT INTO owner_cash_handovers (handover_code, handover_date, handover_datetime, shift_id, from_user_id, from_staff_name, to_recipient, amount, payment_mode, notes, status, verified_by, verified_by_name, verified_at, created_by)
          VALUES (?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, 'Deposited', ?, ?, {$verAtSql}, ?)",
-        [$code, $today, $shiftId ?: null, $uid ?: null, $staff ?: 'Counter Staff', $recipient, $amt, $mode, mb_substr(trim($notes), 0, 250), $verBy, $verName, $uid ?: null]
+        [$code, $hDate, $shiftId ?: null, $uid ?: null, $staff ?: 'Counter Staff', $recipient, $amt, $mode, mb_substr(trim($notes), 0, 250), $verBy, $verName, $uid ?: null]
     );
     audit_log('OWNER_CASH_HANDOVER', 'finance', $id, $code, null, [
         'from' => $staff,

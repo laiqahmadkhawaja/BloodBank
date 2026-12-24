@@ -8,6 +8,24 @@ bbms_daily_report_ensure();
 bbms_consumables_ensure();
 bbms_ensure_issue_donor_overrides_table();
 
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'record_owner_cash_sheet') {
+    verify_csrf();
+    require_any_perm(['finance.create', 'reports.view']);
+    $recAmt = (float)($_POST['amount'] ?? 0);
+    $recMode = trim((string)($_POST['payment_method'] ?? 'Cash'));
+    $recDate = bbms_parse_date((string)($_POST['handover_date'] ?? ''), date('Y-m-d')) ?: date('Y-m-d');
+    $recNote = trim((string)($_POST['notes'] ?? ''));
+    $retDate = trim((string)($_POST['ret_date'] ?? date('d/m/Y')));
+    $retMode = trim((string)($_POST['ret_filter'] ?? 'full_day'));
+    try {
+        $recRow = bbms_record_owner_cash_handover($recAmt, 'Doctor Sahib (Owner)', $recMode, $recNote, (int)current_user()['id'], null, (string)(current_user()['full_name'] ?? ''), $recDate);
+        set_flash('success', "Received " . format_money($recRow['amount']) . " ({$recMode}) recorded for " . format_date($recDate) . " [{$recRow['handover_code']}].");
+    } catch (Throwable $e) {
+        set_flash('danger', $e->getMessage());
+    }
+    redirect('pages/shift_sheet.php?date=' . urlencode($retDate) . '&shift_filter=' . urlencode($retMode));
+}
+
 $todayStr = date('Y-m-d');
 $viewDate = bbms_parse_date((string)($_GET['date'] ?? ''), $todayStr) ?: $todayStr;
 $rawDateTo = trim((string)($_GET['date_to'] ?? ''));
@@ -1030,11 +1048,73 @@ $sPendBatches = ((int)($totals['bags_in_pending_window'] ?? 0) > 0)
                         <td>Remaining Cash in Hand (بقایا نقد کیش)</td>
                         <td class="text-end fs-6 text-dark"><?= format_money($totals['net_cash_hand']) ?></td>
                     </tr>
+                    <?php
+                    $sheetOwnerRows = db_fetch_all(
+                        "SELECT * FROM owner_cash_handovers WHERE handover_date = ? AND status = 'Deposited' ORDER BY id ASC",
+                        [$viewDate],
+                        's'
+                    );
+                    $sheetOwnerCashTotal = 0.0;
+                    foreach ($sheetOwnerRows as $sor) {
+                        if (strtolower((string)($sor['payment_mode'] ?? 'Cash')) === 'cash') {
+                            $sheetOwnerCashTotal += (float)$sor['amount'];
+                        }
+                    }
+                    $sheetBalanceAfterOwner = round((float)$totals['net_cash_hand'] - $sheetOwnerCashTotal, 2);
+                    ?>
+                    <?php if (!empty($sheetOwnerRows)): ?>
+                    <tr>
+                        <td class="text-muted">
+                            Owner Received (وصول شدہ کیش)
+                            <?php foreach ($sheetOwnerRows as $sor): ?>
+                            <small class="d-block text-muted">
+                                <code><?= e($sor['handover_code']) ?></code> &bull; <?= e($sor['payment_mode']) ?>: <?= format_money($sor['amount']) ?><?= !empty($sor['notes']) ? ' (' . e($sor['notes']) . ')' : '' ?>
+                            </small>
+                            <?php endforeach; ?>
+                        </td>
+                        <td class="text-end fw-bold text-primary">- <?= format_money($sheetOwnerCashTotal) ?></td>
+                    </tr>
+                    <tr class="table-warning fw-bold">
+                        <td>Balance After Owner Received (باقی فرق)</td>
+                        <td class="text-end fs-6 text-dark"><?= format_money($sheetBalanceAfterOwner) ?></td>
+                    </tr>
+                    <?php endif; ?>
                     <tr class="table-info fw-bold">
                         <td>Net Online / Bank Balance (بینک بیلنس)</td>
                         <td class="text-end fs-6 text-info-emphasis"><?= format_money($netBankBalance) ?></td>
                     </tr>
                 </table>
+                <?php if (has_any_perm(['finance.create', 'reports.view'])): ?>
+                <form method="post" class="mt-2 pt-2 border-top row g-1 align-items-end bbms-no-print">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="record_owner_cash_sheet">
+                    <input type="hidden" name="ret_date" value="<?= e(date('d/m/Y', strtotime($viewDate))) ?>">
+                    <input type="hidden" name="ret_filter" value="<?= e($shiftFilter) ?>">
+                    <div class="col-4 col-sm-3">
+                        <label class="form-label mb-0 text-muted" style="font-size:0.7rem;">Receiving Amt</label>
+                        <input type="number" step="0.01" min="0.01" name="amount" class="form-control form-control-sm" placeholder="e.g. 11000" required>
+                    </div>
+                    <div class="col-4 col-sm-3">
+                        <label class="form-label mb-0 text-muted" style="font-size:0.7rem;">Date</label>
+                        <input type="text" name="handover_date" data-pk-date="1" class="form-control form-control-sm" value="<?= e(date('d/m/Y', strtotime($viewDate))) ?>" required>
+                    </div>
+                    <div class="col-4 col-sm-2">
+                        <label class="form-label mb-0 text-muted" style="font-size:0.7rem;">Mode</label>
+                        <select name="payment_method" class="form-select form-select-sm" data-no-search="1">
+                            <option value="Cash">Cash</option>
+                            <option value="Bank Transfer">Bank Transfer</option>
+                            <option value="Online">Online</option>
+                        </select>
+                    </div>
+                    <div class="col-8 col-sm-2">
+                        <label class="form-label mb-0 text-muted" style="font-size:0.7rem;">Note</label>
+                        <input type="text" name="notes" class="form-control form-control-sm" placeholder="Optional">
+                    </div>
+                    <div class="col-4 col-sm-2 d-grid">
+                        <button type="submit" class="btn btn-sm btn-primary fw-semibold">Save</button>
+                    </div>
+                </form>
+                <?php endif; ?>
             </div>
         </div>
     </div>

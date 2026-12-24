@@ -31,7 +31,9 @@ if ($slipFilter !== '') {
     $where[] = "lte.slip_no LIKE ?";
     $params[] = '%' . $slipFilter . '%';
 }
-if ($statusFilter !== '') {
+if ($statusFilter === 'Due') {
+    $where[] = "(lte.payment_status = 'Due' OR lte.due_amount > 0)";
+} elseif ($statusFilter !== '') {
     $where[] = "lte.payment_status = ?";
     $params[] = $statusFilter;
 }
@@ -160,6 +162,7 @@ include __DIR__ . '/../includes/layout_start.php';
             <a href="<?= e(url('pages/lab_history.php?from=' . urlencode(date('d/m/Y', strtotime('-4 days'))) . '&to=' . urlencode(date('d/m/Y')))) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" style="font-size:0.75rem;">Last 5 Days</a>
             <a href="<?= e(url('pages/lab_history.php?from=' . urlencode(date('d/m/Y', strtotime('-6 days'))) . '&to=' . urlencode(date('d/m/Y')))) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" style="font-size:0.75rem;">Last 7 Days</a>
             <a href="<?= e(url('pages/lab_history.php?from=' . urlencode(date('d/m/Y', strtotime('-29 days'))) . '&to=' . urlencode(date('d/m/Y')))) ?>" class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:0.75rem;">Last 30 Days</a>
+            <a href="<?= e(url('pages/lab_history.php?status=Due')) ?>" class="btn btn-sm btn-danger py-0 px-2 fw-semibold" style="font-size:0.75rem;"><i class="bi bi-exclamation-circle me-1"></i>All Due (لینے ہیں)</a>
         </div>
     </div>
     <form method="get" class="row g-2 align-items-end">

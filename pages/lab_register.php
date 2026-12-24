@@ -1076,11 +1076,11 @@ include __DIR__ . '/../includes/layout_start.php';
                         </div>
                     </div>
                     <div class="col-6">
-                        <div class="border rounded p-2 khata-rec-bg khata-rec-border">
+                        <a href="<?= e(url('pages/lab_history.php?status=Due')) ?>" class="d-block border rounded p-2 khata-rec-bg khata-rec-border text-decoration-none" title="Click to view ALL pending Lab Patient Dues">
                             <div class="small fw-bold khata-rec">لینے ہیں (Receivable Due)</div>
                             <div class="fs-5 fw-bold khata-rec"><?= format_money($lt['total_lenay_hain']) ?></div>
-                            <div class="text-muted" style="font-size:0.72rem;">Patient Test Dues</div>
-                        </div>
+                            <div class="text-muted" style="font-size:0.72rem;">Patient Test Dues <i class="bi bi-box-arrow-up-right ms-1 bbms-no-print"></i></div>
+                        </a>
                     </div>
                 </div>
 

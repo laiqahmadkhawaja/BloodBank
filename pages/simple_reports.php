@@ -543,7 +543,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td class="text-end text-success"><?= format_money($dk['paid_amount']) ?></td>
                     <td class="text-end fw-bold khata-rec"><?= format_money($dk['balance_amount']) ?></td>
                     <td class="bbms-no-print">
-                        <form method="post" class="d-flex gap-1 align-items-center">
+                        <form method="post" class="d-flex gap-1 align-items-center" onsubmit="return confirm('Collect payment from <?= e(addslashes($dk['name'])) ?>?\nAmount: PKR ' + (this.pay_amount.value || '0') + ' (' + this.payment_method.value + ')');">
                             <?= csrf_field() ?>
                             <input type="hidden" name="action" value="collect_khata_lumpsum">
                             <input type="hidden" name="mode" value="buyer">
@@ -600,7 +600,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td class="text-end fw-bold khata-rec"><?= format_money($di['balance_amount']) ?></td>
                     <td class="bbms-no-print">
                         <div class="d-flex gap-1 align-items-center flex-wrap">
-                            <form method="post" class="d-flex gap-1 align-items-center">
+                            <form method="post" class="d-flex gap-1 align-items-center" onsubmit="return confirm('Collect payment for <?= e(addslashes($di['invoice_number'])) ?> (<?= e(addslashes($di['patient_name'] ?: $di['hospital_name'])) ?>)?\nAmount: PKR ' + (this.pay_amount.value || '0') + ' (' + this.payment_method.value + ')');">
                                 <?= csrf_field() ?>
                                 <input type="hidden" name="action" value="collect_due_invoice">
                                 <input type="hidden" name="invoice_id" value="<?= (int)$di['invoice_id'] ?>">
