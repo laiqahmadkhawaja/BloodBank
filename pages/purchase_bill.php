@@ -234,9 +234,34 @@ include __DIR__ . '/../includes/layout_start.php';
         <div class="mt-1"><?= e($desc !== '' ? $desc : 'Supplier Purchase / Payable Entry') ?></div>
     </div>
 
+    <?php
+    // Parse partial payment history tags recorded in description (e.g. "[Paid PKR 3,000.00 on 24/12/2026, Rem Due PKR 1,500.00 — note]")
+    $partialPayments = [];
+    $partialPaidTotal = 0.0;
+    if (preg_match_all('/\[Paid\s+[A-Za-z$£€]+\s*([\d,]+(?:\.\d{1,2})?)\s+on\s+(\d{2}\/\d{2}\/\d{4})(?:,\s*Rem Due\s+[A-Za-z$£€]+\s*[\d,]+(?:\.\d{1,2})?)?(?:\s*(?:—|-)\s*([^\]]+))?\]/iu', $desc, $pmMatches, PREG_SET_ORDER)) {
+        foreach ($pmMatches as $pm) {
+            $pAmt = (float)str_replace(',', '', $pm[1]);
+            $partialPaidTotal += $pAmt;
+            $partialPayments[] = [
+                'amount' => $pAmt,
+                'date' => $pm[2],
+                'note' => trim((string)($pm[3] ?? '')),
+            ];
+        }
+    }
+    $originalBillTotal = round((float)$exp['amount'] + $partialPaidTotal, 2);
+    ?>
     <div class="row align-items-end g-3">
         <div class="col-md-7">
-            <div class="pay-stamp <?= $statusClass ?> mb-2"><?= e($statusLabel) ?></div>
+            <div class="pay-stamp <?= $statusClass ?> mb-2 px-3 py-2" style="font-size:1.1rem;"><?= e($statusLabel) ?> &mdash; <?= format_money($exp['amount']) ?></div>
+            <?php if (!empty($partialPayments)): ?>
+            <div class="small text-muted mt-1">
+                <strong>Payment History (ادائیگی کی تفصیل):</strong>
+                <?php foreach ($partialPayments as $pp): ?>
+                    <div>&bull; <?= e($pp['date']) ?> &mdash; Paid: <strong class="text-success"><?= format_money($pp['amount']) ?></strong><?= $pp['note'] !== '' ? ' (' . e($pp['note']) . ')' : '' ?></div>
+                <?php endforeach; ?>
+            </div>
+            <?php endif; ?>
             <?php if (!$isDue && !empty($exp['approved_at'])): ?>
             <div class="small text-muted">Settled / Approved: <?= e(format_datetime($exp['approved_at'])) ?><?= !empty($exp['approved_by_name']) ? ' by ' . e($exp['approved_by_name']) : '' ?></div>
             <?php endif; ?>
@@ -246,8 +271,14 @@ include __DIR__ . '/../includes/layout_start.php';
                 <?php if (!empty($matchedUnits)): ?>
                 <tr><td class="text-muted">Matched Bags:</td><td class="text-end fw-bold"><?= count($matchedUnits) ?></td></tr>
                 <?php endif; ?>
-                <tr class="border-top"><td class="fw-bold">Total Bill Amount:</td><td class="text-end fw-bold fs-6"><?= format_money($exp['amount']) ?></td></tr>
-                <tr><td class="<?= $isDue ? 'text-danger fw-bold' : 'text-success fw-bold' ?>"><?= $isDue ? 'Payable Balance:' : 'Paid Amount:' ?></td><td class="text-end <?= $isDue ? 'text-danger' : 'text-success' ?> fw-bold fs-6"><?= format_money($exp['amount']) ?></td></tr>
+                <?php if ($partialPaidTotal > 0.009): ?>
+                <tr class="border-top"><td class="fw-bold">Original Bill Amount:</td><td class="text-end fw-bold fs-5"><?= format_money($originalBillTotal) ?></td></tr>
+                <tr><td class="text-success fw-bold">Total Paid:</td><td class="text-end text-success fw-bold fs-5">- <?= format_money($partialPaidTotal) ?></td></tr>
+                <tr class="border-top"><td class="<?= $isDue ? 'text-danger fw-bold' : 'text-success fw-bold' ?>"><?= $isDue ? 'Payable Balance:' : 'Balance:' ?></td><td class="text-end <?= $isDue ? 'text-danger' : 'text-success' ?> fw-bold fs-5"><?= format_money($exp['amount']) ?></td></tr>
+                <?php else: ?>
+                <tr class="border-top"><td class="fw-bold">Total Bill Amount:</td><td class="text-end fw-bold fs-5"><?= format_money($exp['amount']) ?></td></tr>
+                <tr><td class="<?= $isDue ? 'text-danger fw-bold' : 'text-success fw-bold' ?>"><?= $isDue ? 'Payable Balance:' : 'Paid Amount:' ?></td><td class="text-end <?= $isDue ? 'text-danger' : 'text-success' ?> fw-bold fs-5"><?= format_money($exp['amount']) ?></td></tr>
+                <?php endif; ?>
             </table>
         </div>
     </div>

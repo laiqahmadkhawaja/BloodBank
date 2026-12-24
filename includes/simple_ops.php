@@ -3553,6 +3553,29 @@ function bbms_get_daily_working_summary(
     $dscSql .= " ORDER BY im.id DESC";
     $discardRows = db_fetch_all($dscSql, $dscParams);
 
+    // 2c. Stock Returns (Issued bags returned/restored back to Available Ready stock)
+    [$retWhere, $retParams] = $buildTimeWhere('im.transaction_at', 'im.transaction_at');
+    $retSql = "SELECT im.id AS movement_id, im.blood_unit_id, im.from_status, im.transaction_at, im.reason, im.reference_code,
+                      bu.barcode, COALESCE(NULLIF(bu.confirmed_blood_group,''), bu.initial_blood_group) AS blood_group,
+                      bc.code AS comp_code, bc.short_code AS comp_short,
+                      COALESCE(d.full_name, '') AS donor_name,
+                      COALESCE(u.full_name, 'Staff') AS staff_name
+               FROM inventory_movements im
+               INNER JOIN blood_units bu ON bu.id = im.blood_unit_id
+               INNER JOIN blood_components bc ON bc.id = bu.component_id
+               LEFT JOIN donors d ON d.id = bu.donor_id
+               LEFT JOIN users u ON u.id = im.user_id
+               WHERE bu.is_deleted = 0
+                 AND im.from_status = 'Issued'
+                 AND im.to_status = 'Available'
+                 AND {$retWhere}";
+    if ($staffUserId !== null && $staffUserId > 0) {
+        $retSql .= " AND im.user_id = ?";
+        $retParams[] = $staffUserId;
+    }
+    $retSql .= " ORDER BY im.id DESC";
+    $returnRows = db_fetch_all($retSql, $retParams);
+
     // 3. Payments Collected (Cash, Bank, Refunds - includes Sales, Separation Fees & Due/Khata collections)
     [$payWhere, $payParams] = $buildTimeWhere('py.payment_date', 'py.created_at');
     $paySql = "SELECT py.*, inv.invoice_number, inv.issue_id, h.hospital_name, p.full_name AS patient_name,
@@ -3921,6 +3944,7 @@ function bbms_get_daily_working_summary(
         'stock_in_rows' => $stockInRows,
         'pending_in_rows' => $pendingInRows,
         'discard_rows' => $discardRows,
+        'return_rows' => $returnRows,
         'payment_rows' => $paymentRows,
         'receivable_due_rows' => $receivableDueRows,
         'expense_rows' => $expenseRows,
@@ -4505,6 +4529,31 @@ function bbms_build_shift_chronological_log(array $summary): array
             'amount_due' => 0.0,
             'pay_mode' => 'Pending (' . ($pi['inventory_status'] ?: 'Hold') . ')',
             'staff' => $pi['staff_name'] ?? 'Staff',
+        ];
+    }
+
+    foreach ($summary['return_rows'] ?? [] as $rr) {
+        $rBag = bbms_display_bag_no((string)$rr['barcode']) ?: '—';
+        $rBg = (string)$rr['blood_group'];
+        $rows[] = [
+            'sort_dt' => $rr['transaction_at'],
+            'type' => 'RET',
+            'badge_cls' => 'bg-warning text-dark border border-warning',
+            'type_label' => 'Return (+1)',
+            'ref' => $rr['reference_code'] ?: $rBag,
+            'sub_ref' => $rr['comp_short'] ?? 'WB',
+            'party' => 'Issue Returned / Cancelled',
+            'party_sub' => (string)($rr['reason'] ?: 'Bag restored to Available Ready Stock'),
+            'bag_detail' => format_blood_group($rBg) . ' (' . ($rr['comp_short'] ?? 'WB') . ') • Bag: ' . $rBag,
+            'group_display' => format_blood_group($rBg) . ' (1 ' . bbms_comp_full_label($rr['comp_short'] ?? 'WB') . ')',
+            'bag_display' => $rBag !== '—' ? 'Bag #: ' . $rBag : '',
+            'donor' => !empty($rr['donor_name']) ? (string)$rr['donor_name'] : '—',
+            'consumables' => '—',
+            'amount_total' => 0.0,
+            'amount_paid' => 0.0,
+            'amount_due' => 0.0,
+            'pay_mode' => 'Restored',
+            'staff' => $rr['staff_name'] ?? 'Staff',
         ];
     }
 

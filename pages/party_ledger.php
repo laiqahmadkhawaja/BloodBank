@@ -819,50 +819,25 @@ if (!$isDetailView):
                     <td><?= e($ex['description']) ?></td>
                     <td><span class="badge <?= $isDue ? 'khata-pay-bg border' : 'bg-success-subtle text-success' ?>"><?= e($ex['payment_method']) ?></span></td>
                     <td class="text-end fw-bold <?= $isDue ? 'khata-pay' : '' ?>"><?= format_money($ex['amount']) ?></td>
-                    <td class="bbms-no-print">
-                        <div class="d-flex flex-wrap gap-1 align-items-center">
-                        <?php if ($isDue && has_any_perm(['finance.approve', 'inventory.create'])): ?>
-                        <form method="post" class="d-flex flex-wrap gap-1 align-items-center">
-                            <?= csrf_field() ?>
-                            <input type="hidden" name="action" value="settle_supplier_expense">
-                            <input type="hidden" name="expense_id" value="<?= (int)$ex['id'] ?>">
-                            <input type="hidden" name="party_key" value="<?= e($selectedUnified['supplier_key']) ?>">
-                            <input type="hidden" name="return_party" value="<?= e($selectedUnified['name']) ?>">
-                            <input type="hidden" name="return_mode" value="<?= e($backUnifiedMode) ?>">
-                            <input type="number" step="0.01" min="0.01" max="<?= e(number_format((float)$ex['amount'], 2, '.', '')) ?>" name="pay_amount" class="form-control form-control-sm" style="width:92px;" value="<?= e(number_format((float)$ex['amount'], 2, '.', '')) ?>" title="Partial or full amount to pay" required>
-                            <select name="payment_method" class="form-select form-select-sm" style="width:92px;" data-no-search="1">
-                                <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
-                            </select>
-                            <input type="text" name="pay_note" class="form-control form-control-sm" style="width:110px;" placeholder="Note (opt)">
-                            <button type="submit" class="btn btn-sm btn-khata-pay text-nowrap">Pay</button>
-                        </form>
-                        <?php elseif (!$isDue && has_any_perm(['finance.approve', 'inventory.create'])): ?>
-                        <form method="post" class="d-inline" onsubmit="return confirm('Switch this Paid entry back to Payment Due (Payable Khata) so cash expense is reversed?');">
-                            <?= csrf_field() ?>
-                            <input type="hidden" name="action" value="update_supplier_expense">
-                            <input type="hidden" name="expense_id" value="<?= (int)$ex['id'] ?>">
-                            <input type="hidden" name="new_method" value="Payment Due">
-                            <input type="hidden" name="return_party" value="<?= e($selectedUnified['name']) ?>">
-                            <input type="hidden" name="return_mode" value="<?= e($backUnifiedMode) ?>">
-                            <button type="submit" class="btn btn-sm btn-outline-warning text-dark py-0 px-2" title="Wrongly entered as Paid? Switch to Payable Due">Switch &rarr; Due</button>
-                        </form>
-                        <?php else: ?>
-                        <span class="text-muted">Settled</span>
-                        <?php endif; ?>
+                    <td class="bbms-no-print text-center">
                         <?php if (has_any_perm(['finance.approve', 'inventory.create'])): ?>
-                        <button type="button" class="btn btn-sm btn-outline-dark py-0 px-1 pl-btn-edit-exp"
+                        <button type="button"
+                                class="btn btn-sm <?= $isDue ? 'btn-khata-pay' : 'btn-outline-dark' ?> py-0 px-2 text-nowrap pl-btn-edit-exp"
                                 data-id="<?= (int)$ex['id'] ?>"
                                 data-code="<?= e($ex['expense_code']) ?>"
                                 data-vendor="<?= e($ex['vendor_name']) ?>"
                                 data-amount="<?= e(number_format((float)$ex['amount'], 2, '.', '')) ?>"
                                 data-method="<?= e($ex['payment_method']) ?>"
+                                data-is-due="<?= $isDue ? '1' : '0' ?>"
+                                data-party-key="<?= e($selectedUnified['supplier_key']) ?>"
                                 data-return-party="<?= e($selectedUnified['name']) ?>"
                                 data-return-mode="<?= e($backUnifiedMode) ?>"
-                                title="Edit Supplier / Payment / Amount">
-                            <i class="bi bi-pencil-square"></i>
+                                title="Pay, Switch Cash/Due, or Edit">
+                            <i class="bi bi-pencil-square me-1"></i><?= $isDue ? 'Pay / Edit' : 'Edit' ?>
                         </button>
+                        <?php else: ?>
+                        <span class="text-muted small"><?= $isDue ? 'Due' : 'Settled' ?></span>
                         <?php endif; ?>
-                        </div>
                     </td>
                 </tr>
                 <?php endforeach; ?>
@@ -1121,46 +1096,23 @@ if (!$isDetailView):
                     <td><?= e($ex['description']) ?></td>
                     <td><span class="badge <?= $isDue ? 'khata-pay-bg border' : 'bg-success-subtle text-success' ?>"><?= e($ex['payment_method']) ?></span></td>
                     <td class="text-end fw-bold <?= $isDue ? 'khata-pay' : '' ?>"><?= format_money($ex['amount']) ?></td>
-                    <td class="bbms-no-print">
-                        <div class="d-flex flex-wrap gap-1 align-items-center">
-                        <?php if ($isDue && has_any_perm(['finance.approve', 'inventory.create'])): ?>
-                        <form method="post" class="d-flex flex-wrap gap-1 align-items-center">
-                            <?= csrf_field() ?>
-                            <input type="hidden" name="action" value="settle_supplier_expense">
-                            <input type="hidden" name="expense_id" value="<?= (int)$ex['id'] ?>">
-                            <input type="hidden" name="party_key" value="<?= e($selectedSupplier['key']) ?>">
-                            <input type="number" step="0.01" min="0.01" max="<?= e(number_format((float)$ex['amount'], 2, '.', '')) ?>" name="pay_amount" class="form-control form-control-sm" style="width:92px;" value="<?= e(number_format((float)$ex['amount'], 2, '.', '')) ?>" title="Partial or full amount to pay" required>
-                            <select name="payment_method" class="form-select form-select-sm" style="width:92px;" data-no-search="1">
-                                <?php foreach ($cashMethods as $cm): ?><option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option><?php endforeach; ?>
-                            </select>
-                            <input type="text" name="pay_note" class="form-control form-control-sm" style="width:110px;" placeholder="Note (opt)">
-                            <button type="submit" class="btn btn-sm btn-khata-pay text-nowrap">Pay</button>
-                        </form>
-                        <?php elseif (!$isDue && has_any_perm(['finance.approve', 'inventory.create'])): ?>
-                        <form method="post" class="d-inline" onsubmit="return confirm('Switch this Paid purchase back to Payment Due?');">
-                            <?= csrf_field() ?>
-                            <input type="hidden" name="action" value="update_supplier_expense">
-                            <input type="hidden" name="expense_id" value="<?= (int)$ex['id'] ?>">
-                            <input type="hidden" name="party_key" value="<?= e($selectedSupplier['key']) ?>">
-                            <input type="hidden" name="new_method" value="Payment Due">
-                            <button type="submit" class="btn btn-sm btn-outline-warning text-dark py-0 px-2">Switch &rarr; Due</button>
-                        </form>
-                        <?php else: ?>
-                        <span class="text-muted">Settled</span>
-                        <?php endif; ?>
+                    <td class="bbms-no-print text-center">
                         <?php if (has_any_perm(['finance.approve', 'inventory.create'])): ?>
-                        <button type="button" class="btn btn-sm btn-outline-dark py-0 px-1 pl-btn-edit-exp"
+                        <button type="button"
+                                class="btn btn-sm <?= $isDue ? 'btn-khata-pay' : 'btn-outline-dark' ?> py-0 px-2 text-nowrap pl-btn-edit-exp"
                                 data-id="<?= (int)$ex['id'] ?>"
                                 data-code="<?= e($ex['expense_code']) ?>"
                                 data-vendor="<?= e($ex['vendor_name']) ?>"
                                 data-amount="<?= e(number_format((float)$ex['amount'], 2, '.', '')) ?>"
                                 data-method="<?= e($ex['payment_method']) ?>"
+                                data-is-due="<?= $isDue ? '1' : '0' ?>"
                                 data-party-key="<?= e($selectedSupplier['key']) ?>"
-                                title="Edit Supplier / Payment / Amount">
-                            <i class="bi bi-pencil-square"></i>
+                                title="Pay, Switch Cash/Due, or Edit">
+                            <i class="bi bi-pencil-square me-1"></i><?= $isDue ? 'Pay / Edit' : 'Edit' ?>
                         </button>
+                        <?php else: ?>
+                        <span class="text-muted small"><?= $isDue ? 'Due' : 'Settled' ?></span>
                         <?php endif; ?>
-                        </div>
                     </td>
                 </tr>
                 <?php endforeach; ?>
@@ -1357,7 +1309,7 @@ if (!$isDetailView):
             <tbody>
                 <?php foreach ($filteredSuppliers as $sk): ?>
                 <tr>
-                    <td class="fw-bold"><?= e($sk['name']) ?></td>
+                    <td><a href="<?= e(url('pages/party_ledger.php?mode=supplier&key=' . urlencode($sk['key']))) ?>" class="fw-bold text-decoration-none text-dark"><?= e($sk['name']) ?></a></td>
                     <td><?= e(format_date($sk['last_date'])) ?></td>
                     <td class="text-center"><?= (int)$sk['bill_count'] ?> <?= $sk['due_count'] > 0 ? '<span class="badge khata-pay-badge">' . (int)$sk['due_count'] . ' due</span>' : '' ?></td>
                     <td class="text-end"><?= format_money($sk['total_amount']) ?></td>
@@ -1622,49 +1574,85 @@ if (!$isDetailView):
 <?php endif; ?>
 <?php endif; ?>
 
-<!-- Edit Supplier Purchase / Switch Cash <-> Due Modal -->
+<!-- Manage Payable / Partial Pay / Switch Cash <-> Due Modal -->
 <div class="modal fade bbms-no-print" id="plEditExpModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered">
-        <form method="post" class="modal-content">
-            <?= csrf_field() ?>
-            <input type="hidden" name="action" value="update_supplier_expense">
-            <input type="hidden" name="expense_id" id="plExpEditId" value="">
-            <input type="hidden" name="party_key" id="plExpEditPartyKey" value="">
-            <input type="hidden" name="return_party" id="plExpEditRetParty" value="">
-            <input type="hidden" name="return_mode" id="plExpEditRetMode" value="party">
+        <div class="modal-content">
             <div class="modal-header py-2 bg-light">
-                <h6 class="modal-title fw-bold mb-0"><i class="bi bi-pencil-square me-1"></i>Fix Purchase / Supplier Payment (<span id="plExpEditCode"></span>)</h6>
+                <h6 class="modal-title fw-bold mb-0"><i class="bi bi-pencil-square me-1"></i>Manage Payable Entry (<span id="plExpEditCode"></span>)</h6>
                 <button type="button" class="btn-close btn-sm" data-bs-dismiss="modal"></button>
             </div>
             <div class="modal-body">
-                <div class="mb-2">
-                    <label class="form-label small fw-semibold mb-1">Supplier / Party Name</label>
-                    <input type="text" name="new_vendor" id="plExpEditVendor" class="form-control form-control-sm" required>
-                </div>
-                <div class="row g-2">
-                    <div class="col-6">
-                        <label class="form-label small fw-semibold mb-1">Payment Method</label>
-                        <select name="new_method" id="plExpEditMethod" class="form-select form-select-sm" data-no-search="1">
-                            <option value="Payment Due">Payment Due (دینے ہیں / Khata)</option>
-                            <?php foreach ($cashMethods as $cm): ?>
-                            <option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option>
-                            <?php endforeach; ?>
-                        </select>
+                <!-- Quick Pay Section (shown only when entry is Due) -->
+                <form method="post" id="plExpPayForm" class="border border-primary-subtle bg-primary-subtle bg-opacity-10 rounded p-2 mb-3 d-none">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="settle_supplier_expense">
+                    <input type="hidden" name="expense_id" id="plExpPayId" value="">
+                    <input type="hidden" name="party_key" id="plExpPayPartyKey" value="">
+                    <input type="hidden" name="return_party" id="plExpPayRetParty" value="">
+                    <input type="hidden" name="return_mode" id="plExpPayRetMode" value="party">
+                    <div class="small fw-bold khata-pay mb-2"><i class="bi bi-cash-coin me-1"></i>Pay Full or Partial Amount</div>
+                    <div class="row g-2 align-items-end">
+                        <div class="col-6">
+                            <label class="form-label small fw-semibold mb-1">Pay Amount (PKR)</label>
+                            <input type="number" step="0.01" min="0.01" name="pay_amount" id="plExpPayAmt" class="form-control form-control-sm fw-bold" required>
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label small fw-semibold mb-1">Method</label>
+                            <select name="payment_method" class="form-select form-select-sm" data-no-search="1">
+                                <?php foreach ($cashMethods as $cm): ?>
+                                <option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label small fw-semibold mb-1">Note / Remarks (Optional)</label>
+                            <input type="text" name="pay_note" id="plExpPayNote" class="form-control form-control-sm" placeholder="e.g. Partial paid via cash, rest pending">
+                        </div>
+                        <div class="col-12 d-grid">
+                            <button type="submit" class="btn btn-sm btn-khata-pay fw-semibold"><i class="bi bi-check2-circle me-1"></i>Confirm Pay</button>
+                        </div>
                     </div>
-                    <div class="col-6">
-                        <label class="form-label small fw-semibold mb-1">Amount (PKR)</label>
-                        <input type="number" step="0.01" min="1" name="new_amount" id="plExpEditAmt" class="form-control form-control-sm fw-bold" required>
+                </form>
+
+                <!-- Edit / Switch Cash <-> Due Section -->
+                <form method="post" id="plExpEditForm">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="update_supplier_expense">
+                    <input type="hidden" name="expense_id" id="plExpEditId" value="">
+                    <input type="hidden" name="party_key" id="plExpEditPartyKey" value="">
+                    <input type="hidden" name="return_party" id="plExpEditRetParty" value="">
+                    <input type="hidden" name="return_mode" id="plExpEditRetMode" value="party">
+                    <div class="small fw-bold text-dark mb-2"><i class="bi bi-sliders me-1"></i>Edit Details / Switch Cash &harr; Due</div>
+                    <div class="mb-2">
+                        <label class="form-label small fw-semibold mb-1">Supplier / Party Name</label>
+                        <input type="text" name="new_vendor" id="plExpEditVendor" class="form-control form-control-sm" required>
                     </div>
-                </div>
-                <div class="form-text mt-2">
-                    If a purchase was wrongly marked <strong>Cash</strong> instead of <strong>Payment Due</strong> (or vice versa), switching here automatically corrects Cash Expense and Supplier Payable Khata.
-                </div>
+                    <div class="row g-2">
+                        <div class="col-6">
+                            <label class="form-label small fw-semibold mb-1">Payment Method</label>
+                            <select name="new_method" id="plExpEditMethod" class="form-select form-select-sm" data-no-search="1">
+                                <option value="Payment Due">Payment Due (دینے ہیں / Khata)</option>
+                                <?php foreach ($cashMethods as $cm): ?>
+                                <option value="<?= e($cm['item_label']) ?>"><?= e($cm['item_label']) ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label small fw-semibold mb-1">Amount (PKR)</label>
+                            <input type="number" step="0.01" min="1" name="new_amount" id="plExpEditAmt" class="form-control form-control-sm fw-bold" required>
+                        </div>
+                    </div>
+                    <div class="form-text mt-2">
+                        Switch <strong>Cash &harr; Payment Due</strong> to reverse Cash Expense or adjust supplier details cleanly.
+                    </div>
+                    <div class="d-flex justify-content-end gap-2 mt-3 pt-2 border-top">
+                        <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+                        <button type="submit" class="btn btn-sm btn-dark fw-semibold"><i class="bi bi-save me-1"></i>Save Correction</button>
+                    </div>
+                </form>
             </div>
-            <div class="modal-footer py-2">
-                <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
-                <button type="submit" class="btn btn-sm btn-dark fw-semibold"><i class="bi bi-save me-1"></i>Save Correction</button>
-            </div>
-        </form>
+        </div>
     </div>
 </div>
 
@@ -1684,6 +1672,22 @@ document.addEventListener("DOMContentLoaded", function(){
                 document.getElementById("plExpEditPartyKey").value = btn.getAttribute("data-party-key") || "";
                 document.getElementById("plExpEditRetParty").value = btn.getAttribute("data-return-party") || "";
                 document.getElementById("plExpEditRetMode").value = btn.getAttribute("data-return-mode") || "party";
+                const payForm = document.getElementById("plExpPayForm");
+                if (payForm) {
+                    const isDue = btn.getAttribute("data-is-due") === "1";
+                    payForm.classList.toggle("d-none", !isDue);
+                    if (isDue) {
+                        const amtVal = btn.getAttribute("data-amount") || "";
+                        document.getElementById("plExpPayId").value = btn.getAttribute("data-id") || "";
+                        document.getElementById("plExpPayPartyKey").value = btn.getAttribute("data-party-key") || "";
+                        document.getElementById("plExpPayRetParty").value = btn.getAttribute("data-return-party") || "";
+                        document.getElementById("plExpPayRetMode").value = btn.getAttribute("data-return-mode") || "party";
+                        const payAmtEl = document.getElementById("plExpPayAmt");
+                        payAmtEl.value = amtVal;
+                        payAmtEl.setAttribute("max", amtVal);
+                        document.getElementById("plExpPayNote").value = "";
+                    }
+                }
                 expMod.show();
             });
         });
