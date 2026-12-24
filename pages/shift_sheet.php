@@ -572,7 +572,11 @@ include __DIR__ . '/../includes/layout_start.php';
                         <td class="text-nowrap"><?= e(date('h:i A', strtotime($row['sort_dt']))) ?></td>
                         <td><span class="badge <?= e($row['badge_cls']) ?>"><?= e($row['type_label']) ?></span></td>
                         <td><code><?= e($row['ref']) ?></code></td>
-                        <td><strong><?= e($row['party']) ?></strong><?= $row['party_sub'] !== '' ? ' <span class="text-muted">(' . e($row['party_sub']) . ')</span>' : '' ?></td>
+                        <td><?php
+                            $ptRaw1 = trim((string)($row['party'] ?? ''));
+                            $ptSkip1 = ($ptRaw1 === '' || $ptRaw1 === '—' || stripos($ptRaw1, 'Returned / Cancelled') !== false || stripos($ptRaw1, 'Discard') !== false || stripos($ptRaw1, 'Lab Expense') !== false);
+                            $ptUrl1 = url('pages/party_ledger.php?mode=party&party=' . urlencode($ptRaw1));
+                        ?><?php if (!$ptSkip1): ?><a href="<?= e($ptUrl1) ?>" target="_blank" rel="noopener" class="text-decoration-none text-reset"><strong><?= e($row['party']) ?></strong></a><?php else: ?><strong><?= e($row['party']) ?></strong><?php endif; ?><?= $row['party_sub'] !== '' ? ' <span class="text-muted">(' . e($row['party_sub']) . ')</span>' : '' ?></td>
                         <td>
                             <div class="fw-semibold"><?= e($bGroupDisp) ?></div>
                             <?= ($bDonorDisp !== '' && $bDonorDisp !== '—') ? '<div class="text-muted" style="font-size:0.7rem;">Donor: ' . e($bDonorDisp) . '</div>' : '' ?>
@@ -791,7 +795,16 @@ $sPendBatches = ((int)($totals['bags_in_pending_window'] ?? 0) > 0)
                     <td class="text-nowrap"><?= e(date('h:i A', strtotime($row['sort_dt']))) ?></td>
                     <td><span class="badge <?= e($row['badge_cls']) ?>"><?= e($row['type_label']) ?></span></td>
                     <td>
+                        <?php
+                        $ptRaw2 = trim((string)($row['party'] ?? ''));
+                        $ptSkip2 = ($ptRaw2 === '' || $ptRaw2 === '—' || stripos($ptRaw2, 'Returned / Cancelled') !== false || stripos($ptRaw2, 'Discard') !== false || stripos($ptRaw2, 'Lab Expense') !== false);
+                        $ptUrl2 = url('pages/party_ledger.php?mode=party&party=' . urlencode($ptRaw2));
+                        ?>
+                        <?php if (!$ptSkip2): ?>
+                        <a href="<?= e($ptUrl2) ?>" target="_blank" rel="noopener" class="text-decoration-none text-reset"><strong><?= e($row['party']) ?></strong></a>
+                        <?php else: ?>
                         <strong><?= e($row['party']) ?></strong>
+                        <?php endif; ?>
                         <?= $row['party_sub'] !== '' ? '<div class="text-muted" style="font-size:0.72rem;">' . e($row['party_sub']) . '</div>' : '' ?>
                     </td>
                     <td>

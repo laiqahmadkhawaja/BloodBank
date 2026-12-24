@@ -158,11 +158,26 @@ include __DIR__ . '/../includes/layout_start.php';
     <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
         <span class="small fw-bold text-primary"><i class="bi bi-search me-1"></i>Search Lab History (تاریخ، مریض یا سلپ نمبر سے تلاش کریں)</span>
         <div class="d-flex gap-1 flex-wrap">
-            <a href="<?= e(url('pages/lab_history.php?from=' . urlencode(date('d/m/Y')) . '&to=' . urlencode(date('d/m/Y')))) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" style="font-size:0.75rem;">Today</a>
-            <a href="<?= e(url('pages/lab_history.php?from=' . urlencode(date('d/m/Y', strtotime('-4 days'))) . '&to=' . urlencode(date('d/m/Y')))) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" style="font-size:0.75rem;">Last 5 Days</a>
-            <a href="<?= e(url('pages/lab_history.php?from=' . urlencode(date('d/m/Y', strtotime('-6 days'))) . '&to=' . urlencode(date('d/m/Y')))) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" style="font-size:0.75rem;">Last 7 Days</a>
-            <a href="<?= e(url('pages/lab_history.php?from=' . urlencode(date('d/m/Y', strtotime('-29 days'))) . '&to=' . urlencode(date('d/m/Y')))) ?>" class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:0.75rem;">Last 30 Days</a>
-            <a href="<?= e(url('pages/lab_history.php?status=Due')) ?>" class="btn btn-sm btn-danger py-0 px-2 fw-semibold" style="font-size:0.75rem;"><i class="bi bi-exclamation-circle me-1"></i>All Due (لینے ہیں)</a>
+            <?php
+            $lhKeepQs = '';
+            if ($statusFilter !== '') {
+                $lhKeepQs .= '&status=' . urlencode($statusFilter);
+            }
+            if ($qFilter !== '') {
+                $lhKeepQs .= '&q=' . urlencode($qFilter);
+            }
+            if ($slipFilter !== '') {
+                $lhKeepQs .= '&slip_no=' . urlencode($slipFilter);
+            }
+            $lhAllDueQs = 'status=Due'
+                . ($qFilter !== '' ? '&q=' . urlencode($qFilter) : '')
+                . ($slipFilter !== '' ? '&slip_no=' . urlencode($slipFilter) : '');
+            ?>
+            <a href="<?= e(url('pages/lab_history.php?from=' . urlencode(date('d/m/Y')) . '&to=' . urlencode(date('d/m/Y')) . $lhKeepQs)) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" style="font-size:0.75rem;">Today</a>
+            <a href="<?= e(url('pages/lab_history.php?from=' . urlencode(date('d/m/Y', strtotime('-4 days'))) . '&to=' . urlencode(date('d/m/Y')) . $lhKeepQs)) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" style="font-size:0.75rem;">Last 5 Days</a>
+            <a href="<?= e(url('pages/lab_history.php?from=' . urlencode(date('d/m/Y', strtotime('-6 days'))) . '&to=' . urlencode(date('d/m/Y')) . $lhKeepQs)) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" style="font-size:0.75rem;">Last 7 Days</a>
+            <a href="<?= e(url('pages/lab_history.php?from=' . urlencode(date('d/m/Y', strtotime('-29 days'))) . '&to=' . urlencode(date('d/m/Y')) . $lhKeepQs)) ?>" class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:0.75rem;">Last 30 Days</a>
+            <a href="<?= e(url('pages/lab_history.php?' . $lhAllDueQs)) ?>" class="btn btn-sm btn-danger py-0 px-2 fw-semibold<?= $statusFilter === 'Due' ? ' active shadow-sm' : '' ?>" style="font-size:0.75rem;"><i class="bi bi-exclamation-circle me-1"></i>All Due (لینے ہیں)</a>
         </div>
     </div>
     <form method="get" class="row g-2 align-items-end">
@@ -259,7 +274,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <th class="text-end">Dr Share</th>
                     <th class="text-end">Received</th>
                     <th class="text-end">Net (In Hand)</th>
-                    <?php if ($isHistAdmin): ?><th class="bbms-no-print text-center">Day Sheet</th><?php endif; ?>
+                    <th class="bbms-no-print text-center">Action</th>
                 </tr>
             </thead>
             <tbody>
@@ -274,7 +289,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td class="text-muted"><?= $idx + 1 ?></td>
                     <td class="text-nowrap"><?= e(format_date($r['entry_date'])) ?></td>
                     <td><code><?= e($r['slip_no']) ?></code></td>
-                    <td class="fw-semibold"><?= e($r['patient_name']) ?></td>
+                    <td class="fw-semibold"><a href="<?= e(url('pages/party_ledger.php?mode=patient&q=' . urlencode((string)$r['patient_name']))) ?>" target="_blank" rel="noopener" class="text-decoration-none text-reset"><?= e($r['patient_name']) ?></a></td>
                     <td class="text-muted"><?= e($r['age_sex'] ?: '—') ?></td>
                     <td><?= e($r['test_procedure']) ?></td>
                     <td>
@@ -310,15 +325,27 @@ include __DIR__ . '/../includes/layout_start.php';
                     $histNet = round((float)$r['received_amount'] - ($shStateHist === 1 ? (float)$r['share_amount'] : 0.0) - ($dshStateHist === 1 ? $drShVal : 0.0), 2);
                     ?>
                     <td class="text-end fw-bold text-success"><?= format_money($histNet) ?></td>
-                    <?php if ($isHistAdmin): ?>
-                    <td class="bbms-no-print text-center">
+                    <td class="bbms-no-print text-center text-nowrap">
+                        <?php if ((float)$r['due_amount'] > 0.009 && has_any_perm(['laboratory.edit', 'laboratory.create', 'finance.create'])): ?>
+                        <button type="button"
+                                class="btn btn-sm btn-primary py-0 px-2 me-1 lh-btn-collect"
+                                data-id="<?= (int)$r['id'] ?>"
+                                data-slip="<?= e($r['slip_no']) ?>"
+                                data-patient="<?= e($r['patient_name']) ?>"
+                                data-date="<?= e(format_date($r['entry_date'])) ?>"
+                                data-due="<?= e(number_format((float)$r['due_amount'], 2, '.', '')) ?>"
+                                title="Collect Due Payment">
+                            <i class="bi bi-cash-coin me-1"></i>Collect
+                        </button>
+                        <?php endif; ?>
+                        <?php if ($isHistAdmin): ?>
                         <a href="<?= e(url('pages/lab_register.php?scope=day&date=' . urlencode($r['entry_date']))) ?>" class="btn btn-sm btn-outline-primary py-0 px-2">Open</a>
+                        <?php endif; ?>
                     </td>
-                    <?php endif; ?>
                 </tr>
                 <?php endforeach; ?>
                 <?php if (empty($entries)): ?>
-                <tr><td colspan="<?= $isHistAdmin ? 15 : 14 ?>" class="text-center text-muted py-4">No lab entries match these search filters.</td></tr>
+                <tr><td colspan="15" class="text-center text-muted py-4">No lab entries match these search filters.</td></tr>
                 <?php endif; ?>
             </tbody>
             <?php if (!empty($entries)): ?>
@@ -331,7 +358,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td class="text-end text-danger"><?= format_money($sumDrShare) ?></td>
                     <td class="text-end text-success"><?= format_money($sumReceived) ?></td>
                     <td class="text-end text-success fs-6"><?= format_money($sumNetInHand) ?></td>
-                    <?php if ($isHistAdmin): ?><td class="bbms-no-print"></td><?php endif; ?>
+                    <td class="bbms-no-print"></td>
                 </tr>
             </tfoot>
             <?php endif; ?>
@@ -442,4 +469,63 @@ $histFinalOnline = round($sumOnlineReceived - $sumExpOnline, 2);
     </div>
 </div>
 
+<!-- Collect Lab Due Modal (directly from Due List / History) -->
+<div class="modal fade bbms-no-print" id="lhCollectModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-sm">
+        <form method="post" action="<?= e(url('pages/lab_register.php')) ?>" class="modal-content">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="collect_lab_due">
+            <input type="hidden" name="entry_id" id="lhColId" value="">
+            <input type="hidden" name="ret_to" value="due_list">
+            <div class="modal-header py-2 bg-primary-subtle">
+                <h6 class="modal-title fw-bold mb-0"><i class="bi bi-cash-coin me-1"></i>Collect Lab Due</h6>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body small">
+                <div class="mb-2 p-2 rounded bg-light border">
+                    <div class="fw-bold" id="lhColPatient"></div>
+                    <div class="text-muted">Slip #<span id="lhColSlip"></span> &bull; <span id="lhColDate"></span></div>
+                </div>
+                <div class="mb-2">
+                    <label class="form-label fw-semibold mb-1">Amount to Collect (PKR) *</label>
+                    <input type="number" step="0.01" min="0.01" name="collect_amount" id="lhColAmt" class="form-control form-control-sm fw-bold" required>
+                </div>
+                <div class="mb-2">
+                    <label class="form-label fw-semibold mb-1">Payment Mode</label>
+                    <select name="collect_mode" class="form-select form-select-sm" data-no-search="1">
+                        <option value="Paid">Cash (Paid)</option>
+                        <option value="Online">Online</option>
+                    </select>
+                </div>
+                <div class="mb-1">
+                    <label class="form-label fw-semibold mb-1">Collection Date</label>
+                    <input type="text" name="collect_date" data-pk-date="1" class="form-control form-control-sm" value="<?= e(date('d/m/Y')) ?>" required>
+                </div>
+            </div>
+            <div class="modal-footer py-2">
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="submit" class="btn btn-sm btn-primary fw-semibold">Confirm Collect</button>
+            </div>
+        </form>
+    </div>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    const modEl = document.getElementById('lhCollectModal');
+    if (!modEl) return;
+    const modal = new bootstrap.Modal(modEl);
+    document.querySelectorAll('.lh-btn-collect').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            document.getElementById('lhColId').value = btn.dataset.id || '';
+            document.getElementById('lhColPatient').textContent = btn.dataset.patient || '';
+            document.getElementById('lhColSlip').textContent = btn.dataset.slip || '';
+            document.getElementById('lhColDate').textContent = btn.dataset.date || '';
+            const amtEl = document.getElementById('lhColAmt');
+            amtEl.value = btn.dataset.due || '';
+            amtEl.max = btn.dataset.due || '';
+            modal.show();
+        });
+    });
+});
+</script>
 <?php include __DIR__ . '/../includes/layout_end.php'; ?>

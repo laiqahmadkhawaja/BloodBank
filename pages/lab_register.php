@@ -42,7 +42,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $retDate = trim((string)($_POST['ret_date'] ?? $viewDate));
     $retScope = trim((string)($_POST['ret_scope'] ?? ($useShiftScope ? 'shift' : 'day')));
     $retShiftId = (int)($_POST['ret_shift_id'] ?? ($scopeShiftId ?? 0));
-    $backUrl = 'pages/lab_register.php?date=' . urlencode($retDate) . '&scope=' . urlencode($retScope) . ($retShiftId > 0 ? '&shift_id=' . $retShiftId : '');
+    $retTo = trim((string)($_POST['ret_to'] ?? ''));
+    $backUrl = ($retTo === 'due_list')
+        ? 'pages/lab_history.php?status=Due'
+        : ('pages/lab_register.php?date=' . urlencode($retDate) . '&scope=' . urlencode($retScope) . ($retShiftId > 0 ? '&shift_id=' . $retShiftId : ''));
 
     try {
         $mutatingActions = ['add_lab_entry', 'edit_lab_entry', 'void_lab_entry', 'add_lab_expense', 'edit_lab_expense', 'void_lab_expense'];
@@ -578,6 +581,7 @@ $waLabHref = 'https://wa.me/?text=' . rawurlencode($waLabMsg);
 
 $page_actions = '<div class="d-flex gap-2 flex-wrap bbms-no-print">'
     . '<a href="' . e(url($mainSheetUrl)) . '" class="btn btn-sm btn-outline-dark"><i class="bi bi-arrow-left-circle me-1"></i>Main Shift Sheet</a>'
+    . '<a href="' . e(url('pages/lab_history.php?status=Due')) . '" class="btn btn-sm btn-danger fw-semibold" id="btnLabDueListTop"><i class="bi bi-exclamation-circle me-1"></i>Due List</a>'
     . '<a href="' . e(url('pages/lab_history.php')) . '" class="btn btn-sm btn-outline-primary fw-semibold" id="btnLabHistoryTop"><i class="bi bi-clock-history me-1"></i>History / Search</a>'
     . '<a href="' . e(url('pages/lab_register.php?date=' . urlencode($viewDate) . '&scope=' . ($useShiftScope ? 'shift' : 'day') . ($scopeShiftId ? '&shift_id=' . $scopeShiftId : '') . '&export=csv')) . '" class="btn btn-sm btn-outline-success"><i class="bi bi-file-earmark-spreadsheet me-1"></i>CSV</a>'
     . '<button type="button" onclick="window.print()" class="btn btn-sm btn-dark"><i class="bi bi-printer me-1"></i>Print Lab Sheet</button>'
