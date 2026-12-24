@@ -2,6 +2,7 @@
 require_once __DIR__ . '/simple_ops.php';
 $currentPage = basename($_SERVER['PHP_SELF'] ?? '');
 $ledgerMode = (string)($_GET['mode'] ?? (isset($_GET['party']) ? 'all' : 'party'));
+$lhViewParam = (string)($_GET['view'] ?? (($_GET['status'] ?? '') === 'Due' ? 'due' : 'all'));
 $isPatientKhataNav = ($currentPage === 'party_ledger.php' && in_array($ledgerMode, ['patient', 'buyer'], true));
 $isPartyKhataNav = ($currentPage === 'party_ledger.php' && !$isPatientKhataNav);
 $simpleMode = is_simple_mode();
@@ -51,6 +52,14 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?= $navItem('inventory.php', 'bi-droplet-half', 'Blood Stock & Expiry', 'inventory.view') ?>
             <?= $navItem('discards.php', 'bi-trash3', 'Discard / Wastage', 'discards.view') ?>
             <?= $navItem('lab_register.php', 'bi-clipboard2-pulse', 'Lab Sheet (لیب رجسٹر)', 'laboratory.view') ?>
+            <?php if (has_perm('laboratory.view')): ?>
+            <a href="<?= e(url('pages/lab_history.php?view=due')) ?>" class="bbms-nav-link<?= ($currentPage === 'lab_history.php' && $lhViewParam === 'due') ? ' active' : '' ?>">
+                <i class="bi bi-exclamation-circle text-warning"></i><span>Due List (لیب بقایا)</span>
+            </a>
+            <a href="<?= e(url('pages/lab_history.php?view=expenses')) ?>" class="bbms-nav-link<?= ($currentPage === 'lab_history.php' && $lhViewParam === 'expenses') ? ' active' : '' ?>">
+                <i class="bi bi-wallet2 text-danger"></i><span>Lab Expense (لیب خرچہ)</span>
+            </a>
+            <?php endif; ?>
             <?= $navItem('simple_reports.php', 'bi-bar-chart-line', 'Sales & Reports', 'reports.view') ?>
             <?php if (has_perm('reports.view')): ?>
             <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" class="bbms-nav-link<?= ($currentPage === 'simple_reports.php' && ($_GET['tab'] ?? '') === 'due') ? ' active' : '' ?>">
@@ -105,6 +114,14 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <div class="bbms-nav-section">Laboratory</div>
             <?= $navItem('laboratory.php', 'bi-virus', 'Screening & Grouping', 'laboratory.view') ?>
             <?= $navItem('lab_register.php', 'bi-clipboard2-pulse', 'Lab Register & Cash Sheet', 'laboratory.view') ?>
+            <?php if (has_perm('laboratory.view')): ?>
+            <a href="<?= e(url('pages/lab_history.php?view=due')) ?>" class="bbms-nav-link<?= ($currentPage === 'lab_history.php' && $lhViewParam === 'due') ? ' active' : '' ?>">
+                <i class="bi bi-exclamation-circle text-warning"></i><span>Due List (لیب بقایا)</span>
+            </a>
+            <a href="<?= e(url('pages/lab_history.php?view=expenses')) ?>" class="bbms-nav-link<?= ($currentPage === 'lab_history.php' && $lhViewParam === 'expenses') ? ' active' : '' ?>">
+                <i class="bi bi-wallet2 text-danger"></i><span>Lab Expense (لیب خرچہ)</span>
+            </a>
+            <?php endif; ?>
             <?= $navItem('components.php', 'bi-layers', 'Component Processing', 'components.view') ?>
             <?= $navItem('separation_only.php', 'bi-layers-half', 'Separation Only', 'components.view') ?>
             <?php endif; ?>
