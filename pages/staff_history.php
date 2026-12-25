@@ -1,7 +1,7 @@
 <?php
 require_once __DIR__ . '/../includes/init.php';
 require_once __DIR__ . '/../includes/simple_ops.php';
-require_perm('dashboard.view');
+require_perm('issues.view');
 
 bbms_simple_defaults_ensure();
 bbms_staff_sheet_ensure();
@@ -193,16 +193,16 @@ include __DIR__ . '/../includes/layout_start.php';
 }
 </style>
 
-<!-- Tabs + Filter Bar -->
+<!-- Manual Sheet Sub-Menu Bar -->
+<div class="d-flex flex-wrap gap-2 mb-2 bbms-no-print">
+    <a href="<?= e(url('pages/staff_sheet.php')) ?>" class="btn btn-sm btn-outline-primary fw-semibold"><i class="bi bi-journal-check me-1"></i>Manual Sheet (انٹری شیٹ)</a>
+    <a href="<?= e(url('pages/staff_history.php?view=due')) ?>" class="btn btn-sm <?= $viewMode === 'due' ? 'btn-danger fw-bold' : 'btn-outline-danger fw-semibold' ?>"><i class="bi bi-exclamation-circle me-1"></i>Due List (بقایا)</a>
+    <a href="<?= e(url('pages/staff_history.php?view=expenses')) ?>" class="btn btn-sm <?= $viewMode === 'expenses' ? 'btn-warning text-dark fw-bold' : 'btn-outline-warning text-dark fw-semibold' ?>"><i class="bi bi-wallet2 me-1"></i>Expense (خرچہ)</a>
+    <a href="<?= e(url('pages/staff_history.php')) ?>" class="btn btn-sm <?= $viewMode === 'all' ? 'btn-dark fw-bold' : 'btn-outline-dark fw-semibold' ?>"><i class="bi bi-clock-history me-1"></i>All Entries / Search</a>
+</div>
+
+<!-- Filter Bar -->
 <div class="bbms-card p-3 mb-3 bbms-no-print">
-    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2 pb-2 border-bottom">
-        <div class="btn-group btn-group-sm">
-            <a href="<?= e(url('pages/staff_history.php')) ?>" class="btn <?= $viewMode === 'all' ? 'btn-dark fw-bold' : 'btn-outline-dark' ?>">All Staff Entries</a>
-            <a href="<?= e(url('pages/staff_history.php?view=due')) ?>" class="btn <?= $viewMode === 'due' ? 'btn-danger fw-bold' : 'btn-outline-danger' ?>">Due List (اسٹاف بقایا)</a>
-            <a href="<?= e(url('pages/staff_history.php?view=expenses')) ?>" class="btn <?= $viewMode === 'expenses' ? 'btn-warning text-dark fw-bold' : 'btn-outline-secondary' ?>">Staff Expense (اسٹاف خرچہ)</a>
-        </div>
-        <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">Isolated Staff Register Only</span>
-    </div>
     <form method="get" class="row g-2 align-items-end">
         <?php if ($viewMode !== 'all'): ?><input type="hidden" name="view" value="<?= e($viewMode) ?>"><?php endif; ?>
         <div class="col-6 col-md-2">

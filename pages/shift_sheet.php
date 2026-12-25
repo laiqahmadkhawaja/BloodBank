@@ -739,24 +739,20 @@ $sPendBatches = ((int)($totals['bags_in_pending_window'] ?? 0) > 0)
     </div>
     <?php if (!empty($consumableItems)): ?>
     <div class="bbms-card">
-        <div class="table-responsive">
-            <table class="table table-sm table-bordered text-center align-middle mb-0 small" data-no-sort="1">
-                <tbody>
-                    <tr>
-                        <th class="bg-light text-start text-nowrap px-2" style="width:130px;font-size:0.75rem;">Consumable Items (Open)</th>
-                        <?php foreach ($consumableItems as $ci):
-                            $cid = (int)$ci['id'];
-                            $cmOpen = $consShiftMov[$cid] ?? ['open' => (int)$ci['quantity']];
-                            $cLbl = trim(str_ireplace(' Kit', '', (string)$ci['item_name']));
-                        ?>
-                        <td class="px-2">
-                            <div class="text-muted" style="font-size:0.68rem;"><?= e($cLbl) ?></div>
-                            <div class="fw-bold"><?= (int)($cmOpen['open'] ?? 0) ?></div>
-                        </td>
-                        <?php endforeach; ?>
-                    </tr>
-                </tbody>
-            </table>
+        <div class="bbms-card-header py-1 px-2 small fw-bold bg-light">
+            <span><i class="bi bi-box2-heart text-primary me-1"></i>Consumable Items (Open)</span>
+        </div>
+        <div class="d-flex flex-wrap text-center border-top">
+            <?php foreach ($consumableItems as $ci):
+                $cid = (int)$ci['id'];
+                $cmOpen = $consShiftMov[$cid] ?? ['open' => (int)$ci['quantity']];
+                $cLbl = trim(str_ireplace(' Kit', '', (string)$ci['item_name']));
+            ?>
+            <div class="px-2 py-1 border-end border-bottom" style="flex:1 1 68px;">
+                <div class="text-muted text-truncate" style="font-size:0.68rem;" title="<?= e($ci['item_name']) ?>"><?= e($cLbl) ?></div>
+                <div class="fw-bold small"><?= (int)($cmOpen['open'] ?? 0) ?></div>
+            </div>
+            <?php endforeach; ?>
         </div>
     </div>
     <?php endif; ?>
@@ -853,24 +849,20 @@ $sPendBatches = ((int)($totals['bags_in_pending_window'] ?? 0) > 0)
     </div>
     <?php if (!empty($consumableItems)): ?>
     <div class="bbms-card border-success-subtle">
-        <div class="table-responsive">
-            <table class="table table-sm table-bordered text-center align-middle mb-0 small" data-no-sort="1">
-                <tbody>
-                    <tr>
-                        <th class="bg-light text-start text-nowrap px-2" style="width:130px;font-size:0.75rem;">Consumable Items (Close)</th>
-                        <?php foreach ($consumableItems as $ci):
-                            $cid = (int)$ci['id'];
-                            $cmClose = $consShiftMov[$cid] ?? ['close' => (int)$ci['quantity']];
-                            $cLbl = trim(str_ireplace(' Kit', '', (string)$ci['item_name']));
-                        ?>
-                        <td class="px-2">
-                            <div class="text-muted" style="font-size:0.68rem;"><?= e($cLbl) ?></div>
-                            <div class="fw-bold"><?= (int)($cmClose['close'] ?? 0) ?></div>
-                        </td>
-                        <?php endforeach; ?>
-                    </tr>
-                </tbody>
-            </table>
+        <div class="bbms-card-header py-1 px-2 small fw-bold bg-light">
+            <span><i class="bi bi-box2-heart text-success me-1"></i>Consumable Items (Close)</span>
+        </div>
+        <div class="d-flex flex-wrap text-center border-top">
+            <?php foreach ($consumableItems as $ci):
+                $cid = (int)$ci['id'];
+                $cmClose = $consShiftMov[$cid] ?? ['close' => (int)$ci['quantity']];
+                $cLbl = trim(str_ireplace(' Kit', '', (string)$ci['item_name']));
+            ?>
+            <div class="px-2 py-1 border-end border-bottom" style="flex:1 1 68px;">
+                <div class="text-muted text-truncate" style="font-size:0.68rem;" title="<?= e($ci['item_name']) ?>"><?= e($cLbl) ?></div>
+                <div class="fw-bold small"><?= (int)($cmClose['close'] ?? 0) ?></div>
+            </div>
+            <?php endforeach; ?>
         </div>
     </div>
     <?php endif; ?>

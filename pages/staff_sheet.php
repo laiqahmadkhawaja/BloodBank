@@ -1,7 +1,7 @@
 <?php
 require_once __DIR__ . '/../includes/init.php';
 require_once __DIR__ . '/../includes/simple_ops.php';
-require_perm('dashboard.view');
+require_perm('issues.view');
 
 bbms_simple_defaults_ensure();
 bbms_consumables_ensure();
@@ -542,13 +542,10 @@ $typeBadge = function (string $t): array {
     };
 };
 
-$page_title = 'Staff Manual Sheet (اسٹاف ورکنگ شیٹ)';
-$page_subtitle = 'Isolated Staff Shift Register — Stock, Consumables, Entries, Expenses & Cash Summary (Main Software Stock/Accounts Untouched)';
-$breadcrumbs = [['label' => 'Staff Manual Sheet']];
+$page_title = 'Manual Sheet (مینوئل شیٹ)';
+$page_subtitle = 'Isolated Staff Shift Register — Stock, Consumables, Entries, Due List, Expenses & Cash Summary (Main Software Untouched)';
+$breadcrumbs = [['label' => 'Manual Sheet']];
 $page_actions = '<div class="d-flex gap-2 flex-wrap bbms-no-print">'
-    . '<a href="' . e(url('pages/staff_history.php?view=due')) . '" class="btn btn-sm btn-danger fw-semibold"><i class="bi bi-exclamation-circle me-1"></i>Due List</a>'
-    . '<a href="' . e(url('pages/staff_history.php?view=expenses')) . '" class="btn btn-sm btn-outline-danger fw-semibold"><i class="bi bi-wallet2 me-1"></i>Staff Expense</a>'
-    . '<a href="' . e(url('pages/staff_history.php')) . '" class="btn btn-sm btn-outline-primary fw-semibold"><i class="bi bi-clock-history me-1"></i>History</a>'
     . '<a href="' . e(url('pages/staff_sheet.php?date=' . urlencode($viewDate) . '&export=csv')) . '" class="btn btn-sm btn-outline-success"><i class="bi bi-file-earmark-spreadsheet me-1"></i>CSV</a>'
     . '<button type="button" onclick="window.print()" class="btn btn-sm btn-dark fw-semibold"><i class="bi bi-printer me-1"></i>Print Sheet</button>'
     . '</div>';
@@ -567,6 +564,14 @@ include __DIR__ . '/../includes/layout_start.php';
     .badge { border: 1px solid #000 !important; color: #000 !important; background: #fff !important; }
 }
 </style>
+
+<!-- Manual Sheet Sub-Menu Bar (Sheet / Due List / Expense / All History) -->
+<div class="d-flex flex-wrap gap-2 mb-2 bbms-no-print">
+    <a href="<?= e(url('pages/staff_sheet.php?date=' . urlencode($viewDate))) ?>" class="btn btn-sm btn-primary fw-bold"><i class="bi bi-journal-check me-1"></i>Manual Sheet (انٹری شیٹ)</a>
+    <a href="<?= e(url('pages/staff_history.php?view=due')) ?>" class="btn btn-sm btn-outline-danger fw-semibold"><i class="bi bi-exclamation-circle me-1"></i>Due List (بقایا)</a>
+    <a href="<?= e(url('pages/staff_history.php?view=expenses')) ?>" class="btn btn-sm btn-outline-warning text-dark fw-semibold"><i class="bi bi-wallet2 me-1"></i>Expense (خرچہ)</a>
+    <a href="<?= e(url('pages/staff_history.php')) ?>" class="btn btn-sm btn-outline-dark fw-semibold"><i class="bi bi-clock-history me-1"></i>All Entries / Search</a>
+</div>
 
 <!-- Date Bar & Lock Status -->
 <div class="bbms-card p-2 px-3 mb-2 bbms-no-print">
@@ -640,39 +645,40 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
 </div>
 
+<?php if (!$isReadOnly): ?>
+<div class="d-flex flex-wrap gap-1 mb-1 bbms-no-print">
+    <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2 fw-semibold" style="font-size:0.75rem;" data-bs-toggle="modal" data-bs-target="#smEditOpeningModal">
+        <i class="bi bi-pencil me-1"></i>Edit Opening / Cash
+    </button>
+    <form method="post" class="d-inline" onsubmit="return confirm('Reset Opening Stock & Consumables from current live main software stock? (Your entries below stay unchanged)');">
+        <?= csrf_field() ?>
+        <input type="hidden" name="action" value="sync_live_opening">
+        <input type="hidden" name="sheet_date" value="<?= e($viewDate) ?>">
+        <input type="hidden" name="ret_date" value="<?= e($viewDate) ?>">
+        <button type="submit" class="btn btn-sm btn-outline-secondary py-0 px-2 fw-semibold" style="font-size:0.75rem;" title="Read-only sync from main software current stock">
+            <i class="bi bi-arrow-repeat me-1"></i>Sync Live Opening
+        </button>
+    </form>
+    <?php if ($prevDayExists): ?>
+    <form method="post" class="d-inline" onsubmit="return confirm('Use yesterday (<?= e(format_date($prevDayYmd)) ?>) Staff Sheet Closing Stock, Consumables & Cash as today Opening?');">
+        <?= csrf_field() ?>
+        <input type="hidden" name="action" value="carry_prev_opening">
+        <input type="hidden" name="sheet_date" value="<?= e($viewDate) ?>">
+        <input type="hidden" name="ret_date" value="<?= e($viewDate) ?>">
+        <button type="submit" class="btn btn-sm btn-outline-success py-0 px-2 fw-semibold" style="font-size:0.75rem;">
+            <i class="bi bi-skip-backward me-1"></i>Carry Yesterday Close
+        </button>
+    </form>
+    <?php endif; ?>
+</div>
+<?php endif; ?>
+
 <!-- Opening Stock & Opening Consumables Strip (Matches Shift Register Sheet) -->
 <div id="smOpeningStrip" class="mb-2">
     <div class="bbms-card mb-1">
-        <div class="bbms-card-header py-1 px-2 small fw-bold bg-light d-flex justify-content-between align-items-center flex-wrap gap-1">
-            <span><i class="bi bi-box-arrow-in-right text-primary me-1"></i>Opening Stock (اوپننگ ریڈی اسٹاک) <small class="text-muted fw-normal">(Read-Only Snapshot)</small></span>
-            <div class="d-flex align-items-center gap-1">
-                <?php if (!$isReadOnly): ?>
-                <button type="button" class="btn btn-outline-primary py-0 px-2 bbms-no-print" style="font-size:0.74rem;" data-bs-toggle="modal" data-bs-target="#smEditOpeningModal">
-                    <i class="bi bi-pencil me-1"></i>Edit Opening / Cash
-                </button>
-                <form method="post" class="d-inline bbms-no-print" onsubmit="return confirm('Reset Opening Stock & Consumables from current live main software stock? (Your entries below stay unchanged)');">
-                    <?= csrf_field() ?>
-                    <input type="hidden" name="action" value="sync_live_opening">
-                    <input type="hidden" name="sheet_date" value="<?= e($viewDate) ?>">
-                    <input type="hidden" name="ret_date" value="<?= e($viewDate) ?>">
-                    <button type="submit" class="btn btn-outline-secondary py-0 px-2" style="font-size:0.74rem;" title="Read-only sync from main software current stock">
-                        <i class="bi bi-arrow-repeat me-1"></i>Sync Live Opening
-                    </button>
-                </form>
-                <?php if ($prevDayExists): ?>
-                <form method="post" class="d-inline bbms-no-print" onsubmit="return confirm('Use yesterday (<?= e(format_date($prevDayYmd)) ?>) Staff Sheet Closing Stock, Consumables & Cash as today Opening?');">
-                    <?= csrf_field() ?>
-                    <input type="hidden" name="action" value="carry_prev_opening">
-                    <input type="hidden" name="sheet_date" value="<?= e($viewDate) ?>">
-                    <input type="hidden" name="ret_date" value="<?= e($viewDate) ?>">
-                    <button type="submit" class="btn btn-outline-success py-0 px-2" style="font-size:0.74rem;">
-                        <i class="bi bi-skip-backward me-1"></i>Carry Yesterday Close
-                    </button>
-                </form>
-                <?php endif; ?>
-                <?php endif; ?>
-                <span class="badge bg-dark">Total Open: <?= (int)$openSnap['total_ready'] ?></span>
-            </div>
+        <div class="bbms-card-header py-1 px-2 small fw-bold bg-light d-flex justify-content-between align-items-center">
+            <span><i class="bi bi-box-arrow-in-right text-primary me-1"></i>Opening Stock (اوپننگ ریڈی اسٹاک)</span>
+            <span class="badge bg-dark">Total Open: <?= (int)$openSnap['total_ready'] ?></span>
         </div>
         <div class="table-responsive">
             <table class="table table-sm table-bordered text-center align-middle mb-0 small" data-no-sort="1">
@@ -690,22 +696,18 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
     <?php if (!empty($consChart)): ?>
     <div class="bbms-card">
-        <div class="table-responsive">
-            <table class="table table-sm table-bordered text-center align-middle mb-0 small" data-no-sort="1">
-                <tbody>
-                    <tr>
-                        <th class="bg-light text-start text-nowrap px-2" style="width:135px;font-size:0.74rem;">Consumable Items (Open)</th>
-                        <?php foreach ($consChart as $cm):
-                            $cLbl = trim(str_ireplace(' Kit', '', (string)$cm['item_name']));
-                        ?>
-                        <td class="px-2">
-                            <div class="text-muted" style="font-size:0.68rem;"><?= e($cLbl) ?></div>
-                            <div class="fw-bold"><?= (int)$cm['open'] ?></div>
-                        </td>
-                        <?php endforeach; ?>
-                    </tr>
-                </tbody>
-            </table>
+        <div class="bbms-card-header py-1 px-2 small fw-bold bg-light">
+            <span><i class="bi bi-box2-heart text-primary me-1"></i>Consumable Items (Open)</span>
+        </div>
+        <div class="d-flex flex-wrap text-center border-top">
+            <?php foreach ($consChart as $cm):
+                $cLbl = trim(str_ireplace(' Kit', '', (string)$cm['item_name']));
+            ?>
+            <div class="px-2 py-1 border-end border-bottom" style="flex:1 1 68px;">
+                <div class="text-muted text-truncate" style="font-size:0.68rem;" title="<?= e($cm['item_name']) ?>"><?= e($cLbl) ?></div>
+                <div class="fw-bold small"><?= (int)$cm['open'] ?></div>
+            </div>
+            <?php endforeach; ?>
         </div>
     </div>
     <?php endif; ?>
@@ -804,28 +806,39 @@ include __DIR__ . '/../includes/layout_start.php';
                 <label class="form-label small fw-semibold mb-0 text-danger">Cash Paid Out (Buy)</label>
                 <input type="number" step="0.01" min="0" name="cash_out_amount" id="smCashOutAmt" class="form-control form-control-sm" placeholder="0">
             </div>
-            <div class="col-12 col-md-3">
-                <label class="form-label small fw-semibold mb-0">Extra Consumables / Notes</label>
-                <input type="text" name="notes" class="form-control form-control-sm" placeholder="Optional notes...">
-            </div>
-            <div class="col-12 col-md-3 text-end">
-                <button type="submit" class="btn btn-sm btn-primary fw-bold w-100"><i class="bi bi-check2-circle me-1"></i>Save Entry on Staff Sheet</button>
-            </div>
         </div>
 
         <?php if (!empty($consChart)): ?>
-        <div class="mt-2 pt-2 border-top d-flex align-items-center flex-wrap gap-2" id="smConsBox">
-            <span class="small fw-bold text-muted" id="smConsTitle"><i class="bi bi-box2-heart me-1"></i>Consumables Used (-):</span>
-            <?php foreach ($consChart as $cm):
-                $cLbl = trim(str_ireplace(' Kit', '', (string)$cm['item_name']));
-            ?>
-            <div class="input-group input-group-sm" style="width:auto;">
-                <span class="input-group-text py-0 px-2 bg-light" style="font-size:0.73rem;"><?= e($cLbl) ?></span>
-                <input type="number" min="0" name="cons_qty[<?= (int)$cm['id'] ?>]" value="0" class="form-control form-control-sm text-center py-0" style="width:46px;font-size:0.76rem;">
+        <div class="mt-2">
+            <button type="button" class="btn btn-sm btn-outline-secondary fw-semibold d-inline-flex align-items-center gap-2" id="smToggleConsBtn" aria-expanded="false">
+                <i class="bi bi-box2-heart text-primary"></i>
+                <span>Consumable Items</span>
+                <span class="badge bg-primary d-none" id="smConsCountBadge">0</span>
+                <i class="bi bi-chevron-down small" id="smConsChevron"></i>
+            </button>
+            <div class="mt-2 p-2 rounded border bg-light-subtle d-flex align-items-center flex-wrap gap-2 d-none" id="smConsBox">
+                <span class="small fw-bold text-muted w-100" id="smConsTitle"><i class="bi bi-box2-heart me-1"></i>Consumables Used (-):</span>
+                <?php foreach ($consChart as $cm):
+                    $cLbl = trim(str_ireplace(' Kit', '', (string)$cm['item_name']));
+                ?>
+                <div class="input-group input-group-sm" style="width:auto;">
+                    <span class="input-group-text py-0 px-2 bg-light" style="font-size:0.73rem;"><?= e($cLbl) ?></span>
+                    <input type="number" min="0" name="cons_qty[<?= (int)$cm['id'] ?>]" value="0" class="form-control form-control-sm text-center py-0 sm-cons-qty" style="width:46px;font-size:0.76rem;">
+                </div>
+                <?php endforeach; ?>
             </div>
-            <?php endforeach; ?>
         </div>
         <?php endif; ?>
+
+        <div class="row g-2 align-items-end mt-1">
+            <div class="col-12 col-md-8">
+                <label class="form-label small fw-semibold mb-0">Notes</label>
+                <input type="text" name="notes" class="form-control form-control-sm" placeholder="Optional notes / remarks...">
+            </div>
+            <div class="col-12 col-md-4 text-end">
+                <button type="submit" class="btn btn-sm btn-primary fw-bold w-100"><i class="bi bi-check2-circle me-1"></i>Save Entry on Staff Sheet</button>
+            </div>
+        </div>
     </form>
 </div>
 <?php endif; ?>
@@ -942,7 +955,7 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
 </div>
 
-<!-- Closing Ready Stock Strip -->
+<!-- Closing Ready Stock & Closing Consumable Items Strip -->
 <div id="smClosingStockStrip" class="mb-2">
     <div class="bbms-card border-success-subtle mb-1">
         <div class="bbms-card-header py-1 px-2 small fw-bold bg-light d-flex justify-content-between align-items-center">
@@ -963,100 +976,31 @@ include __DIR__ . '/../includes/layout_start.php';
             </table>
         </div>
     </div>
-</div>
-
-<!-- Section 2: Stock Chart & Consumable Chart Side-by-Side -->
-<div class="row g-2 mb-2" id="smSectionStock">
-    <div class="col-md-7">
-        <div class="bbms-card h-100">
-            <div class="bbms-card-header py-1 px-2 small fw-bold bg-light">
-                <span><i class="bi bi-droplet-half text-danger me-1"></i>2. Stock Chart (Opening &rarr; In / Out / Discard &rarr; Closing Ready)</span>
-                <span class="badge bg-dark">Open: <?= (int)$openSnap['total_ready'] ?> &bull; Ready: <?= (int)$closeSnap['total_ready'] ?></span>
+    <?php if (!empty($consChart)): ?>
+    <div class="bbms-card border-success-subtle">
+        <div class="bbms-card-header py-1 px-2 small fw-bold bg-light">
+            <span><i class="bi bi-box2-heart text-success me-1"></i>Consumable Items (Close)</span>
+        </div>
+        <div class="d-flex flex-wrap text-center border-top">
+            <?php foreach ($consChart as $cm):
+                $cLbl = trim(str_ireplace(' Kit', '', (string)$cm['item_name']));
+            ?>
+            <div class="px-2 py-1 border-end border-bottom" style="flex:1 1 68px;">
+                <div class="text-muted text-truncate" style="font-size:0.68rem;" title="<?= e($cm['item_name']) ?>"><?= e($cLbl) ?></div>
+                <div class="fw-bold small"><?= (int)$cm['close'] ?></div>
             </div>
-            <div class="table-responsive">
-                <table class="table table-sm table-bordered text-center align-middle mb-0 small" id="smStockTable" data-no-sort="1">
-                    <thead class="table-light">
-                        <tr>
-                            <th>Status</th>
-                            <?php foreach (get_blood_groups() as $bg): ?><th class="text-danger"><?= e(format_blood_group($bg)) ?></th><?php endforeach; ?>
-                            <th class="text-info-emphasis">FFP</th>
-                            <th>Total</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr>
-                            <td class="fw-semibold text-start">Opening</td>
-                            <?php foreach (get_blood_groups() as $bg): ?><td><?= (int)($openSnap['groups'][$bg] ?? 0) ?></td><?php endforeach; ?>
-                            <td><?= (int)($openSnap['ffp'] ?? 0) ?></td>
-                            <td class="fw-bold"><?= (int)$openSnap['total_ready'] ?></td>
-                        </tr>
-                        <tr class="text-primary">
-                            <td class="fw-semibold text-start">In (+)</td>
-                            <?php foreach (get_blood_groups() as $bg): $iv = (int)($gm[$bg]['in'] ?? 0); ?><td><?= $iv > 0 ? '+' . $iv : '0' ?></td><?php endforeach; ?>
-                            <?php $ffpIn = (int)($gm['FFP']['in'] ?? 0); ?>
-                            <td><?= $ffpIn > 0 ? '+' . $ffpIn : '0' ?></td>
-                            <td class="fw-bold"><?= (int)$totals['bags_in'] > 0 ? '+' . (int)$totals['bags_in'] : '0' ?></td>
-                        </tr>
-                        <tr class="text-danger">
-                            <td class="fw-semibold text-start">Out (-)</td>
-                            <?php foreach (get_blood_groups() as $bg): $ov = (int)($gm[$bg]['out'] ?? 0); ?><td><?= $ov > 0 ? '-' . $ov : '0' ?></td><?php endforeach; ?>
-                            <?php $ffpOut = (int)($gm['FFP']['out'] ?? 0); ?>
-                            <td><?= $ffpOut > 0 ? '-' . $ffpOut : '0' ?></td>
-                            <td class="fw-bold"><?= (int)$totals['bags_out'] > 0 ? '-' . (int)$totals['bags_out'] : '0' ?></td>
-                        </tr>
-                        <?php if ((int)$totals['bags_discarded'] > 0): ?>
-                        <tr class="text-secondary">
-                            <td class="fw-semibold text-start">Discard (-)</td>
-                            <?php foreach (get_blood_groups() as $bg): $dv = (int)($gm[$bg]['discard'] ?? 0); ?><td><?= $dv > 0 ? '-' . $dv : '0' ?></td><?php endforeach; ?>
-                            <?php $ffpD = (int)($gm['FFP']['discard'] ?? 0); ?>
-                            <td><?= $ffpD > 0 ? '-' . $ffpD : '0' ?></td>
-                            <td class="fw-bold">-<?= (int)$totals['bags_discarded'] ?></td>
-                        </tr>
-                        <?php endif; ?>
-                        <tr class="table-success fw-bold">
-                            <td class="text-start">Ready / Close</td>
-                            <?php foreach (get_blood_groups() as $bg): ?><td><?= (int)($closeSnap['groups'][$bg] ?? 0) ?></td><?php endforeach; ?>
-                            <td><?= (int)($closeSnap['ffp'] ?? 0) ?></td>
-                            <td><?= (int)$closeSnap['total_ready'] ?></td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
+            <?php endforeach; ?>
         </div>
     </div>
-    <div class="col-md-5">
-        <div class="bbms-card h-100">
-            <div class="bbms-card-header py-1 px-2 small fw-bold bg-light">
-                <span><i class="bi bi-box2-heart text-primary me-1"></i>Consumable Chart (Open &rarr; In / Used &rarr; Closing)</span>
-            </div>
-            <div class="table-responsive">
-                <table class="table table-sm table-bordered align-middle mb-0 small" id="smConsTable" data-no-sort="1">
-                    <thead class="table-light"><tr><th>Item</th><th class="text-center">Open</th><th class="text-center">In (+)</th><th class="text-center">Used (-)</th><th class="text-end">Ready</th></tr></thead>
-                    <tbody>
-                        <?php if (empty($consChart)): ?>
-                        <tr><td colspan="5" class="text-center text-muted py-2">No consumable items found.</td></tr>
-                        <?php else: foreach ($consChart as $cm): ?>
-                        <tr>
-                            <td class="fw-semibold"><?= e($cm['item_name']) ?></td>
-                            <td class="text-center fw-semibold"><?= (int)$cm['open'] ?></td>
-                            <td class="text-center text-primary"><?= (int)$cm['in'] > 0 ? '+' . (int)$cm['in'] : '0' ?></td>
-                            <td class="text-center text-danger"><?= (int)$cm['used'] > 0 ? '-' . (int)$cm['used'] : '0' ?></td>
-                            <td class="text-end fw-bold"><?= (int)$cm['close'] ?> <?= e($cm['unit_label']) ?></td>
-                        </tr>
-                        <?php endforeach; endif; ?>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-    </div>
+    <?php endif; ?>
 </div>
 
-<!-- Section 3: Staff Expense & Cash / Online / Due Reconciliation -->
-<div class="row g-2" id="smSectionFinance">
+<!-- Section 2 & 3: Staff Expense & Cash / Online / Due Reconciliation -->
+<div class="row g-2 mb-2" id="smSectionFinance">
     <div class="col-md-6">
         <div class="bbms-card h-100">
             <div class="bbms-card-header py-1 px-2 small fw-bold bg-light d-flex justify-content-between align-items-center">
-                <span><i class="bi bi-wallet2 text-danger me-1"></i>3. Staff Sheet Expenses (اسٹاف خرچہ)</span>
+                <span><i class="bi bi-wallet2 text-danger me-1"></i>2. Staff Sheet Expenses (اسٹاف خرچہ)</span>
                 <span class="badge bg-danger">Total: <?= format_money($totals['expense_total']) ?></span>
             </div>
             <?php if (!$isReadOnly): ?>
@@ -1145,7 +1089,7 @@ include __DIR__ . '/../includes/layout_start.php';
     <div class="col-md-6">
         <div class="bbms-card h-100">
             <div class="bbms-card-header py-1 px-2 small fw-bold bg-light">
-                <span><i class="bi bi-cash-stack text-success me-1"></i>4. Cash, Online (Bank) &amp; Due Reconciliation (کیش، بینک اور بقایا کا خلاصہ)</span>
+                <span><i class="bi bi-cash-stack text-success me-1"></i>3. Cash, Online (Bank) &amp; Due Reconciliation (کیش، بینک اور بقایا کا خلاصہ)</span>
             </div>
             <div class="p-2">
                 <table class="table table-sm table-bordered mb-0 small" id="smFinanceTable">
@@ -1201,11 +1145,106 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
 </div>
 
+<!-- Section 4: Collapsible Stock & Consumable Charts (Hidden by default behind button) -->
+<div class="mb-2 bbms-no-print">
+    <button type="button" class="btn btn-sm btn-outline-dark fw-semibold w-100 d-flex justify-content-between align-items-center py-2 px-3" id="smToggleChartsBtn" aria-expanded="false">
+        <span><i class="bi bi-bar-chart-steps text-danger me-2"></i>Stock Chart &amp; Consumable Chart (Open / In / Out / Close)</span>
+        <span class="d-flex align-items-center gap-2">
+            <span class="badge bg-dark">Open: <?= (int)$openSnap['total_ready'] ?> &bull; Ready: <?= (int)$closeSnap['total_ready'] ?></span>
+            <i class="bi bi-chevron-down" id="smChartsChevron"></i>
+        </span>
+    </button>
+</div>
+<div class="row g-2 mb-2 d-none d-print-flex" id="smSectionStock">
+    <div class="col-md-7">
+        <div class="bbms-card h-100">
+            <div class="bbms-card-header py-1 px-2 small fw-bold bg-light">
+                <span><i class="bi bi-droplet-half text-danger me-1"></i>4. Stock Chart (Opening &rarr; In / Out / Discard &rarr; Closing Ready)</span>
+                <span class="badge bg-dark">Open: <?= (int)$openSnap['total_ready'] ?> &bull; Ready: <?= (int)$closeSnap['total_ready'] ?></span>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-sm table-bordered text-center align-middle mb-0 small" id="smStockTable" data-no-sort="1">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Status</th>
+                            <?php foreach (get_blood_groups() as $bg): ?><th class="text-danger"><?= e(format_blood_group($bg)) ?></th><?php endforeach; ?>
+                            <th class="text-info-emphasis">FFP</th>
+                            <th>Total</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td class="fw-semibold text-start">Opening</td>
+                            <?php foreach (get_blood_groups() as $bg): ?><td><?= (int)($openSnap['groups'][$bg] ?? 0) ?></td><?php endforeach; ?>
+                            <td><?= (int)($openSnap['ffp'] ?? 0) ?></td>
+                            <td class="fw-bold"><?= (int)$openSnap['total_ready'] ?></td>
+                        </tr>
+                        <tr class="text-primary">
+                            <td class="fw-semibold text-start">In (+)</td>
+                            <?php foreach (get_blood_groups() as $bg): $iv = (int)($gm[$bg]['in'] ?? 0); ?><td><?= $iv > 0 ? '+' . $iv : '0' ?></td><?php endforeach; ?>
+                            <?php $ffpIn = (int)($gm['FFP']['in'] ?? 0); ?>
+                            <td><?= $ffpIn > 0 ? '+' . $ffpIn : '0' ?></td>
+                            <td class="fw-bold"><?= (int)$totals['bags_in'] > 0 ? '+' . (int)$totals['bags_in'] : '0' ?></td>
+                        </tr>
+                        <tr class="text-danger">
+                            <td class="fw-semibold text-start">Out (-)</td>
+                            <?php foreach (get_blood_groups() as $bg): $ov = (int)($gm[$bg]['out'] ?? 0); ?><td><?= $ov > 0 ? '-' . $ov : '0' ?></td><?php endforeach; ?>
+                            <?php $ffpOut = (int)($gm['FFP']['out'] ?? 0); ?>
+                            <td><?= $ffpOut > 0 ? '-' . $ffpOut : '0' ?></td>
+                            <td class="fw-bold"><?= (int)$totals['bags_out'] > 0 ? '-' . (int)$totals['bags_out'] : '0' ?></td>
+                        </tr>
+                        <?php if ((int)$totals['bags_discarded'] > 0): ?>
+                        <tr class="text-secondary">
+                            <td class="fw-semibold text-start">Discard (-)</td>
+                            <?php foreach (get_blood_groups() as $bg): $dv = (int)($gm[$bg]['discard'] ?? 0); ?><td><?= $dv > 0 ? '-' . $dv : '0' ?></td><?php endforeach; ?>
+                            <?php $ffpD = (int)($gm['FFP']['discard'] ?? 0); ?>
+                            <td><?= $ffpD > 0 ? '-' . $ffpD : '0' ?></td>
+                            <td class="fw-bold">-<?= (int)$totals['bags_discarded'] ?></td>
+                        </tr>
+                        <?php endif; ?>
+                        <tr class="table-success fw-bold">
+                            <td class="text-start">Ready / Close</td>
+                            <?php foreach (get_blood_groups() as $bg): ?><td><?= (int)($closeSnap['groups'][$bg] ?? 0) ?></td><?php endforeach; ?>
+                            <td><?= (int)($closeSnap['ffp'] ?? 0) ?></td>
+                            <td><?= (int)$closeSnap['total_ready'] ?></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-5">
+        <div class="bbms-card h-100">
+            <div class="bbms-card-header py-1 px-2 small fw-bold bg-light">
+                <span><i class="bi bi-box2-heart text-primary me-1"></i>Consumable Chart (Open &rarr; In / Used &rarr; Closing)</span>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-sm table-bordered align-middle mb-0 small" id="smConsTable" data-no-sort="1">
+                    <thead class="table-light"><tr><th>Item</th><th class="text-center">Open</th><th class="text-center">In (+)</th><th class="text-center">Used (-)</th><th class="text-end">Ready</th></tr></thead>
+                    <tbody>
+                        <?php if (empty($consChart)): ?>
+                        <tr><td colspan="5" class="text-center text-muted py-2">No consumable items found.</td></tr>
+                        <?php else: foreach ($consChart as $cm): ?>
+                        <tr>
+                            <td class="fw-semibold"><?= e($cm['item_name']) ?></td>
+                            <td class="text-center fw-semibold"><?= (int)$cm['open'] ?></td>
+                            <td class="text-center text-primary"><?= (int)$cm['in'] > 0 ? '+' . (int)$cm['in'] : '0' ?></td>
+                            <td class="text-center text-danger"><?= (int)$cm['used'] > 0 ? '-' . (int)$cm['used'] : '0' ?></td>
+                            <td class="text-end fw-bold"><?= (int)$cm['close'] ?> <?= e($cm['unit_label']) ?></td>
+                        </tr>
+                        <?php endforeach; endif; ?>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+
 <!-- Export / Share / Print Bar -->
 <div class="mt-3 d-flex justify-content-between align-items-center flex-wrap gap-2 bbms-no-print">
     <a href="<?= e(url('pages/staff_history.php')) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-clock-history me-1"></i>Staff Sheet History</a>
     <div class="d-flex gap-2 flex-wrap">
-        <?php $smExportSel = '#smPrintHeader, #smOpeningStrip, #smSectionLog, #smClosingStockStrip, #smSectionStock, #smSectionFinance, #smPrintSigs'; ?>
+        <?php $smExportSel = '#smPrintHeader, #smOpeningStrip, #smSectionLog, #smClosingStockStrip, #smSectionFinance, #smSectionStock, #smPrintSigs'; ?>
         <button type="button" class="btn btn-sm btn-outline-primary fw-semibold"
                 data-doc-download="1"
                 data-doc-selector="<?= e($smExportSel) ?>"
@@ -1591,8 +1630,37 @@ document.addEventListener("DOMContentLoaded", function(){
     const recIn = document.getElementById("smRecAmt");
     const dueIn = document.getElementById("smDueAmt");
     const consTitle = document.getElementById("smConsTitle");
+    const consToggleBtn = document.getElementById("smToggleConsBtn");
+    const consBox = document.getElementById("smConsBox");
+    const consChevron = document.getElementById("smConsChevron");
+    const consCountBadge = document.getElementById("smConsCountBadge");
+    const consInputs = document.querySelectorAll(".sm-cons-qty");
     const stockFields = document.querySelectorAll(".sm-stock-field");
     const payFields = document.querySelectorAll(".sm-pay-field");
+
+    function setConsOpen(open) {
+        if (!consBox) return;
+        consBox.classList.toggle("d-none", !open);
+        if (consToggleBtn) consToggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+        if (consChevron) {
+            consChevron.classList.toggle("bi-chevron-up", open);
+            consChevron.classList.toggle("bi-chevron-down", !open);
+        }
+    }
+    function refreshConsBadge() {
+        let tot = 0;
+        consInputs.forEach(function(inp){ tot += Math.max(0, parseInt(inp.value || "0", 10) || 0); });
+        if (consCountBadge) {
+            consCountBadge.textContent = tot + " selected";
+            consCountBadge.classList.toggle("d-none", tot <= 0);
+        }
+    }
+    if (consToggleBtn && consBox) {
+        consToggleBtn.addEventListener("click", function(){
+            setConsOpen(consBox.classList.contains("d-none"));
+        });
+    }
+    consInputs.forEach(function(inp){ inp.addEventListener("input", refreshConsBadge); });
 
     function syncForm() {
         const et = typeSel ? typeSel.value : "OUT";
@@ -1604,6 +1672,9 @@ document.addEventListener("DOMContentLoaded", function(){
             consTitle.innerHTML = et === "CONS_IN"
                 ? "<i class=\"bi bi-box2-heart text-primary me-1\"></i><strong>Consumables In (+):</strong>"
                 : "<i class=\"bi bi-box2-heart me-1\"></i>Consumables Used (-):";
+        }
+        if (et === "CONS_IN") {
+            setConsOpen(true);
         }
         const hideStock = (et === "DUE_REC" || et === "CONS_IN" || et === "BLEED" || et === "SEP");
         stockFields.forEach(function(el){ el.classList.toggle("d-none", hideStock); });
@@ -1722,6 +1793,22 @@ document.addEventListener("DOMContentLoaded", function(){
                 document.getElementById("smPeDesc").textContent = (btn.getAttribute("data-desc") || "") + " (" + (btn.getAttribute("data-amt") || "") + ")";
                 peModal.show();
             });
+        });
+    }
+
+    // Collapsible Stock & Consumable Charts
+    const chartsBtn = document.getElementById("smToggleChartsBtn");
+    const chartsSec = document.getElementById("smSectionStock");
+    const chartsChev = document.getElementById("smChartsChevron");
+    if (chartsBtn && chartsSec) {
+        chartsBtn.addEventListener("click", function(){
+            const isHidden = chartsSec.classList.contains("d-none");
+            chartsSec.classList.toggle("d-none", !isHidden);
+            chartsBtn.setAttribute("aria-expanded", isHidden ? "true" : "false");
+            if (chartsChev) {
+                chartsChev.classList.toggle("bi-chevron-up", isHidden);
+                chartsChev.classList.toggle("bi-chevron-down", !isHidden);
+            }
         });
     }
 

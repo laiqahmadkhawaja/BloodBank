@@ -3,7 +3,7 @@ require_once __DIR__ . '/simple_ops.php';
 $currentPage = basename($_SERVER['PHP_SELF'] ?? '');
 $ledgerMode = (string)($_GET['mode'] ?? (isset($_GET['party']) ? 'all' : 'party'));
 $lhViewParam = (string)($_GET['view'] ?? (($_GET['status'] ?? '') === 'Due' ? 'due' : 'all'));
-$shViewParam = (string)($_GET['view'] ?? (($_GET['status'] ?? '') === 'Due' ? 'due' : 'all'));
+$isManualSheetNav = in_array($currentPage, ['staff_sheet.php', 'staff_history.php'], true);
 $isPatientKhataNav = ($currentPage === 'party_ledger.php' && in_array($ledgerMode, ['patient', 'buyer'], true));
 $isPartyKhataNav = ($currentPage === 'party_ledger.php' && !$isPatientKhataNav);
 $simpleMode = is_simple_mode();
@@ -61,13 +61,9 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
                 <i class="bi bi-wallet2 text-danger"></i><span>Lab Expense (لیب خرچہ)</span>
             </a>
             <?php endif; ?>
-            <?= $navItem('staff_sheet.php', 'bi-journal-check', 'Staff Sheet (اسٹاف شیٹ)', 'dashboard.view') ?>
-            <?php if (has_perm('dashboard.view')): ?>
-            <a href="<?= e(url('pages/staff_history.php?view=due')) ?>" class="bbms-nav-link<?= ($currentPage === 'staff_history.php' && $shViewParam === 'due') ? ' active' : '' ?>">
-                <i class="bi bi-exclamation-circle text-warning"></i><span>Staff Due List (اسٹاف بقایا)</span>
-            </a>
-            <a href="<?= e(url('pages/staff_history.php?view=expenses')) ?>" class="bbms-nav-link<?= ($currentPage === 'staff_history.php' && $shViewParam === 'expenses') ? ' active' : '' ?>">
-                <i class="bi bi-wallet2 text-danger"></i><span>Staff Expense (اسٹاف خرچہ)</span>
+            <?php if (has_perm('issues.view')): ?>
+            <a href="<?= e(url('pages/staff_sheet.php')) ?>" class="bbms-nav-link<?= $isManualSheetNav ? ' active' : '' ?>">
+                <i class="bi bi-journal-check"></i><span>Manual Sheet (مینوئل شیٹ)</span>
             </a>
             <?php endif; ?>
             <?= $navItem('simple_reports.php', 'bi-bar-chart-line', 'Sales & Reports', 'reports.view') ?>
@@ -109,13 +105,9 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <div class="bbms-nav-section">Overview</div>
             <?= $navItem('dashboard.php', 'bi-speedometer2', 'Dashboard', 'dashboard.view') ?>
             <?= $navItem('barcode_scanner.php', 'bi-upc-scan', 'Barcode Scanner', 'inventory.view') ?>
-            <?= $navItem('staff_sheet.php', 'bi-journal-check', 'Staff Sheet (اسٹاف شیٹ)', 'dashboard.view') ?>
-            <?php if (has_perm('dashboard.view')): ?>
-            <a href="<?= e(url('pages/staff_history.php?view=due')) ?>" class="bbms-nav-link<?= ($currentPage === 'staff_history.php' && $shViewParam === 'due') ? ' active' : '' ?>">
-                <i class="bi bi-exclamation-circle text-warning"></i><span>Staff Due List (اسٹاف بقایا)</span>
-            </a>
-            <a href="<?= e(url('pages/staff_history.php?view=expenses')) ?>" class="bbms-nav-link<?= ($currentPage === 'staff_history.php' && $shViewParam === 'expenses') ? ' active' : '' ?>">
-                <i class="bi bi-wallet2 text-danger"></i><span>Staff Expense (اسٹاف خرچہ)</span>
+            <?php if (has_perm('issues.view')): ?>
+            <a href="<?= e(url('pages/staff_sheet.php')) ?>" class="bbms-nav-link<?= $isManualSheetNav ? ' active' : '' ?>">
+                <i class="bi bi-journal-check"></i><span>Manual Sheet (مینوئل شیٹ)</span>
             </a>
             <?php endif; ?>
 
@@ -141,13 +133,9 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
                 <i class="bi bi-wallet2 text-danger"></i><span>Lab Expense (لیب خرچہ)</span>
             </a>
             <?php endif; ?>
-            <?= $navItem('staff_sheet.php', 'bi-journal-check', 'Staff Sheet (اسٹاف شیٹ)', 'dashboard.view') ?>
-            <?php if (has_perm('dashboard.view')): ?>
-            <a href="<?= e(url('pages/staff_history.php?view=due')) ?>" class="bbms-nav-link<?= ($currentPage === 'staff_history.php' && $shViewParam === 'due') ? ' active' : '' ?>">
-                <i class="bi bi-exclamation-circle text-warning"></i><span>Staff Due List (اسٹاف بقایا)</span>
-            </a>
-            <a href="<?= e(url('pages/staff_history.php?view=expenses')) ?>" class="bbms-nav-link<?= ($currentPage === 'staff_history.php' && $shViewParam === 'expenses') ? ' active' : '' ?>">
-                <i class="bi bi-wallet2 text-danger"></i><span>Staff Expense (اسٹاف خرچہ)</span>
+            <?php if (has_perm('issues.view')): ?>
+            <a href="<?= e(url('pages/staff_sheet.php')) ?>" class="bbms-nav-link<?= $isManualSheetNav ? ' active' : '' ?>">
+                <i class="bi bi-journal-check"></i><span>Manual Sheet (مینوئل شیٹ)</span>
             </a>
             <?php endif; ?>
             <?= $navItem('components.php', 'bi-layers', 'Component Processing', 'components.view') ?>
