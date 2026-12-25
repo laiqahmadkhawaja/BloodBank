@@ -7404,6 +7404,367 @@ function bbms_get_party_complete_activity_history(string $partyName, int $hospit
     return array_slice($events, 0, 120);
 }
 
+/**
+ * ============================================================================
+ * STAFF MANUAL WORKING SHEET (100% ISOLATED SANDBOX / NO MAIN ERP WRITES)
+ * ============================================================================
+ */
+
+function bbms_staff_sheet_ensure(): void
+{
+    static $done = false;
+    if ($done) {
+        return;
+    }
+    $done = true;
+
+    db_exec(
+        "CREATE TABLE IF NOT EXISTS `staff_manual_sheets` (
+            `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            `sheet_date` DATE NOT NULL,
+            `opening_cash` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+            `opening_stock_json` LONGTEXT DEFAULT NULL,
+            `opening_cons_json` LONGTEXT DEFAULT NULL,
+            `notes` VARCHAR(255) NOT NULL DEFAULT '',
+            `is_locked` TINYINT(1) NOT NULL DEFAULT 0,
+            `locked_by` VARCHAR(120) DEFAULT NULL,
+            `locked_at` DATETIME DEFAULT NULL,
+            `created_by` INT UNSIGNED DEFAULT NULL,
+            `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (`id`),
+            UNIQUE KEY `uq_sms_date` (`sheet_date`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+    );
+
+    db_exec(
+        "CREATE TABLE IF NOT EXISTS `staff_manual_entries` (
+            `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            `sheet_date` DATE NOT NULL,
+            `entry_datetime` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            `slip_no` VARCHAR(40) NOT NULL,
+            `entry_type` ENUM('OUT','IN','BLEED','DISC','DUE_REC','SEP','CONS_IN') NOT NULL DEFAULT 'OUT',
+            `party_name` VARCHAR(160) NOT NULL,
+            `hospital_ref` VARCHAR(160) NOT NULL DEFAULT '',
+            `blood_group` VARCHAR(16) NOT NULL DEFAULT '',
+            `component` VARCHAR(40) NOT NULL DEFAULT 'WB',
+            `bag_no` VARCHAR(120) NOT NULL DEFAULT '',
+            `qty` INT NOT NULL DEFAULT 1,
+            `consumables_json` TEXT DEFAULT NULL,
+            `consumables_text` VARCHAR(255) NOT NULL DEFAULT '',
+            `payment_status` ENUM('Paid','Online','Due','Partial') NOT NULL DEFAULT 'Paid',
+            `billed_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+            `received_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+            `due_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+            `cash_out_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+            `notes` VARCHAR(255) NOT NULL DEFAULT '',
+            `created_by` INT UNSIGNED DEFAULT NULL,
+            `is_deleted` TINYINT(1) NOT NULL DEFAULT 0,
+            `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (`id`),
+            KEY `idx_sme_date` (`sheet_date`, `is_deleted`),
+            KEY `idx_sme_type` (`entry_type`, `is_deleted`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+    );
+
+    $etCol = db_fetch_one("SHOW COLUMNS FROM `staff_manual_entries` LIKE 'entry_type'");
+    if ($etCol && stripos((string)($etCol['Type'] ?? ''), 'BLEED') === false) {
+        db_exec("ALTER TABLE `staff_manual_entries` MODIFY COLUMN `entry_type` ENUM('OUT','IN','BLEED','DISC','DUE_REC','SEP','CONS_IN') NOT NULL DEFAULT 'OUT'");
+    }
+
+    db_exec(
+        "CREATE TABLE IF NOT EXISTS `staff_manual_expenses` (
+            `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            `expense_date` DATE NOT NULL,
+            `expense_datetime` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            `description` VARCHAR(220) NOT NULL,
+            `amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+            `payment_status` ENUM('Paid','Online','Due','Settled') NOT NULL DEFAULT 'Paid',
+            `created_by` INT UNSIGNED DEFAULT NULL,
+            `is_deleted` TINYINT(1) NOT NULL DEFAULT 0,
+            `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (`id`),
+            KEY `idx_smx_date` (`expense_date`, `is_deleted`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+    );
+}
+
+/**
+ * Read-only capture of live consumable items for Staff Sheet Opening snapshot.
+ */
+function bbms_staff_capture_live_consumables_open(): array
+{
+    $items = bbms_get_consumables();
+    $out = [];
+    foreach ($items as $ci) {
+        $out[] = [
+            'id' => (int)$ci['id'],
+            'item_name' => (string)$ci['item_name'],
+            'unit_label' => (string)($ci['unit_label'] ?? 'Pcs'),
+            'open' => (int)($ci['quantity'] ?? 0),
+        ];
+    }
+    return $out;
+}
+
+/**
+ * Get or initialize a Staff Manual Sheet for a date (strictly read-only from main DB).
+ */
+function bbms_staff_get_or_init_sheet(string $dateYmd, ?int $uid = null, bool $forceSyncLive = false): array
+{
+    bbms_staff_sheet_ensure();
+    $row = db_fetch_one("SELECT * FROM staff_manual_sheets WHERE sheet_date = ? LIMIT 1", [$dateYmd], 's');
+    if ($row && !$forceSyncLive) {
+        return $row;
+    }
+
+    $liveStock = bbms_get_current_stock_snapshot();
+    $openStock = [
+        'groups' => [],
+        'ffp' => (int)($liveStock['ffp'] ?? 0),
+        'total_ready' => 0,
+    ];
+    $tot = 0;
+    foreach (get_blood_groups() as $bg) {
+        $cnt = (int)($liveStock['groups'][$bg] ?? 0);
+        $openStock['groups'][$bg] = $cnt;
+        $tot += $cnt;
+    }
+    $openStock['total_ready'] = $tot + $openStock['ffp'];
+    $openCons = bbms_staff_capture_live_consumables_open();
+
+    $stockJson = json_encode($openStock, JSON_UNESCAPED_UNICODE);
+    $consJson = json_encode($openCons, JSON_UNESCAPED_UNICODE);
+
+    if ($row) {
+        db_exec(
+            "UPDATE staff_manual_sheets SET opening_stock_json = ?, opening_cons_json = ? WHERE id = ?",
+            [$stockJson, $consJson, (int)$row['id']],
+            'ssi'
+        );
+    } else {
+        db_exec(
+            "INSERT INTO staff_manual_sheets (sheet_date, opening_cash, opening_stock_json, opening_cons_json, created_by)
+             VALUES (?, 0.00, ?, ?, ?)",
+            [$dateYmd, $stockJson, $consJson, $uid]
+        );
+    }
+
+    return db_fetch_one("SELECT * FROM staff_manual_sheets WHERE sheet_date = ? LIMIT 1", [$dateYmd], 's') ?: [];
+}
+
+/**
+ * Compute full Staff Manual Sheet summary, Stock Chart, Consumable Chart, and Finance Reconciliation.
+ */
+function bbms_staff_get_summary(string $dateYmd, ?int $uid = null): array
+{
+    $sheet = bbms_staff_get_or_init_sheet($dateYmd, $uid, false);
+
+    $openRaw = json_decode((string)($sheet['opening_stock_json'] ?? ''), true) ?: [];
+    $openSnap = ['groups' => [], 'ffp' => (int)($openRaw['ffp'] ?? 0), 'total_ready' => 0];
+    $gm = [];
+    foreach (get_blood_groups() as $bg) {
+        $openSnap['groups'][$bg] = (int)($openRaw['groups'][$bg] ?? 0);
+        $openSnap['total_ready'] += $openSnap['groups'][$bg];
+        $gm[$bg] = ['in' => 0, 'out' => 0, 'discard' => 0];
+    }
+    $openSnap['total_ready'] += $openSnap['ffp'];
+    $gm['FFP'] = ['in' => 0, 'out' => 0, 'discard' => 0];
+
+    $openConsArr = json_decode((string)($sheet['opening_cons_json'] ?? ''), true) ?: [];
+    $consChart = [];
+    foreach ($openConsArr as $oc) {
+        $cid = (int)($oc['id'] ?? 0);
+        if ($cid <= 0) {
+            continue;
+        }
+        $consChart[$cid] = [
+            'id' => $cid,
+            'item_name' => (string)($oc['item_name'] ?? ('Item #' . $cid)),
+            'unit_label' => (string)($oc['unit_label'] ?? 'Pcs'),
+            'open' => (int)($oc['open'] ?? 0),
+            'in' => 0,
+            'used' => 0,
+            'close' => (int)($oc['open'] ?? 0),
+        ];
+    }
+
+    $entries = db_fetch_all(
+        "SELECT sme.*, COALESCE(NULLIF(u.full_name, ''), u.username, 'Staff') AS staff_name
+         FROM staff_manual_entries sme
+         LEFT JOIN users u ON u.id = sme.created_by
+         WHERE sme.is_deleted = 0 AND sme.sheet_date = ?
+         ORDER BY sme.id ASC",
+        [$dateYmd],
+        's'
+    );
+
+    $expenses = db_fetch_all(
+        "SELECT smx.*, COALESCE(NULLIF(u.full_name, ''), u.username, 'Staff') AS staff_name
+         FROM staff_manual_expenses smx
+         LEFT JOIN users u ON u.id = smx.created_by
+         WHERE smx.is_deleted = 0 AND smx.expense_date = ?
+         ORDER BY smx.id ASC",
+        [$dateYmd],
+        's'
+    );
+
+    $totals = [
+        'opening_cash' => round((float)($sheet['opening_cash'] ?? 0), 2),
+        'entry_count' => count($entries),
+        'bags_in' => 0,
+        'bags_out' => 0,
+        'bags_discarded' => 0,
+        'ffp_sep' => 0,
+        'sales_billed' => 0.0,
+        'sale_cash_in' => 0.0,
+        'sale_online_in' => 0.0,
+        'due_received' => 0.0,
+        'due_received_cash' => 0.0,
+        'due_received_online' => 0.0,
+        'cash_in' => 0.0,
+        'online_in' => 0.0,
+        'receivable_due' => 0.0,
+        'entry_cash_out' => 0.0,
+        'expense_paid' => 0.0,
+        'expense_online' => 0.0,
+        'expense_due' => 0.0,
+        'expense_total' => 0.0,
+        'total_cash_out' => 0.0,
+        'final_cash' => 0.0,
+        'net_online' => 0.0,
+    ];
+
+    foreach ($entries as $e) {
+        $etype = (string)($e['entry_type'] ?? 'OUT');
+        $qty = max(0, (int)($e['qty'] ?? 0));
+        $bg = trim((string)($e['blood_group'] ?? ''));
+        $comp = trim((string)($e['component'] ?? 'WB'));
+        $bucket = ($comp === 'FFP' || strtoupper($bg) === 'FFP') ? 'FFP' : $bg;
+
+        if ($etype === 'OUT' && isset($gm[$bucket])) {
+            $gm[$bucket]['out'] += $qty;
+            $totals['bags_out'] += $qty;
+        } elseif ($etype === 'IN' && isset($gm[$bucket])) {
+            $gm[$bucket]['in'] += $qty;
+            $totals['bags_in'] += $qty;
+        } elseif ($etype === 'DISC' && isset($gm[$bucket])) {
+            $gm[$bucket]['discard'] += $qty;
+            $totals['bags_discarded'] += $qty;
+        }
+        // BLEED, SEP, DUE_REC, and CONS_IN do not add or subtract ready blood stock.
+
+        $cMap = json_decode((string)($e['consumables_json'] ?? ''), true);
+        if (is_array($cMap)) {
+            foreach ($cMap as $cidRaw => $cQtyRaw) {
+                $cid = (int)$cidRaw;
+                $cq = max(0, (int)$cQtyRaw);
+                if ($cid <= 0 || $cq <= 0) {
+                    continue;
+                }
+                if (!isset($consChart[$cid])) {
+                    $cItemRow = db_fetch_one("SELECT item_name, unit_label FROM consumable_items WHERE id = ? LIMIT 1", [$cid], 'i');
+                    $consChart[$cid] = [
+                        'id' => $cid,
+                        'item_name' => (string)($cItemRow['item_name'] ?? ('Item #' . $cid)),
+                        'unit_label' => (string)($cItemRow['unit_label'] ?? 'Pcs'),
+                        'open' => 0,
+                        'in' => 0,
+                        'used' => 0,
+                        'close' => 0,
+                    ];
+                }
+                if ($etype === 'CONS_IN') {
+                    $consChart[$cid]['in'] += $cq;
+                } else {
+                    $consChart[$cid]['used'] += $cq;
+                }
+            }
+        }
+
+        $billed = (float)($e['billed_amount'] ?? 0);
+        $rec = (float)($e['received_amount'] ?? 0);
+        $due = (float)($e['due_amount'] ?? 0);
+        $cOut = (float)($e['cash_out_amount'] ?? 0);
+        $payStat = (string)($e['payment_status'] ?? 'Paid');
+
+        if ($etype === 'DUE_REC') {
+            $totals['due_received'] += $rec;
+            if ($payStat === 'Online') {
+                $totals['due_received_online'] += $rec;
+            } else {
+                $totals['due_received_cash'] += $rec;
+            }
+        } else {
+            $totals['sales_billed'] += $billed;
+            if ($payStat === 'Online') {
+                $totals['sale_online_in'] += $rec;
+            } else {
+                $totals['sale_cash_in'] += $rec;
+            }
+        }
+        $totals['receivable_due'] += $due;
+        $totals['entry_cash_out'] += $cOut;
+    }
+
+    $closeSnap = ['groups' => [], 'ffp' => 0, 'total_ready' => 0];
+    foreach (get_blood_groups() as $bg) {
+        $val = (int)$openSnap['groups'][$bg] + (int)$gm[$bg]['in'] - (int)$gm[$bg]['out'] - (int)$gm[$bg]['discard'];
+        $closeSnap['groups'][$bg] = $val;
+        $closeSnap['total_ready'] += $val;
+    }
+    $closeFfp = (int)$openSnap['ffp'] + (int)$gm['FFP']['in'] - (int)$gm['FFP']['out'] - (int)$gm['FFP']['discard'];
+    $closeSnap['ffp'] = $closeFfp;
+    $closeSnap['total_ready'] += $closeFfp;
+
+    foreach ($consChart as &$cm) {
+        $cm['close'] = (int)$cm['open'] + (int)$cm['in'] - (int)$cm['used'];
+    }
+    unset($cm);
+
+    foreach ($expenses as $ex) {
+        $exStat = (string)($ex['payment_status'] ?? 'Paid');
+        if ($exStat === 'Settled') {
+            continue;
+        }
+        $amt = (float)$ex['amount'];
+        $totals['expense_total'] += $amt;
+        if ($exStat === 'Due') {
+            $totals['expense_due'] += $amt;
+        } elseif ($exStat === 'Online') {
+            $totals['expense_online'] += $amt;
+        } else {
+            $totals['expense_paid'] += $amt;
+        }
+    }
+
+    $totals['cash_in'] = round($totals['sale_cash_in'] + $totals['due_received_cash'], 2);
+    $totals['online_in'] = round($totals['sale_online_in'] + $totals['due_received_online'], 2);
+    $totals['total_cash_out'] = round($totals['entry_cash_out'] + $totals['expense_paid'], 2);
+    $totals['final_cash'] = round($totals['opening_cash'] + $totals['cash_in'] - $totals['total_cash_out'], 2);
+    $totals['net_online'] = round($totals['online_in'] - $totals['expense_online'], 2);
+
+    $maxSlip = db_fetch_one(
+        "SELECT MAX(CAST(slip_no AS UNSIGNED)) AS max_num
+         FROM staff_manual_entries
+         WHERE is_deleted = 0 AND sheet_date = ?",
+        [$dateYmd],
+        's'
+    );
+    $nextSlip = (string)(((int)($maxSlip['max_num'] ?? 0)) + 1);
+
+    return [
+        'sheet' => $sheet,
+        'open_snap' => $openSnap,
+        'close_snap' => $closeSnap,
+        'group_movement' => $gm,
+        'cons_chart' => array_values($consChart),
+        'entries' => $entries,
+        'expenses' => $expenses,
+        'totals' => $totals,
+        'next_slip_no' => $nextSlip,
+    ];
+}
+
 
 
 
