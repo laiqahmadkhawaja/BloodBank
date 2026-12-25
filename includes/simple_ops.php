@@ -2335,6 +2335,7 @@ function bbms_ensure_issue_report_patient_columns(): void
         'report_patient_name' => "VARCHAR(150) NULL DEFAULT NULL",
         'report_patient_age_sex' => "VARCHAR(40) NULL DEFAULT NULL",
         'report_patient_bg' => "VARCHAR(15) NULL DEFAULT NULL",
+        'report_hospital_name' => "VARCHAR(150) NULL DEFAULT NULL",
         'report_crossmatch' => "VARCHAR(80) NULL DEFAULT NULL",
     ];
     foreach ($defs as $c => $sqlType) {
@@ -2342,6 +2343,112 @@ function bbms_ensure_issue_report_patient_columns(): void
             db()->query("ALTER TABLE `blood_issues` ADD COLUMN `{$c}` {$sqlType}");
         }
     }
+}
+
+/**
+ * Resolve optional separate Billing Party Khata (e.g. Jinnah B.B) while keeping actual Patient & Admitted Hospital for Cross-Match Report.
+ */
+function bbms_resolve_bill_party_context(
+    array $post,
+    int $reportHospitalId,
+    string $reportPatientName,
+    string $reportAgeSex,
+    string $reportPatientBg,
+    int $uid
+): array {
+    $billRaw = trim((string)($post['bill_party_hospital_id'] ?? '0'));
+    $customBillName = trim((string)($post['custom_bill_party_name'] ?? ''));
+    $billHospitalId = 0;
+    if ($billRaw === '__custom__' && $customBillName !== '') {
+        $billHospitalId = bbms_get_or_create_custom_hospital($customBillName);
+    } elseif ($billRaw !== '' && $billRaw !== '0' && ctype_digit($billRaw) && (int)$billRaw > 0) {
+        $billHospitalId = (int)$billRaw;
+    }
+    if ($billHospitalId <= 0) {
+        return ['has_bill_party' => false];
+    }
+    $billHosp = db_fetch_one("SELECT id, hospital_name FROM hospitals WHERE id = ? AND is_deleted = 0", [$billHospitalId], 'i');
+    if (!$billHosp) {
+        throw new RuntimeException('Please select a valid Bill To / Party Khata account.');
+    }
+    $repHospName = trim((string)(db_fetch_val("SELECT hospital_name FROM hospitals WHERE id = ? LIMIT 1", [$reportHospitalId], 'i') ?: ''));
+    $billPatientId = bbms_get_or_create_hospital_account_patient($billHospitalId, $reportPatientBg, $uid);
+    return [
+        'has_bill_party' => true,
+        'bill_hospital_id' => $billHospitalId,
+        'bill_hospital_name' => (string)$billHosp['hospital_name'],
+        'bill_patient_id' => $billPatientId,
+        'report_patient_name' => $reportPatientName,
+        'report_patient_age_sex' => $reportAgeSex,
+        'report_patient_bg' => $reportPatientBg,
+        'report_hospital_name' => $repHospName,
+        'khata_ref_note' => 'Patient: ' . $reportPatientName . ($repHospName !== '' ? ' (' . $repHospName . ')' : ''),
+    ];
+}
+
+/**
+ * Return ABO/Rh recipient -> allowed donor blood groups map from Settings lookup.
+ */
+function bbms_compatibility_map(): array
+{
+    static $cache = null;
+    if ($cache !== null) {
+        return $cache;
+    }
+    $map = [];
+    foreach (get_lookups('blood_group') as $r) {
+        $code = strtoupper(trim((string)($r['item_code'] ?? '')));
+        if ($code === '') {
+            continue;
+        }
+        $allowed = $r['meta']['compatible_donor_groups'] ?? [$code];
+        $map[$code] = array_values(array_unique(array_map(fn($x) => strtoupper(trim((string)$x)), (array)$allowed)));
+    }
+    $cache = $map;
+    return $cache;
+}
+
+/**
+ * Enforce blood group compatibility between recipient patient and donor/blood unit.
+ */
+function bbms_assert_blood_compatibility(string $patientBg, string $donorBg, string $contextLabel = 'Donor / Unit'): void
+{
+    $pBg = strtoupper(trim($patientBg));
+    $dBg = strtoupper(trim($donorBg));
+    if ($pBg === '' || $pBg === 'FFP' || $dBg === '' || $dBg === 'FFP') {
+        return;
+    }
+    $map = bbms_compatibility_map();
+    $allowed = $map[$pBg] ?? get_compatible_donor_groups($pBg);
+    $allowedNorm = array_map(fn($x) => strtoupper(trim((string)$x)), $allowed);
+    if (!in_array($dBg, $allowedNorm, true)) {
+        $allowedDisp = implode(', ', array_map('format_blood_group', $allowedNorm));
+        throw new RuntimeException(
+            'Incompatible Blood Group! Patient (' . format_blood_group($pBg) . ') cannot receive '
+            . $contextLabel . ' (' . format_blood_group($dBg) . '). Compatible groups: ' . $allowedDisp . '.'
+        );
+    }
+}
+
+function bbms_apply_bill_party_to_issue(int $issueId, array $ctx): void
+{
+    if (empty($ctx['has_bill_party']) || $issueId <= 0) {
+        return;
+    }
+    bbms_ensure_issue_report_patient_columns();
+    db_exec(
+        "UPDATE blood_issues
+         SET report_patient_name = ?, report_patient_age_sex = ?, report_patient_bg = ?, report_hospital_name = ?
+         WHERE id = ?",
+        [
+            (string)($ctx['report_patient_name'] ?? ''),
+            (string)($ctx['report_patient_age_sex'] ?? ''),
+            (string)($ctx['report_patient_bg'] ?? ''),
+            (string)($ctx['report_hospital_name'] ?? ''),
+            $issueId,
+        ],
+        'ssssi'
+    );
 }
 
 function bbms_save_issue_donor_override(int $issueId, int $unitId, array $data): void
@@ -2693,6 +2800,16 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
             }
         }
 
+        $patientAge = isset($patientAge) ? $patientAge : 0;
+        $patientGender = isset($patientGender) ? $patientGender : 'Male';
+        $repAgeSexStr = ($patientAge > 0) ? ($patientAge . ' Y / ' . $patientGender) : $patientGender;
+        $bpCtx = bbms_resolve_bill_party_context($post, $hospitalId, $patientName, $repAgeSexStr, $patientBg, $uid);
+        if (!empty($bpCtx['has_bill_party'])) {
+            $hospitalId = (int)$bpCtx['bill_hospital_id'];
+            $patientId = (int)$bpCtx['bill_patient_id'];
+            $notes = trim($notes . ($notes !== '' ? ' | ' : '') . $bpCtx['khata_ref_note']);
+        }
+
         $qty = count($selectedUnits);
         $xmLabel = $crossmatchMode === 'without' ? 'Without Cross Match' : 'Cross Match Compatible';
         if ($linkedReqRow) {
@@ -2732,8 +2849,10 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
              VALUES (?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, 'Insulated Cold Box (2-6C)', 'Issued', ?, ?, ?, 0)",
             [$issueCode, $voucherNo, $reqId, $patientId, $hospitalId, $uid, $receiverName, ($receiverPhone !== '' ? $receiverPhone : null), ($receiverRelation !== '' ? $receiverRelation : null), $notes, $refBy, $shareAmt]
         );
+        bbms_apply_bill_party_to_issue($issueId, $bpCtx);
 
         $xmHours = max(1, (int)setting('crossmatch_validity_hours', 72));
+        $isBulkOrder = ($patientMode === 'bulk_sale') || ($patientMode === 'existing' && str_starts_with($existingPartyRaw, 'H:'));
         $donorNameOv = $post['donor_name_override'] ?? [];
         $donorAgeSexOv = $post['donor_age_sex_override'] ?? [];
         $donorAgeOv = $post['donor_age_override'] ?? [];
@@ -2742,6 +2861,18 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
         $bagNoOv = $post['bag_no_override'] ?? [];
         $compOv = $post['component_override'] ?? [];
         $volMlOv = $post['volume_ml_override'] ?? [];
+
+        if (!$isBulkOrder || !empty($bpCtx['has_bill_party'])) {
+            $compatPatBg = !empty($bpCtx['has_bill_party']) ? (string)$bpCtx['report_patient_bg'] : $patientBg;
+            foreach ($selectedUnits as $idxCompat => $uCompat) {
+                $uidCompat = (int)$uCompat['id'];
+                $ovBgCompat = trim((string)($donorBgOv[$uidCompat] ?? ''));
+                $effCompatBg = ($ovBgCompat !== '' && (in_array($ovBgCompat, $bloodGroups, true) || $ovBgCompat === 'FFP'))
+                    ? $ovBgCompat
+                    : (string)($uCompat['confirmed_blood_group'] ?: $uCompat['initial_blood_group']);
+                bbms_assert_blood_compatibility($compatPatBg, $effCompatBg, 'Unit #' . ($idxCompat + 1));
+            }
+        }
 
         foreach ($selectedUnits as &$u) {
             $uidKey = (int)$u['id'];
@@ -5779,6 +5910,10 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
     db_begin();
     try {
         $hospitalId = bbms_resolve_direct_donor_hospital($post);
+        $billPartyRawPre = trim((string)($post['bill_party_hospital_id'] ?? '0'));
+        $customBillPartyPre = trim((string)($post['custom_bill_party_name'] ?? ''));
+        $willUseBillParty = ($billPartyRawPre === '__custom__' && $customBillPartyPre !== '') || ($billPartyRawPre !== '' && $billPartyRawPre !== '0' && ctype_digit($billPartyRawPre) && (int)$billPartyRawPre > 0);
+        $reportAgeSex = '';
 
         if ($patientMode === 'existing') {
             if (str_starts_with($existingPartyRaw, 'H:')) {
@@ -5805,14 +5940,50 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
                 $patientId = (int)$pat['id'];
                 $patientName = (string)$pat['full_name'];
                 $patientBg = (string)$pat['blood_group'];
+                $reportAgeSex = (!empty($pat['age_years']) && (int)$pat['age_years'] > 0)
+                    ? ((int)$pat['age_years'] . ' Y / ' . ($pat['gender'] ?: 'Male'))
+                    : (string)($pat['gender'] ?: 'Male');
             }
+        } elseif ($willUseBillParty) {
+            $patientName = trim((string)($post['new_patient_name'] ?? ''));
+            if ($patientName === '') {
+                throw new RuntimeException('Please enter Patient Full Name.');
+            }
+            $patientBg = trim((string)($post['new_patient_blood_group'] ?? ''));
+            if (!in_array($patientBg, $bloodGroups, true)) {
+                throw new RuntimeException('Please select Patient Blood Group.');
+            }
+            $pGenderTmp = in_array($post['new_patient_gender'] ?? '', ['Male', 'Female', 'Other'], true)
+                ? $post['new_patient_gender']
+                : 'Male';
+            $pAgeRaw = trim((string)($post['new_patient_age'] ?? ''));
+            $reportAgeSex = ($pAgeRaw !== '' && is_numeric($pAgeRaw) && (int)$pAgeRaw > 0)
+                ? ((int)$pAgeRaw . ' Y / ' . $pGenderTmp)
+                : $pGenderTmp;
+            $patientId = 0;
         } else {
             $savedPat = bbms_save_or_link_direct_patient($post, $hospitalId, $uid, $bloodGroups, $receiverPhone);
             $patientId = (int)$savedPat['id'];
             $patientName = (string)$savedPat['full_name'];
             $patientBg = (string)$savedPat['blood_group'];
+            $reportAgeSex = (!empty($savedPat['age_years']) && (int)$savedPat['age_years'] > 0)
+                ? ((int)$savedPat['age_years'] . ' Y / ' . ($savedPat['gender'] ?: 'Male'))
+                : (string)($savedPat['gender'] ?: 'Male');
         }
         $receiverName = trim((string)($post['received_by'] ?? '')) ?: $patientName;
+
+        $bpCtx = bbms_resolve_bill_party_context($post, $hospitalId, $patientName, $reportAgeSex, $patientBg, $uid);
+        $isPureHospDirect = ($patientMode === 'existing' && str_starts_with($existingPartyRaw, 'H:') && empty($bpCtx['has_bill_party']));
+        if (!$isPureHospDirect) {
+            foreach ($donorSpecs as $dIdxCompat => $specCompat) {
+                bbms_assert_blood_compatibility($patientBg, $specCompat['donor_bg'], 'Donor #' . ($dIdxCompat + 1));
+            }
+        }
+        if (!empty($bpCtx['has_bill_party'])) {
+            $hospitalId = (int)$bpCtx['bill_hospital_id'];
+            $patientId = (int)$bpCtx['bill_patient_id'];
+            $notes = trim($notes . ($notes !== '' ? ' | ' : '') . $bpCtx['khata_ref_note']);
+        }
 
         $allocateBarcode = function (string $alias, int $bagIdx, string $status, string $srcBag, bool &$usedSrcFirst) use ($keepBagNumbers): string {
             if ($status === 'Available' && !empty($keepBagNumbers[$alias])) {
@@ -6002,6 +6173,7 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Direct Replacement Bleed', 'Issued', ?)",
             [$issueCode, $voucherNo, $reqId, $patientId, $hospitalId, $issueDt, $uid, $receiverName, ($receiverPhone !== '' ? $receiverPhone : null), ($receiverRelation !== '' ? $receiverRelation : null), $notes]
         );
+        bbms_apply_bill_party_to_issue($issueId, $bpCtx);
 
         $xmHours = max(1, (int)setting('crossmatch_validity_hours', 72));
         $ovCompMap = ['WB' => 'F.W.B', 'PCV' => 'PCV', 'FFP' => 'FFP', 'PLT' => 'PLT'];

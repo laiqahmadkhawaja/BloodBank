@@ -71,6 +71,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'save_
 
         db_begin();
         try {
+            foreach ($items as $uIdxC => $uIt) {
+                $uId = (int)$uIt['blood_unit_id'];
+                $uBgVal = trim((string)($uBgs[$uId] ?? $uIt['blood_group']));
+                bbms_assert_blood_compatibility($ptBg, $uBgVal, 'Unit #' . ($uIdxC + 1));
+            }
             db_exec(
                 "UPDATE blood_issues
                  SET report_patient_name = ?, report_patient_age_sex = ?, report_patient_bg = ?, report_crossmatch = ?,
@@ -181,6 +186,7 @@ $showPartySetupForm = $hasMissingPatientDetails || ($isBulkPartyIssue && $hasMis
 
 $repPatientName = trim((string)($issue['report_patient_name'] ?? '')) ?: (string)$issue['patient_name'];
 $repPatientBg = trim((string)($issue['report_patient_bg'] ?? '')) ?: (string)$issue['patient_bg'];
+$repHospitalName = trim((string)($issue['report_hospital_name'] ?? '')) ?: (string)$issue['hospital_name'];
 $repCrossMatch = trim((string)($issue['report_crossmatch'] ?? '')) ?: (string)($issue['special_requirements'] ?: 'Cross Match Compatible');
 
 $splitBg = function (?string $bg): array {
@@ -865,7 +871,7 @@ $waRepLines = [
     $reportTitle . ' (' . $issue['issue_code'] . ')',
     'Date: ' . format_datetime($issue['issue_datetime']),
     'Patient: ' . $repPatientName . ' (' . $patAgeSexPrint . ') | Group: ' . $formatShortBg($repPatientBg),
-    'Hospital: ' . $issue['hospital_name'],
+    'Hospital: ' . $repHospitalName,
     'Cross Match: ' . $repCrossMatch,
     '--- Units Issued (' . count($items) . ') ---',
 ];
@@ -972,7 +978,7 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
             <span><i class="bi bi-clipboard2-pulse me-2"></i>Complete Patient &amp; Donor Details for Cross Match Report (رپورٹ کے لیے مریض و ڈونر کی تفصیلات)</span>
             <span class="badge bg-light text-dark"><?= e($issue['voucher_number'] ?: $issue['issue_code']) ?></span>
         </div>
-        <form method="post" class="p-3 small">
+        <form method="post" class="p-3 small" id="partyReportSetupForm">
             <?= csrf_field() ?>
             <input type="hidden" name="action" value="save_report_party_details">
             <input type="hidden" name="issue_id" value="<?= $issueId ?>">
@@ -1098,11 +1104,12 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
             </div>
             <?php endforeach; ?>
 
+            <div class="alert alert-danger py-2 px-3 small fw-semibold d-none mt-2 mb-0" id="irCompatWarn"></div>
             <div class="d-flex justify-content-end gap-2 mt-3">
                 <?php if (!$hasMissingPatientDetails && !($isBulkPartyIssue && $hasMissingUnitDetails)): ?>
                 <a href="<?= e(url('pages/issue_report.php?id=' . $issueId . ($reqView !== '' ? '&view=' . urlencode($reqView) : ''))) ?>" class="btn btn-sm btn-outline-secondary">Cancel</a>
                 <?php endif; ?>
-                <button type="submit" class="btn btn-sm btn-blood fw-semibold px-4"><i class="bi bi-check2-circle me-1"></i>Save &amp; Open Cross Match Report</button>
+                <button type="submit" id="irSaveBtn" class="btn btn-sm btn-blood fw-semibold px-4"><i class="bi bi-check2-circle me-1"></i>Save &amp; Open Cross Match Report</button>
             </div>
         </form>
     </div>
@@ -1149,7 +1156,7 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
             <div><strong>Age / Sex:</strong> <?= e($patAgeSexPrint) ?></div>
             <div><strong>Patient B. Group:</strong> <?= e($formatShortBg($repPatientBg)) ?></div>
             <div><strong>Patient Code:</strong> <?= e($issue['patient_code'] ?: '—') ?></div>
-            <div><strong>Hospital / Facility:</strong> <?= e($issue['hospital_name'] ?: $centerTitle) ?></div>
+            <div><strong>Hospital / Facility:</strong> <?= e($repHospitalName ?: $centerTitle) ?></div>
             <div><strong>Physician:</strong> <?= e($issue['doctor_name'] ?: 'Attending Physician') ?></div>
             <div><strong>Diagnosis / Indication:</strong> <?= e($issue['diagnosis'] === 'Hospital Account' ? 'Blood Transfusion' : ($issue['diagnosis'] ?: 'Blood Transfusion')) ?></div>
             <div><strong>Cross Match:</strong> <?= e($repCrossMatch) ?></div>
@@ -1213,7 +1220,7 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
                 </div>
                 <div class="consent-urdu-item">
                     <span class="consent-urdu-num" dir="ltr">2.</span>
-                    <span class="consent-urdu-text">ہمارے مریض کو <strong><?= e($issue['hospital_name'] ?: $centerTitle) ?></strong> میں خون کی بوتل لگائی جا رہی ہے؛ ہمیں اس کے تمام فوائد، ممکنہ خطرات و خدشات اور ری ایکشن (مثلاً بخار، کپکپی، خارش، سانس میں دشواری یا بلڈ پریشر کی تبدیلی وغیرہ) کے بارے میں اردو زبان میں مکمل طور پر سمجھا دیا گیا ہے۔</span>
+                    <span class="consent-urdu-text">ہمارے مریض کو <strong><?= e($repHospitalName ?: $centerTitle) ?></strong> میں خون کی بوتل لگائی جا رہی ہے؛ ہمیں اس کے تمام فوائد، ممکنہ خطرات و خدشات اور ری ایکشن (مثلاً بخار، کپکپی، خارش، سانس میں دشواری یا بلڈ پریشر کی تبدیلی وغیرہ) کے بارے میں اردو زبان میں مکمل طور پر سمجھا دیا گیا ہے۔</span>
                 </div>
                 <div class="consent-urdu-item">
                     <span class="consent-urdu-num" dir="ltr">3.</span>
@@ -1343,7 +1350,7 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
                 <div class="detail-row"><span class="detail-lbl">PATIENT NAME:</span><span class="detail-val"><?= e($repPatientName) ?></span></div>
                 <div class="detail-row"><span class="detail-lbl">AGE / SEX:</span><span class="detail-val"><?= e($patAgeSexPrint) ?></span></div>
                 <div class="detail-row"><span class="detail-lbl">BLOOD GROUP:</span><span class="detail-val"><?= e($formatShortBg($repPatientBg)) ?></span></div>
-                <div class="detail-row"><span class="detail-lbl">HOSPITAL:</span><span class="detail-val"><?= e($issue['hospital_name']) ?></span></div>
+                <div class="detail-row"><span class="detail-lbl">HOSPITAL:</span><span class="detail-val"><?= e($repHospitalName) ?></span></div>
                 <div class="detail-row"><span class="detail-lbl">DATE:</span><span class="detail-val"><?= e(date('d/m/Y', strtotime($issue['issue_datetime']))) ?></span></div>
             </div>
             <div>
@@ -1374,8 +1381,11 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
             <?php if ($isWithoutCrossmatch): ?>
                 ISSUE <?= e($sd['qtyPhrase']) ?> OF <?= e($sd['compLabel']) ?> AFTER GROUPING AND SCREENING &mdash; WITHOUT CROSS MATCH.
             <?php else:
-                if (stripos($compatNote, 'ONE PINT') !== false) {
-                    $resolvedCompat = str_ireplace(['ONE PINT', 'F.W.B'], [$sd['qtyPhrase'], $sd['compLabel']], $compatNote);
+                if (preg_match('/\bONE(?:\s*\(\s*0?1\s*\))?\s+PINTS?\b/i', $compatNote)) {
+                    $resolvedCompat = preg_replace('/\bONE(?:\s*\(\s*0?1\s*\))?\s+PINTS?\b/i', $sd['qtyPhrase'], $compatNote);
+                    $resolvedCompat = str_ireplace(['F.W.B', 'FWB'], $sd['compLabel'], $resolvedCompat);
+                } elseif (stripos(ltrim($compatNote), 'ISSUE ') === 0) {
+                    $resolvedCompat = str_ireplace(['F.W.B', 'FWB'], $sd['compLabel'], $compatNote);
                 } else {
                     $resolvedCompat = "ISSUE {$sd['qtyPhrase']} OF {$sd['compLabel']} — {$compatNote}";
                 }
@@ -1425,7 +1435,7 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
             <div><strong>Age / Sex:</strong> <?= e($patAgeSexPrint) ?></div>
             <div><strong>Blood Group:</strong> <?= e($formatShortBg($repPatientBg)) ?></div>
             <div><strong>Blood Bag #:</strong> <?= e($sd['bagListDisplay']) ?></div>
-            <div><strong>Hospital:</strong> <?= e($issue['hospital_name']) ?></div>
+            <div><strong>Hospital:</strong> <?= e($repHospitalName) ?></div>
             <div><strong>Date:</strong> <?= e(date('d/m/Y', strtotime($issue['issue_datetime']))) ?></div>
             <div><strong>Time Out:</strong> <?= e($sd['timeOutDisplay']) ?></div>
             <div><strong>Units:</strong> <?= e($sd['consentUnitsDisplay']) ?></div>
@@ -1499,6 +1509,29 @@ document.addEventListener("DOMContentLoaded", function(){
                 ? "<i class=\"bi bi-eye me-1\"></i>Show Header / Footer"
                 : "<i class=\"bi bi-layout-text-window-reverse me-1\"></i>Without Header / Footer";
         });
+    }
+    var setupForm = document.getElementById("partyReportSetupForm");
+    if (setupForm && typeof window.bbmsValidateBloodCompat === "function") {
+        var compatMap = ' . json_encode(bbms_compatibility_map()) . ';
+        var ptBgSel = setupForm.querySelector("select[name=\"report_patient_bg\"]");
+        var warnEl = document.getElementById("irCompatWarn");
+        var saveBtn = document.getElementById("irSaveBtn");
+        function checkIrCompat() {
+            var pBg = ptBgSel ? ptBgSel.value : "";
+            var uList = [];
+            setupForm.querySelectorAll("select[name^=\"unit_blood_group[\"]").forEach(function(s, i){
+                uList.push({ label: "Unit #" + (i + 1), bg: s.value });
+            });
+            return window.bbmsValidateBloodCompat(compatMap, pBg, uList, warnEl, [saveBtn]);
+        }
+        if (ptBgSel) ptBgSel.addEventListener("change", checkIrCompat);
+        setupForm.querySelectorAll("select[name^=\"unit_blood_group[\"]").forEach(function(s){
+            s.addEventListener("change", checkIrCompat);
+        });
+        setupForm.addEventListener("submit", function(e){
+            if (!checkIrCompat()) { e.preventDefault(); }
+        });
+        checkIrCompat();
     }
 });
 </script>';

@@ -429,6 +429,23 @@ include __DIR__ . '/../includes/layout_start.php';
                     <span class="fw-bold">Net / Bill Total (<?= e(setting('currency_symbol', 'PKR')) ?>):</span>
                     <input type="number" step="0.01" min="0" name="custom_total_amount" id="dbNet" class="form-control form-control-sm fw-bold text-end" style="width:130px;font-size:1.05rem;" value="0.00">
                 </div>
+                <div class="mb-2 p-2 rounded border border-primary-subtle bg-primary-subtle bg-opacity-10">
+                    <label class="form-label small fw-semibold text-primary mb-1" for="dbBillParty">
+                        <i class="bi bi-journal-text me-1"></i>Bill To / Party Khata (ادائیگی کس پارٹی کے کھاتے میں لکھنی ہے)
+                    </label>
+                    <select name="bill_party_hospital_id" id="dbBillParty" class="form-select form-select-sm" data-searchable="1">
+                        <option value="0">Same as Patient / Hospital Above (Default)</option>
+                        <option value="__custom__">+ Add New Party Khata (نئی پارٹی)</option>
+                        <?php foreach ($hospitals as $hp):
+                            if (strcasecmp(trim((string)$hp['hospital_name']), 'Pvt Hospital') === 0 || strcasecmp(trim((string)$hp['hospital_name']), 'Walk-In / Direct Patient Sale') === 0) continue;
+                            $hpDueB = (float)($hp['due_balance'] ?? 0);
+                        ?>
+                        <option value="<?= (int)$hp['id'] ?>"><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= $hpDueB > 0 ? ' (Due: PKR ' . number_format($hpDueB, 0) . ')' : '' ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                    <input type="text" name="custom_bill_party_name" id="dbCustomBillParty" class="form-control form-control-sm mt-1 d-none" placeholder="Enter Party Khata name (e.g. Jinnah B.B)">
+                    <div class="text-muted mt-1" style="font-size:0.68rem;">Report par Patient &amp; Admitted Hospital show honge; Bill / Due select ki hui Party Khata mein jayega.</div>
+                </div>
                 <div class="row g-2 mb-2">
                     <div class="col-6">
                         <label class="form-label small mb-0">Discount</label>
@@ -454,6 +471,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         <input type="text" id="dbDue" class="form-control form-control-sm fw-bold text-danger bg-light" value="0.00" readonly>
                     </div>
                 </div>
+                <div class="alert alert-danger py-2 px-3 small fw-semibold d-none mb-2" id="dbCompatWarn"></div>
                 <div class="d-grid gap-2">
                     <button type="submit" name="submit_action" value="issue_report" class="btn btn-blood btn-lg w-100 fw-semibold">
                         <i class="bi bi-file-earmark-medical me-1"></i>Issue &amp; Print Cross Match Report + Consent
@@ -905,6 +923,49 @@ document.addEventListener("DOMContentLoaded", function(){
             });
         });
     }
+    const dbBillPartySel = document.getElementById("dbBillParty");
+    const dbCustomBillInp = document.getElementById("dbCustomBillParty");
+    if (dbBillPartySel && dbCustomBillInp) {
+        dbBillPartySel.addEventListener("change", function(){
+            const isCust = this.value === "__custom__";
+            dbCustomBillInp.classList.toggle("d-none", !isCust);
+            if (isCust) dbCustomBillInp.focus();
+        });
+    }
+    const dbCompatMap = ' . json_encode(bbms_compatibility_map()) . ';
+    const dbCompatWarn = document.getElementById("dbCompatWarn");
+    const dbSubmitBtns = Array.from(document.querySelectorAll("#directBleedForm button[type=\"submit\"]"));
+    const dbForm = document.getElementById("directBleedForm");
+    function getDbPatientBg() {
+        if (pmEx && pmEx.checked && existingPatSel && existingPatSel.value) {
+            if (existingPatSel.value.indexOf("H:") === 0) return "";
+            const opt = existingPatSel.options[existingPatSel.selectedIndex];
+            return opt ? (opt.getAttribute("data-bg") || "") : "";
+        }
+        return patBg ? patBg.value : "";
+    }
+    function checkDbCompat() {
+        if (typeof window.bbmsValidateBloodCompat !== "function") return true;
+        const items = [];
+        donorContainer.querySelectorAll(".donor-entry-card").forEach(function(card, idx){
+            const s = card.querySelector(".d-bg-sel");
+            if (s && s.value) items.push({ label: "Donor #" + (idx + 1), bg: s.value });
+        });
+        return window.bbmsValidateBloodCompat(dbCompatMap, getDbPatientBg(), items, dbCompatWarn, dbSubmitBtns);
+    }
+    if (patBg) patBg.addEventListener("change", checkDbCompat);
+    if (existingPatSel) existingPatSel.addEventListener("change", checkDbCompat);
+    if (pmNew) pmNew.addEventListener("change", checkDbCompat);
+    if (pmEx) pmEx.addEventListener("change", checkDbCompat);
+    donorContainer.addEventListener("change", function(e){
+        if (e.target && e.target.classList.contains("d-bg-sel")) checkDbCompat();
+    });
+    if (dbForm) {
+        dbForm.addEventListener("submit", function(e){
+            if (!checkDbCompat()) e.preventDefault();
+        });
+    }
+    checkDbCompat();
     recalc();
 });
 </script>';

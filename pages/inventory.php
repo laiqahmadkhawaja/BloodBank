@@ -426,7 +426,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
 }
 
 $total = (int)db_fetch_val(
-    "SELECT COUNT(*) FROM blood_units bu INNER JOIN donors dnr ON dnr.id = bu.donor_id INNER JOIN donations don ON don.id = bu.donation_id WHERE {$whereSql}",
+    "SELECT COUNT(*) FROM blood_units bu INNER JOIN blood_components bc ON bc.id = bu.component_id INNER JOIN donors dnr ON dnr.id = bu.donor_id INNER JOIN donations don ON don.id = bu.donation_id WHERE {$whereSql}",
     $params
 );
 $pg = paginate_params($total, 25);
@@ -450,15 +450,22 @@ $invPendingUnits = ($statusFilter !== 'Testing Pending')
     ? bbms_get_pending_stock_units($bgFilter !== '' ? $bgFilter : null)
     : [];
 
-$page_title = 'Blood Inventory Management';
-$page_subtitle = 'Bag-level blood and component stock with supplier/source path, FEFO sorting, and traceability ledger';
-$breadcrumbs = [['label' => 'Inventory'], ['label' => 'Blood Units']];
-$page_actions = has_perm('inventory.export') ? '<a href="' . e(url('pages/inventory.php?' . http_build_query(array_merge($_GET, ['export' => 'csv'])))) . '" class="btn btn-sm btn-outline-success"><i class="bi bi-download me-1"></i>Export CSV</a>' : '';
+$isExpiryView = ($expWindow !== '');
+$page_title = $isExpiryView
+    ? 'Expiry Watch (' . ($expWindow === 'today' ? 'Expiring Today' : 'Within ' . $expWindow . ' Days') . ')'
+    : ($compFilter > 0 ? 'FFP / Component Stock' : ($excludeFfp ? 'Whole Blood Stock' : 'Blood Inventory Management'));
+$page_subtitle = $isExpiryView
+    ? 'Bags expiring soon (FEFO priority) — switch between 3-Day, 7-Day, and 15-Day watch'
+    : 'Bag-level blood and component stock with supplier/source path, FEFO sorting, and traceability ledger';
+$breadcrumbs = [['label' => 'Inventory'], ['label' => $isExpiryView ? 'Expiry Watch' : 'Blood Units']];
+$page_actions = '<div class="d-flex gap-2 flex-wrap bbms-no-print">'
+    . '<button type="button" id="invTopFilterToggleBtn" class="btn btn-sm btn-outline-dark fw-semibold"><i class="bi bi-sliders me-1"></i>Filters</button>'
+    . '</div>';
 include __DIR__ . '/../includes/layout_start.php';
 ?>
 
-<?php if ($exp3 > 0 || $exp7 > 0 || $expWindow !== ''): ?>
-<div class="alert alert-warning d-flex justify-content-between align-items-center flex-wrap gap-2 small mb-3">
+<?php if ($isExpiryView): ?>
+<div class="alert alert-warning d-flex justify-content-between align-items-center flex-wrap gap-2 small mb-3 bbms-no-print">
     <div><i class="bi bi-hourglass-split me-1"></i><strong>Expiry Watch:</strong> <?= $exp3 ?> unit(s) expiring within 3 days &bull; <?= $exp7 ?> unit(s) expiring within 7 days.</div>
     <div class="d-flex gap-1 flex-wrap">
         <a href="<?= e(url('pages/inventory.php?expiring=3&sort=fefo')) ?>" class="btn btn-sm <?= $expWindow === '3' ? 'btn-dark' : 'btn-warning' ?>">View 3-Day</a>
@@ -468,33 +475,25 @@ include __DIR__ . '/../includes/layout_start.php';
 </div>
 <?php endif; ?>
 
-<div class="bbms-card p-3 mb-3">
-    <form method="get" class="row g-2 align-items-end">
+<!-- Compact Search Bar (Top) -->
+<div class="bbms-card p-2 px-3 mb-3 bbms-no-print">
+    <form method="get" class="row g-2 align-items-center">
         <?php if ($excludeFfp): ?><input type="hidden" name="exclude_ffp" value="1"><?php endif; ?>
-        <div class="col-6 col-md-2">
-            <label class="form-label small fw-semibold">Bag # / Supplier / Donor</label>
-            <input type="text" name="barcode" class="form-control form-control-sm" value="<?= e($barcodeFilter) ?>" placeholder="Bag #, Supplier or Donor...">
+        <?php if ($compFilter > 0): ?><input type="hidden" name="component_id" value="<?= (int)$compFilter ?>"><?php endif; ?>
+        <?php if ($expWindow !== ''): ?><input type="hidden" name="expiring" value="<?= e($expWindow) ?>"><?php endif; ?>
+        <?php if ($sortMode !== 'collected_asc'): ?><input type="hidden" name="sort" value="<?= e($sortMode) ?>"><?php endif; ?>
+        <div class="col-12 col-md-5">
+            <input type="text" name="barcode" id="invQuickSearch" class="form-control form-control-sm" value="<?= e($barcodeFilter) ?>" placeholder="Search Bag #, Supplier or Donor...">
         </div>
-        <div class="col-6 col-md-2">
-            <label class="form-label small fw-semibold">Blood Group</label>
-            <select name="blood_group" class="form-select form-select-sm" data-no-search="1">
-                <option value="">All</option>
+        <div class="col-6 col-md-3">
+            <select name="blood_group" id="invQuickBg" class="form-select form-select-sm" data-no-search="1">
+                <option value="">All Blood Groups</option>
                 <?php foreach ($bloodGroups as $bg): ?>
                 <option value="<?= e($bg) ?>" <?= $bgFilter === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option>
                 <?php endforeach; ?>
             </select>
         </div>
         <div class="col-6 col-md-2">
-            <label class="form-label small fw-semibold">Component</label>
-            <select name="component_id" class="form-select form-select-sm" data-no-search="1">
-                <option value="0">All</option>
-                <?php foreach ($components as $cp): ?>
-                <option value="<?= (int)$cp['id'] ?>" <?= $compFilter === (int)$cp['id'] ? 'selected' : '' ?>><?= e($cp['name']) ?></option>
-                <?php endforeach; ?>
-            </select>
-        </div>
-        <div class="col-6 col-md-2">
-            <label class="form-label small fw-semibold">Status</label>
             <select name="status" class="form-select form-select-sm" data-no-search="1">
                 <option value="">All Statuses</option>
                 <?php foreach (['Available','Reserved','Testing Pending','Quarantine','Processing','Issued','Returned Pending Inspection','Discard Pending','Discarded','Expired','Recalled','Transferred'] as $st): ?>
@@ -502,29 +501,9 @@ include __DIR__ . '/../includes/layout_start.php';
                 <?php endforeach; ?>
             </select>
         </div>
-        <div class="col-6 col-md-1">
-            <label class="form-label small fw-semibold" title="Show stock expiring within N days">Exp &le; Days</label>
-            <input type="number" min="1" max="3650" name="expiring" class="form-control form-control-sm" value="<?= ctype_digit($expWindow) ? e($expWindow) : '' ?>" placeholder="e.g. 10">
+        <div class="col-12 col-md-2 d-grid">
+            <button type="submit" class="btn btn-sm btn-blood fw-semibold"><i class="bi bi-search me-1"></i>Search</button>
         </div>
-        <div class="col-6 col-md-1">
-            <label class="form-label small fw-semibold">Order</label>
-            <select name="sort" class="form-select form-select-sm" data-no-search="1">
-                <option value="collected_asc" <?= $sortMode === 'collected_asc' ? 'selected' : '' ?>>Collected ↑</option>
-                <option value="collected_desc" <?= $sortMode === 'collected_desc' ? 'selected' : '' ?>>Collected ↓</option>
-                <option value="fefo" <?= $sortMode === 'fefo' ? 'selected' : '' ?>>FEFO (Exp)</option>
-                <option value="newest" <?= $sortMode === 'newest' ? 'selected' : '' ?>>Entry ↓</option>
-            </select>
-        </div>
-        <div class="col-12 col-md-2 d-flex gap-1">
-            <button type="submit" class="btn btn-sm btn-blood flex-fill">Filter</button>
-            <a href="<?= e(url('pages/inventory.php')) ?>" class="btn btn-sm btn-outline-secondary">Reset</a>
-        </div>
-        <?php if ($excludeFfp): ?>
-        <div class="col-12">
-            <span class="badge bg-info-subtle text-dark border"><i class="bi bi-funnel me-1"></i>Showing Whole Blood / Non-FFP Ready Stock Only</span>
-            <a href="<?= e(url('pages/inventory.php?status=' . urlencode($statusFilter))) ?>" class="small ms-2 text-decoration-none">Show All Components (incl. FFP)</a>
-        </div>
-        <?php endif; ?>
     </form>
 </div>
 
@@ -551,9 +530,12 @@ include __DIR__ . '/../includes/layout_start.php';
         </div>
     </div>
     <?php endif; ?>
+    <style>
+        #invUnitsTable tbody tr > td { border-bottom: 1.5px solid #cbd5e1 !important; }
+    </style>
     <div class="table-responsive">
         <?php
-            $colIdxOffset = $showInvCheckCol ? 1 : 0;
+            $colIdxOffset = ($showInvCheckCol ? 1 : 0) + 1;
             $initSortColAttr = '';
             $initSortDirAttr = '';
             if ($sortMode === 'collected_asc') {
@@ -572,6 +554,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         <input type="checkbox" class="form-check-input" id="invPickAll" title="Select all eligible bags on this page">
                     </th>
                     <?php endif; ?>
+                    <th style="width:36px;" data-no-sort="1" data-row-num="1">#</th>
                     <th>Unit Barcode</th>
                     <th>Group</th>
                     <th>Component</th>
@@ -584,8 +567,8 @@ include __DIR__ . '/../includes/layout_start.php';
             </thead>
             <tbody>
             <?php if (empty($units)): ?>
-                <tr><td colspan="<?= $showInvCheckCol ? 9 : 8 ?>" class="text-center text-muted py-4">No blood units match these filters.</td></tr>
-            <?php else: foreach ($units as $u):
+                <tr><td colspan="<?= $showInvCheckCol ? 10 : 9 ?>" class="text-center text-muted py-4">No blood units match these filters.</td></tr>
+            <?php else: foreach ($units as $uIdx => $u):
                 $daysLeft = (int)floor((strtotime($u['expiry_date']) - strtotime(date('Y-m-d'))) / 86400);
                 $invBag = bbms_display_bag_no($u['barcode']);
                 $canPickIssue = ($u['inventory_status'] === 'Available' && $daysLeft >= 0 && has_perm('issues.view'));
@@ -595,8 +578,9 @@ include __DIR__ . '/../includes/layout_start.php';
                 $grpDispLbl = format_blood_group($u['confirmed_blood_group'] ?: $u['initial_blood_group']);
                 $expDispLbl = format_date($u['expiry_date']);
                 $srcInfo = bbms_describe_unit_source($u);
+                $invRowSearch = strtolower(trim($bagDispLbl . ' ' . $u['barcode'] . ' ' . $u['donation_code'] . ' ' . $grpDispLbl . ' ' . $u['short_code'] . ' ' . $u['component_name'] . ' ' . $srcInfo['name'] . ' ' . $srcInfo['path'] . ' ' . $u['inventory_status']));
             ?>
-                <tr class="<?= $canPickRow ? 'inv-pickable-row' : '' ?>">
+                <tr class="inv-unit-row <?= $canPickRow ? 'inv-pickable-row' : '' ?>" data-bg="<?= e($u['confirmed_blood_group'] ?: $u['initial_blood_group']) ?>" data-search="<?= e($invRowSearch) ?>">
                     <?php if ($showInvCheckCol): ?>
                     <td class="text-center">
                         <?php if ($canPickRow): ?>
@@ -610,6 +594,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         <?php endif; ?>
                     </td>
                     <?php endif; ?>
+                    <td class="text-muted fw-semibold inv-row-num"><?= (int)$pg['offset'] + $uIdx + 1 ?></td>
                     <td data-sort-val="<?= e(strtolower($invBag !== '' ? $invBag : $u['donation_code'])) ?>">
                         <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="fw-bold text-decoration-none"><?= $invBag !== '' ? '<code>' . e($invBag) . '</code>' : '<span class="text-muted">No Bag #</span>' ?></a>
                         <div class="text-muted"><?= e($u['donation_code']) ?></div>
@@ -632,10 +617,9 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td><?= status_badge($u['inventory_status']) ?></td>
                     <td>
                         <div class="d-inline-flex gap-1 align-items-center">
-                            <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="btn btn-sm btn-outline-primary py-0 px-2">Label</a>
                             <?php if ($canPickIssue): ?>
                             <button type="button"
-                                    class="btn btn-sm btn-blood py-0 px-2 btn-inv-issue"
+                                    class="btn btn-sm btn-success py-0 px-2 btn-inv-issue"
                                     data-unit-id="<?= (int)$u['id'] ?>"
                                     data-bag-label="<?= e($bagDispLbl) ?>"
                                     data-group="<?= e($grpDispLbl) ?>"
@@ -644,9 +628,10 @@ include __DIR__ . '/../includes/layout_start.php';
                                 Issue
                             </button>
                             <?php endif; ?>
+                            <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="btn btn-sm btn-outline-secondary py-0 px-2">Label</a>
                             <?php if ($canDiscardRow): ?>
                             <button type="button"
-                                    class="btn btn-sm btn-outline-danger py-0 px-2 btn-inv-discard"
+                                    class="btn btn-sm btn-danger py-0 px-2 btn-inv-discard"
                                     data-unit-id="<?= (int)$u['id'] ?>"
                                     data-bag-label="<?= e($bagDispLbl) ?>"
                                     data-group="<?= e($grpDispLbl) ?>"
@@ -663,6 +648,72 @@ include __DIR__ . '/../includes/layout_start.php';
         </table>
     </div>
     <div class="p-3 pt-0"><?= render_pagination($pg, 'pages/inventory.php') ?></div>
+</div>
+
+<!-- Advanced Filters & Export CSV (Bottom / Toggleable) -->
+<div class="bbms-card mt-3 bbms-no-print" id="invBottomControlsCard">
+    <div class="bbms-card-header py-2 px-3 d-flex justify-content-between align-items-center flex-wrap gap-2" style="cursor:pointer;" id="invBottomFilterHeader">
+        <span class="small fw-bold"><i class="bi bi-sliders me-1"></i>Advanced Filters &amp; Export CSV</span>
+        <div class="d-flex gap-2 align-items-center" onclick="event.stopPropagation();">
+            <?php if (has_perm('inventory.export')): ?>
+            <a href="<?= e(url('pages/inventory.php?' . http_build_query(array_merge($_GET, ['export' => 'csv'])))) ?>" class="btn btn-sm btn-outline-success py-0 px-2"><i class="bi bi-download me-1"></i>Export CSV</a>
+            <?php endif; ?>
+            <button type="button" class="btn btn-sm btn-outline-dark py-0 px-2" id="invBottomFilterToggleBtn">Show / Hide</button>
+        </div>
+    </div>
+    <div class="p-3 d-none" id="invBottomFilterBody">
+        <form method="get" class="row g-2 align-items-end">
+            <?php if ($excludeFfp): ?><input type="hidden" name="exclude_ffp" value="1"><?php endif; ?>
+            <div class="col-6 col-md-2">
+                <label class="form-label small fw-semibold">Bag # / Supplier / Donor</label>
+                <input type="text" name="barcode" class="form-control form-control-sm" value="<?= e($barcodeFilter) ?>" placeholder="Bag #, Supplier or Donor...">
+            </div>
+            <div class="col-6 col-md-2">
+                <label class="form-label small fw-semibold">Blood Group</label>
+                <select name="blood_group" class="form-select form-select-sm" data-no-search="1">
+                    <option value="">All</option>
+                    <?php foreach ($bloodGroups as $bg): ?>
+                    <option value="<?= e($bg) ?>" <?= $bgFilter === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="col-6 col-md-2">
+                <label class="form-label small fw-semibold">Component</label>
+                <select name="component_id" class="form-select form-select-sm" data-no-search="1">
+                    <option value="0">All</option>
+                    <?php foreach ($components as $cp): ?>
+                    <option value="<?= (int)$cp['id'] ?>" <?= $compFilter === (int)$cp['id'] ? 'selected' : '' ?>><?= e($cp['name']) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="col-6 col-md-2">
+                <label class="form-label small fw-semibold">Status</label>
+                <select name="status" class="form-select form-select-sm" data-no-search="1">
+                    <option value="">All Statuses</option>
+                    <?php foreach (['Available','Reserved','Testing Pending','Quarantine','Processing','Issued','Returned Pending Inspection','Discard Pending','Discarded','Expired','Recalled','Transferred'] as $st): ?>
+                    <option value="<?= $st ?>" <?= $statusFilter === $st ? 'selected' : '' ?>><?= $st ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="col-6 col-md-1">
+                <label class="form-label small fw-semibold" title="Show stock expiring within N days">Exp &le; Days</label>
+                <input type="number" min="1" max="3650" name="expiring" class="form-control form-control-sm" value="<?= ctype_digit($expWindow) ? e($expWindow) : '' ?>" placeholder="e.g. 10">
+            </div>
+            <div class="col-6 col-md-1">
+                <label class="form-label small fw-semibold">Order</label>
+                <select name="sort" class="form-select form-select-sm" data-no-search="1">
+                    <option value="collected_asc" <?= $sortMode === 'collected_asc' ? 'selected' : '' ?>>Collected ↑ (Oldest First)</option>
+                    <option value="collected_desc" <?= $sortMode === 'collected_desc' ? 'selected' : '' ?>>Collected ↓ (Newest First)</option>
+                    <option value="fefo" <?= $sortMode === 'fefo' ? 'selected' : '' ?>>FEFO (Expiring Soonest)</option>
+                    <option value="newest" <?= $sortMode === 'newest' ? 'selected' : '' ?>>Entry ↓ (Latest Added)</option>
+                </select>
+            </div>
+            <div class="col-12 col-md-2 d-flex gap-1">
+                <button type="submit" class="btn btn-sm btn-blood flex-fill"><i class="bi bi-search me-1"></i>Search</button>
+                <a href="<?= e(url('pages/inventory.php')) ?>" class="btn btn-sm btn-outline-secondary">Reset</a>
+            </div>
+        </form>
+    </div>
 </div>
 
 <?php if (!empty($invPendingUnits)): ?>
@@ -924,6 +975,50 @@ document.addEventListener("DOMContentLoaded", function(){
             openDiscardModalForItems([readItemFromEl(btn)]);
         });
     });
+
+    const quickSearchInp = document.getElementById("invQuickSearch");
+    const quickBgSel = document.getElementById("invQuickBg");
+    function applyInvQuickFilter() {
+        const q = (quickSearchInp ? quickSearchInp.value : "").trim().toLowerCase();
+        const bg = quickBgSel ? quickBgSel.value : "";
+        let visNo = 1;
+        document.querySelectorAll("#invUnitsTable tr.inv-unit-row").forEach(function(tr){
+            const okQ = !q || (tr.getAttribute("data-search") || "").indexOf(q) !== -1;
+            const okBg = !bg || (tr.getAttribute("data-bg") || "") === bg;
+            const show = okQ && okBg;
+            tr.style.display = show ? "" : "none";
+            if (show) {
+                const nc = tr.querySelector(".inv-row-num");
+                if (nc) nc.textContent = visNo++;
+            }
+        });
+    }
+    if (quickSearchInp) quickSearchInp.addEventListener("input", applyInvQuickFilter);
+    if (quickBgSel) quickBgSel.addEventListener("change", applyInvQuickFilter);
+
+    const btmBody = document.getElementById("invBottomFilterBody");
+    const btmHdr = document.getElementById("invBottomFilterHeader");
+    const btmBtn = document.getElementById("invBottomFilterToggleBtn");
+    const topFilterBtn = document.getElementById("invTopFilterToggleBtn");
+    const btmCard = document.getElementById("invBottomControlsCard");
+    function toggleBottomFilters(forceOpen, scrollToIt) {
+        if (!btmBody) return;
+        const nextOpen = (typeof forceOpen === "boolean") ? forceOpen : btmBody.classList.contains("d-none");
+        btmBody.classList.toggle("d-none", !nextOpen);
+        if (btmBtn) btmBtn.textContent = nextOpen ? "Hide" : "Show / Hide";
+        if (nextOpen && scrollToIt && btmCard) {
+            btmCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+    }
+    if (btmHdr) {
+        btmHdr.addEventListener("click", function(){ toggleBottomFilters(); });
+    }
+    if (btmBtn) {
+        btmBtn.addEventListener("click", function(){ toggleBottomFilters(); });
+    }
+    if (topFilterBtn) {
+        topFilterBtn.addEventListener("click", function(){ toggleBottomFilters(true, true); });
+    }
 });
 </script>';
 include __DIR__ . '/../includes/layout_end.php'; ?>

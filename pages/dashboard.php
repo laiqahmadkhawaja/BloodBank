@@ -405,56 +405,7 @@ include __DIR__ . '/../includes/layout_start.php';
     <?php endif; ?>
 </div>
 
-<!-- ROW 4: Ready Blood Bags | Active Donor List -->
-<div class="row g-2 g-md-3 mb-2 mb-md-3">
-    <div class="col-6">
-        <a href="<?= e(url('pages/inventory.php?status=Available')) ?>" class="text-decoration-none">
-            <div class="bbms-stat-card h-100">
-                <div class="text-muted small fw-semibold">Ready Blood Bags</div>
-                <div class="fs-2 fw-bold text-success lh-sm my-1"><?= max(0, (int)($invSummary['total_available'] ?? 0) - $ffpAvailableCount) ?></div>
-                <div class="small text-muted">FFP Ready: <strong><?= $ffpAvailableCount ?></strong></div>
-            </div>
-        </a>
-    </div>
-    <div class="col-6">
-        <div class="bbms-stat-card h-100 position-relative d-flex flex-column justify-content-between">
-            <a href="<?= e(url('pages/donors.php?status=Active')) ?>" class="stretched-link text-decoration-none">
-                <div class="text-muted small fw-semibold">Active Donor List</div>
-                <div class="fs-2 fw-bold text-primary lh-sm my-1"><?= (int)($donorStats['active_donors'] ?? 0) ?></div>
-                <div class="small text-muted">Registered Lifesavers</div>
-            </a>
-            <?php if (has_perm('donations.create')): ?>
-            <div class="mt-2" style="position:relative;z-index:2;">
-                <a href="<?= e(url('pages/quick_donate.php')) ?>" class="btn btn-sm btn-outline-danger py-0 px-2 w-100">+ Donor Entry</a>
-            </div>
-            <?php endif; ?>
-        </div>
-    </div>
-</div>
-
-<!-- ROW 5: Open Requests | Expiring in 7 Days -->
-<div class="row g-2 g-md-3 mb-3">
-    <div class="col-6">
-        <a href="<?= e(url('pages/requests.php?open=1')) ?>" class="text-decoration-none">
-            <div class="bbms-stat-card h-100">
-                <div class="text-muted small fw-semibold">Open Requests</div>
-                <div class="fs-2 fw-bold text-danger lh-sm my-1"><?= (int)($reqStats['pending_requests'] ?? 0) ?></div>
-                <div class="small text-muted">Emergency: <strong><?= (int)($reqStats['emergency_requests'] ?? 0) ?></strong></div>
-            </div>
-        </a>
-    </div>
-    <div class="col-6">
-        <a href="<?= e(url('pages/inventory.php?expiring=' . $expUrgentDays . '&sort=fefo')) ?>" class="text-decoration-none">
-            <div class="bbms-stat-card h-100">
-                <div class="text-muted small fw-semibold">Expiring in <?= $expUrgentDays ?> Days</div>
-                <div class="fs-2 fw-bold text-warning lh-sm my-1"><?= (int)($invSummary['exp_7_days'] ?? 0) ?></div>
-                <div class="small text-muted">Use Priority (FEFO)</div>
-            </div>
-        </a>
-    </div>
-</div>
-
-<!-- ROW 6: Blood Available Right Now (8 Groups: +ve Left / -ve Right on mobile, 4x2 on desktop) -->
+<!-- ROW 4: Blood Available Right Now (8 Groups: +ve Left / -ve Right on mobile, 4x2 on desktop) -->
 <?php
 $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
     $bgCode = $bgItem['item_code'];
@@ -590,6 +541,60 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                 <a href="<?= e(url('pages/inventory.php?status=Discarded')) ?>" class="btn btn-sm btn-outline-dark py-1 px-2 w-100"><i class="bi bi-list-ul me-1"></i>Discarded Bags</a>
             </div>
         </div>
+    </div>
+</div>
+
+<!-- ROW 7B: 4 Compact Summary Boxes (Ready Blood Bags | Active Donor List | Open Requests | Expiring in 7 Days) -->
+<div class="row g-2 g-md-3 mb-3">
+    <div class="col-6 col-md-3">
+        <a href="<?= e(url('pages/inventory.php?status=Available')) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card h-100 d-flex flex-column justify-content-between p-3">
+                <div>
+                    <div class="text-muted small fw-semibold">Ready Blood Bags</div>
+                    <div class="fs-4 fw-bold text-success lh-sm my-1"><?= max(0, (int)($invSummary['total_available'] ?? 0) - $ffpAvailableCount) ?></div>
+                </div>
+                <div class="small text-muted">FFP Ready: <strong><?= $ffpAvailableCount ?></strong></div>
+            </div>
+        </a>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="bbms-stat-card h-100 position-relative d-flex flex-column justify-content-between p-3">
+            <a href="<?= e(url('pages/donors.php?status=Active')) ?>" class="stretched-link text-decoration-none">
+                <div class="text-muted small fw-semibold">Active Donor List</div>
+                <div class="fs-4 fw-bold text-primary lh-sm my-1"><?= (int)($donorStats['active_donors'] ?? 0) ?></div>
+                <div class="small text-muted">Registered Lifesavers</div>
+            </a>
+            <?php if (has_perm('donations.create')): ?>
+            <div class="mt-2" style="position:relative;z-index:2;">
+                <a href="<?= e(url('pages/quick_donate.php')) ?>" class="btn btn-sm btn-outline-danger py-0 px-2 w-100">+ Donor Entry</a>
+            </div>
+            <?php endif; ?>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <a href="<?= e(url('pages/requests.php?open=1')) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card h-100 d-flex flex-column justify-content-between p-3">
+                <div>
+                    <div class="text-muted small fw-semibold">Open Requests</div>
+                    <div class="fs-4 fw-bold text-danger lh-sm my-1"><?= (int)($reqStats['pending_requests'] ?? 0) ?></div>
+                </div>
+                <div class="small text-muted">Emergency: <strong><?= (int)($reqStats['emergency_requests'] ?? 0) ?></strong></div>
+            </div>
+        </a>
+    </div>
+    <div class="col-6 col-md-3">
+        <a href="<?= e(url('pages/inventory.php?expiring=' . $expUrgentDays . '&sort=fefo')) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card border-warning-subtle h-100 d-flex flex-column justify-content-between p-3">
+                <div>
+                    <div class="d-flex align-items-center justify-content-between gap-1">
+                        <span class="text-muted small fw-semibold">Expiring in <?= $expUrgentDays ?> Days</span>
+                        <i class="bi bi-hourglass-split text-warning"></i>
+                    </div>
+                    <div class="fs-4 fw-bold text-warning lh-sm my-1"><?= (int)($invSummary['exp_7_days'] ?? 0) ?></div>
+                </div>
+                <div class="small text-muted">3 / 7 / 15-Day Watch &rarr;</div>
+            </div>
+        </a>
     </div>
 </div>
 

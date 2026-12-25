@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../includes/init.php';
+require_once __DIR__ . '/../includes/simple_ops.php';
 require_perm('discards.view');
 
 $discardReasons = [
@@ -118,122 +119,317 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $preUnitId = (int)($_GET['unit_id'] ?? 0);
+$fromInput = trim((string)($_GET['from'] ?? ''));
+$toInput = trim((string)($_GET['to'] ?? ''));
+$fromDate = $fromInput !== '' ? (bbms_parse_date($fromInput) ?? '') : '';
+$toDate = $toInput !== '' ? (bbms_parse_date($toInput) ?? '') : '';
+$bgFilter = trim((string)($_GET['blood_group'] ?? ''));
+$reasonFilter = trim((string)($_GET['reason_category'] ?? ''));
+$qFilter = trim((string)($_GET['q'] ?? ''));
+$bloodGroupsList = ['A+', 'B+', 'O+', 'AB+', 'A-', 'B-', 'O-', 'AB-'];
+
 $discardableUnits = db_fetch_all(
-    "SELECT bu.id, bu.barcode, bu.confirmed_blood_group, bu.initial_blood_group, bu.inventory_status, bu.expiry_date, bc.short_code
-     FROM blood_units bu INNER JOIN blood_components bc ON bc.id = bu.component_id
+    "SELECT bu.id, bu.barcode, bu.confirmed_blood_group, bu.initial_blood_group, bu.inventory_status, bu.expiry_date,
+            bc.short_code, COALESCE(d.full_name, '') AS source_name, COALESCE(d.donor_type, '') AS donor_type
+     FROM blood_units bu
+     INNER JOIN blood_components bc ON bc.id = bu.component_id
+     LEFT JOIN donations don ON don.id = bu.donation_id
+     LEFT JOIN donors d ON d.id = don.donor_id
      WHERE bu.is_deleted = 0 AND bu.inventory_status NOT IN ('Issued','Discarded','Transferred')
-     ORDER BY FIELD(bu.inventory_status,'Discard Pending','Expired','Quarantine','Testing Pending','Available','Reserved'), bu.expiry_date ASC LIMIT 200"
+     ORDER BY FIELD(bu.inventory_status,'Discard Pending','Expired','Quarantine','Testing Pending','Available','Reserved'), bu.expiry_date ASC
+     LIMIT 300"
 );
 
+$dscWhere = ["1=1"];
+$dscParams = [];
+if ($fromDate !== '') {
+    $dscWhere[] = "DATE(bd.discard_datetime) >= ?";
+    $dscParams[] = $fromDate;
+}
+if ($toDate !== '') {
+    $dscWhere[] = "DATE(bd.discard_datetime) <= ?";
+    $dscParams[] = $toDate;
+}
+if ($bgFilter !== '' && in_array($bgFilter, $bloodGroupsList, true)) {
+    $dscWhere[] = "bd.blood_group = ?";
+    $dscParams[] = $bgFilter;
+}
+if ($reasonFilter !== '' && in_array($reasonFilter, $discardReasons, true)) {
+    $dscWhere[] = "bd.reason_category = ?";
+    $dscParams[] = $reasonFilter;
+}
+if ($qFilter !== '') {
+    $like = '%' . $qFilter . '%';
+    $dscWhere[] = "(bu.barcode LIKE ? OR bd.discard_code LIKE ? OR bd.reason_category LIKE ? OR bd.reason_details LIKE ? OR COALESCE(d.full_name, '') LIKE ? OR COALESCE(bd.witness_name, '') LIKE ?)";
+    array_push($dscParams, $like, $like, $like, $like, $like, $like);
+}
+$dscWhereSql = implode(' AND ', $dscWhere);
+
 $discards = db_fetch_all(
-    "SELECT bd.*, bu.barcode, bc.short_code, u.full_name AS init_name, ap.full_name AS approver_name
+    "SELECT bd.*, bu.barcode, bc.short_code,
+            COALESCE(d.full_name, '') AS source_name,
+            COALESCE(d.donor_type, '') AS donor_type,
+            u.full_name AS init_name,
+            ap.full_name AS approver_name
      FROM blood_discards bd
      INNER JOIN blood_units bu ON bu.id = bd.blood_unit_id
      INNER JOIN blood_components bc ON bc.id = bd.component_id
+     LEFT JOIN donations don ON don.id = bu.donation_id
+     LEFT JOIN donors d ON d.id = don.donor_id
      LEFT JOIN users u ON u.id = bd.initiated_by
      LEFT JOIN users ap ON ap.id = bd.approved_by
-     ORDER BY bd.id DESC LIMIT 50"
+     WHERE {$dscWhereSql}
+     ORDER BY bd.discard_datetime DESC, bd.id DESC
+     LIMIT 300",
+    $dscParams
 );
 
 $page_title = 'Blood Discard & Wastage Management';
-$page_subtitle = 'Controlled disposal workflow with mandatory reason, witness, approval gate, and ledger audit';
+$page_subtitle = 'Search expired & discarded blood bags by date, blood group, or supplier/donor name';
 $breadcrumbs = [['label' => 'Quality & Compliance'], ['label' => 'Discards']];
+$page_actions = '<div class="d-flex gap-2 flex-wrap bbms-no-print">'
+    . (has_perm('discards.create') ? '<button type="button" id="dscTopToggleBtn" class="btn btn-sm btn-danger fw-semibold"><i class="bi bi-trash3 me-1"></i>Discard</button>' : '')
+    . '<button type="button" onclick="window.print()" class="btn btn-sm btn-dark fw-semibold"><i class="bi bi-printer me-1"></i>Print</button>'
+    . '</div>';
 include __DIR__ . '/../includes/layout_start.php';
 ?>
 
-<div class="row g-3">
-    <?php if (has_perm('discards.create')): ?>
-    <div class="col-lg-4">
-        <div class="bbms-card p-3 bbms-confirm-banner">
-            <h2 class="h6 fw-bold text-danger mb-3">Initiate Blood Unit Discard</h2>
-            <form method="post">
-                <?= csrf_field() ?>
-                <input type="hidden" name="action" value="initiate_discard">
-                <input type="hidden" name="sub_token" value="<?= e(issue_submission_token('init_discard')) ?>">
-                <div class="mb-2">
-                    <label class="form-label small fw-semibold">Select Unit *</label>
-                    <input type="text" class="form-control form-control-sm mb-1" placeholder="Filter barcode..." data-filter-select="dscUnitSelect">
-                    <select name="blood_unit_id" id="dscUnitSelect" class="form-select form-select-sm" required>
-                        <option value="">-- Choose Unit --</option>
-                        <?php foreach ($discardableUnits as $du): ?>
-                        <option value="<?= (int)$du['id'] ?>" <?= (int)$du['id'] === $preUnitId ? 'selected' : '' ?>>
-                            <?= e($du['barcode']) ?> [<?= e($du['confirmed_blood_group'] ?: $du['initial_blood_group']) ?> <?= e($du['short_code']) ?>] (<?= e($du['inventory_status']) ?>)
-                        </option>
-                        <?php endforeach; ?>
-                    </select>
-                </div>
-                <div class="mb-2">
-                    <label class="form-label small fw-semibold">Discard Reason Category *</label>
-                    <select name="reason_category" class="form-select form-select-sm" required>
-                        <?php foreach ($discardReasons as $dr): ?>
-                        <option value="<?= e($dr) ?>"><?= e($dr) ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                </div>
-                <div class="mb-2">
-                    <label class="form-label small fw-semibold">Detailed Reason / Biohazard Notes *</label>
-                    <textarea name="reason_details" class="form-control form-control-sm" rows="2" required placeholder="Mandatory explanation for audit trail..."></textarea>
-                </div>
-                <div class="mb-2">
-                    <label class="form-label small fw-semibold">Witness Name</label>
-                    <input type="text" name="witness_name" class="form-control form-control-sm" placeholder="Optional / Per SOP">
-                </div>
-                <?php if (has_perm('discards.approve')): ?>
-                <div class="form-check mb-3">
+<?php if (has_perm('discards.create')): ?>
+<!-- Initiate Blood Unit Discard (Hidden behind top "Discard" button unless opened or ?unit_id= passed) -->
+<div class="bbms-card bbms-confirm-banner mb-3 bbms-no-print <?= $preUnitId > 0 ? '' : 'd-none' ?>" id="dscInitiateCard">
+    <div class="bbms-card-header py-2 px-3 d-flex justify-content-between align-items-center">
+        <span class="fw-bold text-danger"><i class="bi bi-trash3-fill me-2"></i>Initiate Blood Unit Discard</span>
+        <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="dscInitCloseBtn">Close</button>
+    </div>
+    <div class="p-3" id="dscInitiateBody">
+        <form method="post" class="row g-2 align-items-end">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="initiate_discard">
+            <input type="hidden" name="sub_token" value="<?= e(issue_submission_token('init_discard')) ?>">
+            <div class="col-12 col-md-4">
+                <label class="form-label small fw-semibold mb-1">Select Unit * (Bag # / Group / Supplier)</label>
+                <input type="text" class="form-control form-control-sm mb-1" placeholder="Filter bag #, group, supplier..." data-filter-select="dscUnitSelect">
+                <select name="blood_unit_id" id="dscUnitSelect" class="form-select form-select-sm" required>
+                    <option value="">-- Choose Unit --</option>
+                    <?php foreach ($discardableUnits as $du):
+                        $duBag = bbms_display_bag_no($du['barcode'] ?? '') ?: $du['barcode'];
+                        $duBg = $du['confirmed_blood_group'] ?: $du['initial_blood_group'];
+                        $duSrc = trim((string)($du['source_name'] ?? ''));
+                    ?>
+                    <option value="<?= (int)$du['id'] ?>" <?= (int)$du['id'] === $preUnitId ? 'selected' : '' ?>>
+                        <?= e($duBag) ?> [<?= e(format_blood_group($duBg)) ?> <?= e($du['short_code']) ?>]<?= $duSrc !== '' ? ' — ' . e($duSrc) : '' ?> (<?= e($du['inventory_status']) ?>)
+                    </option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="col-12 col-md-3">
+                <label class="form-label small fw-semibold mb-1">Discard Reason Category *</label>
+                <select name="reason_category" class="form-select form-select-sm" required>
+                    <?php foreach ($discardReasons as $dr): ?>
+                    <option value="<?= e($dr) ?>"><?= e($dr) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="col-12 col-md-3">
+                <label class="form-label small fw-semibold mb-1">Witness Name</label>
+                <input type="text" name="witness_name" class="form-control form-control-sm" placeholder="Optional / Per SOP">
+            </div>
+            <div class="col-12 col-md-2">
+                <button type="submit" class="btn btn-sm btn-danger w-100 fw-semibold">Confirm Discard</button>
+            </div>
+            <div class="col-12 col-md-8">
+                <label class="form-label small fw-semibold mb-1">Detailed Reason / Biohazard Notes *</label>
+                <textarea name="reason_details" class="form-control form-control-sm" rows="2" required placeholder="Mandatory explanation for audit trail..."></textarea>
+            </div>
+            <?php if (has_perm('discards.approve')): ?>
+            <div class="col-12 col-md-4">
+                <div class="form-check mb-2">
                     <input class="form-check-input" type="checkbox" name="approve_now" id="dscApproveNow" value="1">
                     <label class="form-check-label small fw-semibold" for="dscApproveNow">Approve &amp; finalize discard immediately</label>
                 </div>
-                <?php endif; ?>
-                <button type="submit" class="btn btn-sm btn-danger w-100">Confirm Discard Submission</button>
-            </form>
-        </div>
-    </div>
-    <?php endif; ?>
-
-    <div class="col-lg-<?= has_perm('discards.create') ? '8' : '12' ?>">
-        <div class="bbms-card">
-            <div class="bbms-card-header"><span>Discard &amp; Wastage Register</span></div>
-            <div class="table-responsive">
-                <table class="table table-hover align-middle mb-0 small">
-                    <thead><tr><th>Discard #</th><th>Unit</th><th>Reason</th><th>Status</th><th>Action</th></tr></thead>
-                    <tbody>
-                    <?php if (empty($discards)): ?>
-                        <tr><td colspan="5" class="text-center text-muted py-4">No discard records found.</td></tr>
-                    <?php else: foreach ($discards as $ds): ?>
-                        <tr>
-                            <td><code><?= e($ds['discard_code']) ?></code><div class="text-muted"><?= format_datetime($ds['discard_datetime']) ?></div></td>
-                            <td><code><?= e($ds['barcode']) ?></code> <?= blood_group_badge($ds['blood_group']) ?> <?= e($ds['short_code']) ?></td>
-                            <td><strong><?= e($ds['reason_category']) ?></strong><div class="text-muted"><?= e($ds['reason_details']) ?></div></td>
-                            <td><?= status_badge($ds['status']) ?></td>
-                            <td>
-                                <?php if ($ds['status'] === 'Pending Approval' && has_perm('discards.approve')): ?>
-                                <div class="d-flex gap-1">
-                                    <form method="post">
-                                        <?= csrf_field() ?>
-                                        <input type="hidden" name="action" value="approve_discard">
-                                        <input type="hidden" name="discard_id" value="<?= (int)$ds['id'] ?>">
-                                        <input type="hidden" name="decision" value="Approved">
-                                        <button type="submit" class="btn btn-sm btn-danger">Approve Discard</button>
-                                    </form>
-                                    <form method="post">
-                                        <?= csrf_field() ?>
-                                        <input type="hidden" name="action" value="approve_discard">
-                                        <input type="hidden" name="discard_id" value="<?= (int)$ds['id'] ?>">
-                                        <input type="hidden" name="decision" value="Rejected">
-                                        <button type="submit" class="btn btn-sm btn-outline-secondary">Reject</button>
-                                    </form>
-                                </div>
-                                <?php else: ?>
-                                    <span class="text-muted"><?= e($ds['approver_name'] ?: $ds['init_name']) ?></span>
-                                <?php endif; ?>
-                            </td>
-                        </tr>
-                    <?php endforeach; endif; ?>
-                    </tbody>
-                </table>
             </div>
-        </div>
+            <?php endif; ?>
+        </form>
     </div>
 </div>
+<?php endif; ?>
+
+<!-- Search & Filter Bar (Top) -->
+<div class="bbms-card p-3 mb-3 bbms-no-print">
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+        <span class="small fw-bold text-danger"><i class="bi bi-search me-1"></i>Search Expired / Discarded Bags (تاریخ، گروپ یا سپلائر / ڈونر کے نام سے تلاش کریں)</span>
+        <div class="d-flex gap-1 flex-wrap align-items-center">
+            <?php
+            $dscKeepQs = ($bgFilter !== '' ? '&blood_group=' . urlencode($bgFilter) : '')
+                . ($reasonFilter !== '' ? '&reason_category=' . urlencode($reasonFilter) : '')
+                . ($qFilter !== '' ? '&q=' . urlencode($qFilter) : '');
+            ?>
+            <a href="<?= e(url('pages/discards.php?from=' . urlencode(date('d/m/Y')) . '&to=' . urlencode(date('d/m/Y')) . $dscKeepQs)) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" style="font-size:0.75rem;">Today</a>
+            <a href="<?= e(url('pages/discards.php?from=' . urlencode(date('d/m/Y', strtotime('-6 days'))) . '&to=' . urlencode(date('d/m/Y')) . $dscKeepQs)) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" style="font-size:0.75rem;">Last 7 Days</a>
+            <a href="<?= e(url('pages/discards.php?from=' . urlencode(date('d/m/Y', strtotime('-29 days'))) . '&to=' . urlencode(date('d/m/Y')) . $dscKeepQs)) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" style="font-size:0.75rem;">Last 30 Days</a>
+            <a href="<?= e(url('pages/discards.php')) ?>" class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:0.75rem;">All Records</a>
+        </div>
+    </div>
+    <form method="get" class="row g-2 align-items-end">
+        <div class="col-6 col-md-2">
+            <label class="form-label small fw-semibold mb-1">From Date</label>
+            <input type="text" name="from" data-pk-date="1" class="form-control form-control-sm" value="<?= e($fromDate !== '' ? date('d/m/Y', strtotime($fromDate)) : '') ?>" placeholder="DD/MM/YYYY">
+        </div>
+        <div class="col-6 col-md-2">
+            <label class="form-label small fw-semibold mb-1">To Date</label>
+            <input type="text" name="to" data-pk-date="1" class="form-control form-control-sm" value="<?= e($toDate !== '' ? date('d/m/Y', strtotime($toDate)) : '') ?>" placeholder="DD/MM/YYYY">
+        </div>
+        <div class="col-6 col-md-2">
+            <label class="form-label small fw-semibold mb-1">Blood Group</label>
+            <select name="blood_group" id="dscBgFilter" class="form-select form-select-sm" data-no-search="1">
+                <option value="">All Groups</option>
+                <?php foreach ($bloodGroupsList as $bgOpt): ?>
+                <option value="<?= e($bgOpt) ?>" <?= $bgFilter === $bgOpt ? 'selected' : '' ?>><?= e(format_blood_group($bgOpt)) ?></option>
+                <?php endforeach; ?>
+            </select>
+        </div>
+        <div class="col-6 col-md-2">
+            <label class="form-label small fw-semibold mb-1">Reason Category</label>
+            <select name="reason_category" class="form-select form-select-sm" data-no-search="1">
+                <option value="">All Reasons</option>
+                <?php foreach ($discardReasons as $drOpt): ?>
+                <option value="<?= e($drOpt) ?>" <?= $reasonFilter === $drOpt ? 'selected' : '' ?>><?= e($drOpt) ?></option>
+                <?php endforeach; ?>
+            </select>
+        </div>
+        <div class="col-12 col-md-2">
+            <label class="form-label small fw-semibold mb-1">Supplier / Donor / Bag #</label>
+            <input type="text" name="q" id="dscLiveSearch" class="form-control form-control-sm" value="<?= e($qFilter) ?>" placeholder="Shahid, Mansha, Bag #...">
+        </div>
+        <div class="col-12 col-md-2 d-flex gap-1">
+            <button type="submit" class="btn btn-sm btn-danger flex-fill fw-semibold"><i class="bi bi-search me-1"></i>Search</button>
+            <a href="<?= e(url('pages/discards.php')) ?>" class="btn btn-sm btn-outline-secondary">Reset</a>
+        </div>
+    </form>
+</div>
+
+<!-- Discard & Wastage Register (Main Screen) -->
+<div class="bbms-card mb-3">
+    <div class="bbms-card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <span><i class="bi bi-trash3 text-danger me-2"></i>Discard &amp; Wastage Register</span>
+        <span class="badge bg-dark" id="dscVisibleCount"><?= count($discards) ?> <?= count($discards) === 1 ? 'Bag' : 'Bags' ?></span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0 small" id="discardsRegisterTable" data-sortable="1">
+            <thead class="table-light">
+                <tr>
+                    <th style="width:36px;" data-no-sort="1" data-row-num="1">#</th>
+                    <th>Discard # / Date</th>
+                    <th>Unit / Bag #</th>
+                    <th>Supplier / Donor</th>
+                    <th>Reason</th>
+                    <th>Status</th>
+                    <th data-no-sort="1">Action / By</th>
+                </tr>
+            </thead>
+            <tbody>
+            <?php if (empty($discards)): ?>
+                <tr><td colspan="7" class="text-center text-muted py-4">No discard records match these search filters.</td></tr>
+            <?php else: foreach ($discards as $idx => $ds):
+                $dispDscBag = bbms_display_bag_no($ds['barcode'] ?? '');
+                $bagText = $dispDscBag !== '' ? $dispDscBag : (string)$ds['barcode'];
+                $srcName = trim((string)($ds['source_name'] ?? ''));
+                $srcKind = ($ds['donor_type'] ?? '') === 'External Purchase' ? 'Purchase' : ($srcName !== '' ? 'Donor' : '');
+                $searchStr = strtolower(trim($ds['discard_code'] . ' ' . $bagText . ' ' . $ds['barcode'] . ' ' . $ds['blood_group'] . ' ' . format_blood_group($ds['blood_group']) . ' ' . $ds['short_code'] . ' ' . $srcName . ' ' . $ds['reason_category'] . ' ' . $ds['reason_details'] . ' ' . date('d/m/Y', strtotime($ds['discard_datetime']))));
+            ?>
+                <tr class="dsc-reg-row" data-bg="<?= e($ds['blood_group']) ?>" data-search="<?= e($searchStr) ?>">
+                    <td class="text-muted fw-semibold dsc-row-num"><?= $idx + 1 ?></td>
+                    <td data-sort-val="<?= (int)strtotime($ds['discard_datetime']) ?>">
+                        <code><?= e($ds['discard_code']) ?></code>
+                        <div class="text-muted"><?= format_datetime($ds['discard_datetime']) ?></div>
+                    </td>
+                    <td data-sort-val="<?= e(strtolower($bagText . ' ' . $ds['blood_group'])) ?>">
+                        <code><?= e($bagText) ?></code>
+                        <?= blood_group_badge($ds['blood_group']) ?>
+                        <span class="badge bg-light text-dark border"><?= e($ds['short_code']) ?></span>
+                    </td>
+                    <td data-sort-val="<?= e(strtolower($srcName)) ?>">
+                        <?php if ($srcName !== ''): ?>
+                        <div class="fw-semibold"><?= e($srcName) ?></div>
+                        <small class="text-muted"><?= e($srcKind) ?></small>
+                        <?php else: ?>
+                        <span class="text-muted">—</span>
+                        <?php endif; ?>
+                    </td>
+                    <td><strong><?= e($ds['reason_category']) ?></strong><div class="text-muted"><?= e($ds['reason_details']) ?></div></td>
+                    <td><?= status_badge($ds['status']) ?></td>
+                    <td>
+                        <?php if ($ds['status'] === 'Pending Approval' && has_perm('discards.approve')): ?>
+                        <div class="d-flex gap-1">
+                            <form method="post">
+                                <?= csrf_field() ?>
+                                <input type="hidden" name="action" value="approve_discard">
+                                <input type="hidden" name="discard_id" value="<?= (int)$ds['id'] ?>">
+                                <input type="hidden" name="decision" value="Approved">
+                                <button type="submit" class="btn btn-sm btn-danger">Approve Discard</button>
+                            </form>
+                            <form method="post">
+                                <?= csrf_field() ?>
+                                <input type="hidden" name="action" value="approve_discard">
+                                <input type="hidden" name="discard_id" value="<?= (int)$ds['id'] ?>">
+                                <input type="hidden" name="decision" value="Rejected">
+                                <button type="submit" class="btn btn-sm btn-outline-secondary">Reject</button>
+                            </form>
+                        </div>
+                        <?php else: ?>
+                            <span class="text-muted"><?= e($ds['approver_name'] ?: $ds['init_name']) ?></span>
+                        <?php endif; ?>
+                    </td>
+                </tr>
+            <?php endforeach; endif; ?>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<?php
+$extra_scripts = '<script>
+document.addEventListener("DOMContentLoaded", function () {
+    const liveInp = document.getElementById("dscLiveSearch");
+    const bgSel = document.getElementById("dscBgFilter");
+    const countEl = document.getElementById("dscVisibleCount");
+    function applyDscLiveFilter() {
+        const q = (liveInp ? liveInp.value : "").trim().toLowerCase();
+        const bg = bgSel ? bgSel.value : "";
+        let visNo = 1;
+        document.querySelectorAll("#discardsRegisterTable tr.dsc-reg-row").forEach(function (tr) {
+            const okQ = !q || (tr.getAttribute("data-search") || "").indexOf(q) !== -1;
+            const okBg = !bg || (tr.getAttribute("data-bg") || "") === bg;
+            const show = okQ && okBg;
+            tr.style.display = show ? "" : "none";
+            if (show) {
+                const nc = tr.querySelector(".dsc-row-num");
+                if (nc) nc.textContent = visNo++;
+            }
+        });
+        if (countEl) {
+            const n = visNo - 1;
+            countEl.textContent = n + (n === 1 ? " Bag" : " Bags");
+        }
+    }
+    if (liveInp) liveInp.addEventListener("input", applyDscLiveFilter);
+    if (bgSel) bgSel.addEventListener("change", applyDscLiveFilter);
+
+    const topBtn = document.getElementById("dscTopToggleBtn");
+    const closeBtn = document.getElementById("dscInitCloseBtn");
+    const initCard = document.getElementById("dscInitiateCard");
+    if (topBtn && initCard) {
+        topBtn.addEventListener("click", function () {
+            initCard.classList.toggle("d-none");
+        });
+    }
+    if (closeBtn && initCard) {
+        closeBtn.addEventListener("click", function () {
+            initCard.classList.add("d-none");
+        });
+    }
+});
+</script>';
+?>
 
 <?php include __DIR__ . '/../includes/layout_end.php'; ?>

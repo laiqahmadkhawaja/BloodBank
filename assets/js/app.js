@@ -1314,4 +1314,52 @@
             e.stopPropagation();
         }
     }, true);
+
+    window.bbmsValidateBloodCompat = function (compatMap, patientBg, items, warnEl, submitBtns) {
+        function fmtBg(bg) {
+            const s = String(bg || '').trim().toUpperCase();
+            if (!s || s === 'FFP') return s;
+            return s.endsWith('-') ? s.slice(0, -1) + ' -ve' : (s.endsWith('+') ? s.slice(0, -1) + ' +ve' : s);
+        }
+        const pBg = String(patientBg || '').trim().toUpperCase();
+        if (!pBg || pBg === 'FFP' || !compatMap || !compatMap[pBg]) {
+            if (warnEl) {
+                warnEl.classList.add('d-none');
+                warnEl.textContent = '';
+            }
+            if (submitBtns && submitBtns.forEach) {
+                submitBtns.forEach(function (b) { if (b) b.disabled = false; });
+            }
+            return true;
+        }
+        const allowed = (compatMap[pBg] || [pBg]).map(function (x) { return String(x).toUpperCase(); });
+        const bad = [];
+        (items || []).forEach(function (it) {
+            const dBg = String((it && it.bg) || '').trim().toUpperCase();
+            if (!dBg || dBg === 'FFP') return;
+            if (allowed.indexOf(dBg) === -1) {
+                bad.push((it.label || 'Unit') + ' (' + fmtBg(dBg) + ')');
+            }
+        });
+        if (bad.length > 0) {
+            const msg = 'Incompatible Blood Group! Patient (' + fmtBg(pBg) + ') cannot receive: ' + bad.join(', ')
+                + '. Compatible donor groups: ' + allowed.map(fmtBg).join(', ') + '.';
+            if (warnEl) {
+                warnEl.textContent = msg;
+                warnEl.classList.remove('d-none');
+            }
+            if (submitBtns && submitBtns.forEach) {
+                submitBtns.forEach(function (b) { if (b) b.disabled = true; });
+            }
+            return false;
+        }
+        if (warnEl) {
+            warnEl.classList.add('d-none');
+            warnEl.textContent = '';
+        }
+        if (submitBtns && submitBtns.forEach) {
+            submitBtns.forEach(function (b) { if (b) b.disabled = false; });
+        }
+        return true;
+    };
 })();
