@@ -583,16 +583,29 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
         </a>
     </div>
     <div class="col-6 col-md-3">
-        <a href="<?= e(url('pages/inventory.php?expiring=' . $expUrgentDays . '&sort=fefo')) ?>" class="text-decoration-none">
-            <div class="bbms-stat-card border-warning-subtle h-100 d-flex flex-column justify-content-between p-3">
+        <?php
+        $dashExpiredPastCount = (int)db_fetch_val(
+            "SELECT COUNT(*) FROM blood_units WHERE is_deleted = 0 AND ((inventory_status IN ('Available','Reserved') AND expiry_date < CURDATE()) OR inventory_status = 'Expired')"
+        );
+        $expCardHref = $dashExpiredPastCount > 0
+            ? url('pages/inventory.php?expiring=expired&sort=fefo')
+            : url('pages/inventory.php?expiring=' . $expUrgentDays . '&sort=fefo');
+        ?>
+        <a href="<?= e($expCardHref) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card <?= $dashExpiredPastCount > 0 ? 'border-danger-subtle' : 'border-warning-subtle' ?> h-100 d-flex flex-column justify-content-between p-3">
                 <div>
                     <div class="d-flex align-items-center justify-content-between gap-1">
                         <span class="text-muted small fw-semibold">Expiring in <?= $expUrgentDays ?> Days</span>
-                        <i class="bi bi-hourglass-split text-warning"></i>
+                        <i class="bi bi-hourglass-split <?= $dashExpiredPastCount > 0 ? 'text-danger' : 'text-warning' ?>"></i>
                     </div>
-                    <div class="fs-4 fw-bold text-warning lh-sm my-1"><?= (int)($invSummary['exp_7_days'] ?? 0) ?></div>
+                    <div class="d-flex align-items-baseline gap-2 my-1">
+                        <span class="fs-4 fw-bold text-warning lh-sm"><?= (int)($invSummary['exp_7_days'] ?? 0) ?></span>
+                        <?php if ($dashExpiredPastCount > 0): ?>
+                        <span class="badge bg-danger">Expired: <?= $dashExpiredPastCount ?></span>
+                        <?php endif; ?>
+                    </div>
                 </div>
-                <div class="small text-muted">3 / 7 / 15-Day Watch &rarr;</div>
+                <div class="small text-muted">Expired / 3 / 7 / 15-Day Watch &rarr;</div>
             </div>
         </a>
     </div>

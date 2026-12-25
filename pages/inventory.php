@@ -64,6 +64,69 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         redirect('pages/inventory.php');
     }
 
+    if ($action === 'update_expiry_date') {
+        require_any_perm(['inventory.edit', 'inventory.adjust_stock']);
+        $returnQs = ltrim(trim((string)($_POST['return_qs'] ?? '')), '?');
+        $redirectTo = $returnQs !== '' ? ('pages/inventory.php?' . $returnQs) : ('pages/inventory.php?view=' . $unitId);
+        $rawExp = trim((string)($_POST['new_expiry_date'] ?? ''));
+        $newExpDate = $rawExp !== '' ? (bbms_parse_date($rawExp) ?? '') : '';
+        $reason = trim((string)($_POST['reason'] ?? '')) ?: 'Expiry date updated / reversed';
+
+        if (in_array($unit['inventory_status'], ['Issued', 'Transferred'], true)) {
+            set_flash('danger', "Cannot update expiry date for unit {$unit['barcode']} (Status: {$unit['inventory_status']}).");
+            redirect($redirectTo);
+        }
+        if ($newExpDate === '') {
+            set_flash('danger', 'Please enter a valid Expiry Date (DD/MM/YYYY).');
+            redirect($redirectTo);
+        }
+
+        db_begin();
+        try {
+            $oldExp = (string)$unit['expiry_date'];
+            $curStatus = (string)$unit['inventory_status'];
+            $newStatus = $curStatus;
+            $todayYmd = date('Y-m-d');
+            if ($newExpDate >= $todayYmd && in_array($curStatus, ['Expired', 'Discarded'], true)) {
+                $newStatus = ($unit['testing_status'] === 'Approved' && $unit['group_status'] === 'Confirmed') ? 'Available' : 'Quarantine';
+            }
+            db_exec(
+                "UPDATE blood_units SET expiry_date = ?, inventory_status = ?, is_quarantined = ? WHERE id = ?",
+                [$newExpDate, $newStatus, ($newStatus === 'Quarantine' ? 1 : 0), $unitId],
+                'ssii'
+            );
+            record_inventory_movement([
+                'blood_unit_id' => $unitId,
+                'from_status' => $curStatus,
+                'to_status' => $newStatus,
+                'from_location_id' => $unit['storage_location_id'],
+                'to_location_id' => $unit['storage_location_id'],
+                'transaction_type' => 'Authorized correction',
+                'approved_by' => (int)current_user()['id'],
+                'reference_type' => 'expiry_update',
+                'reference_id' => $unitId,
+                'reference_code' => $unit['barcode'],
+                'reason' => "Expiry changed ({$oldExp} -> {$newExpDate}): {$reason}",
+            ]);
+            audit_log(
+                'INVENTORY_EXPIRY_UPDATED',
+                'inventory',
+                $unitId,
+                $unit['barcode'],
+                ['expiry_date' => $oldExp, 'status' => $curStatus],
+                ['expiry_date' => $newExpDate, 'status' => $newStatus],
+                $reason
+            );
+            db_commit();
+            $dispBagMsg = bbms_display_bag_no($unit['barcode']) ?: $unit['barcode'];
+            set_flash('success', "Bag {$dispBagMsg} expiry updated to " . format_date($newExpDate) . ($newStatus === 'Available' ? ' — restored to Available Stock.' : '.'));
+        } catch (Throwable $e) {
+            db_rollback();
+            set_flash('danger', 'Failed to update expiry date: ' . $e->getMessage());
+        }
+        redirect($redirectTo);
+    }
+
     if ($action === 'transfer_storage') {
         require_perm('inventory.edit');
         $newLocId = (int)($_POST['storage_location_id'] ?? 0);
@@ -256,6 +319,29 @@ if ($viewId > 0) {
             </div>
             <?php endif; ?>
 
+            <?php if (has_any_perm(['inventory.edit', 'inventory.adjust_stock']) && !in_array($unit['inventory_status'], ['Issued', 'Transferred'], true)): ?>
+            <div class="bbms-card p-3 mb-3 border-primary-subtle">
+                <h3 class="h6 fw-bold mb-2 text-primary"><i class="bi bi-calendar-check me-1"></i>Edit / Reverse Expiry Date</h3>
+                <form method="post" class="row g-2">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="update_expiry_date">
+                    <input type="hidden" name="unit_id" value="<?= $viewId ?>">
+                    <input type="hidden" name="return_qs" value="<?= e('view=' . $viewId) ?>">
+                    <div class="col-5">
+                        <label class="form-label small fw-semibold mb-1">New Expiry Date *</label>
+                        <input type="text" name="new_expiry_date" data-pk-date="1" class="form-control form-control-sm" value="<?= e(format_date($unit['expiry_date'])) ?>" placeholder="DD/MM/YYYY" required>
+                    </div>
+                    <div class="col-7">
+                        <label class="form-label small fw-semibold mb-1">Reason / Note *</label>
+                        <input type="text" name="reason" class="form-control form-control-sm" placeholder="e.g. Date corrected / Reverse expiry" required>
+                    </div>
+                    <div class="col-12">
+                        <button type="submit" class="btn btn-sm btn-primary fw-semibold">Update Expiry &amp; Restore Stock</button>
+                    </div>
+                </form>
+            </div>
+            <?php endif; ?>
+
             <?php if (has_perm('inventory.edit') && !in_array($unit['inventory_status'], ['Issued', 'Discarded', 'Transferred'], true)): ?>
             <div class="bbms-card p-3 mb-3">
                 <h3 class="h6 fw-bold mb-2">Storage Location Transfer</h3>
@@ -386,7 +472,9 @@ if ($barcodeFilter !== '') {
     $like = '%' . $barcodeFilter . '%';
     array_push($params, $like, $like, $like, $like, $like);
 }
-if ($expWindow === 'today') {
+if ($expWindow === 'expired') {
+    $where[] = "((bu.inventory_status IN ('Available','Reserved') AND bu.expiry_date < CURDATE()) OR bu.inventory_status = 'Expired')";
+} elseif ($expWindow === 'today') {
     $where[] = "bu.expiry_date = CURDATE() AND bu.inventory_status IN ('Available','Reserved')";
 } elseif (ctype_digit($expWindow) && (int)$expWindow > 0) {
     $expDaysInt = min(3650, (int)$expWindow);
@@ -444,18 +532,20 @@ $units = db_fetch_all(
     $params
 );
 
+$expPast = (int)db_fetch_val("SELECT COUNT(*) FROM blood_units WHERE is_deleted=0 AND ((inventory_status IN ('Available','Reserved') AND expiry_date < CURDATE()) OR inventory_status = 'Expired')");
 $exp3 = (int)db_fetch_val("SELECT COUNT(*) FROM blood_units WHERE is_deleted=0 AND inventory_status IN ('Available','Reserved') AND expiry_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 3 DAY)");
 $exp7 = (int)db_fetch_val("SELECT COUNT(*) FROM blood_units WHERE is_deleted=0 AND inventory_status IN ('Available','Reserved') AND expiry_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 7 DAY)");
-$invPendingUnits = ($statusFilter !== 'Testing Pending')
+$exp15 = (int)db_fetch_val("SELECT COUNT(*) FROM blood_units WHERE is_deleted=0 AND inventory_status IN ('Available','Reserved') AND expiry_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 15 DAY)");
+$invPendingUnits = ($statusFilter !== 'Testing Pending' && $expWindow === '')
     ? bbms_get_pending_stock_units($bgFilter !== '' ? $bgFilter : null)
     : [];
 
 $isExpiryView = ($expWindow !== '');
 $page_title = $isExpiryView
-    ? 'Expiry Watch (' . ($expWindow === 'today' ? 'Expiring Today' : 'Within ' . $expWindow . ' Days') . ')'
+    ? 'Expiry Watch (' . ($expWindow === 'expired' ? 'Already Expired' : ($expWindow === 'today' ? 'Expiring Today' : 'Within ' . $expWindow . ' Days')) . ')'
     : ($compFilter > 0 ? 'FFP / Component Stock' : ($excludeFfp ? 'Whole Blood Stock' : 'Blood Inventory Management'));
 $page_subtitle = $isExpiryView
-    ? 'Bags expiring soon (FEFO priority) — switch between 3-Day, 7-Day, and 15-Day watch'
+    ? 'Check expired / expiring bags, reverse or fix expiry dates, or discard expired stock'
     : 'Bag-level blood and component stock with supplier/source path, FEFO sorting, and traceability ledger';
 $breadcrumbs = [['label' => 'Inventory'], ['label' => $isExpiryView ? 'Expiry Watch' : 'Blood Units']];
 $page_actions = '<div class="d-flex gap-2 flex-wrap bbms-no-print">'
@@ -465,12 +555,20 @@ include __DIR__ . '/../includes/layout_start.php';
 ?>
 
 <?php if ($isExpiryView): ?>
-<div class="alert alert-warning d-flex justify-content-between align-items-center flex-wrap gap-2 small mb-3 bbms-no-print">
-    <div><i class="bi bi-hourglass-split me-1"></i><strong>Expiry Watch:</strong> <?= $exp3 ?> unit(s) expiring within 3 days &bull; <?= $exp7 ?> unit(s) expiring within 7 days.</div>
+<div class="alert <?= $expWindow === 'expired' ? 'alert-danger' : 'alert-warning' ?> d-flex justify-content-between align-items-center flex-wrap gap-2 small mb-3 bbms-no-print">
+    <div>
+        <i class="bi bi-hourglass-split me-1"></i>
+        <strong>Expiry Watch:</strong>
+        <span class="text-danger fw-bold"><?= $expPast ?> Expired</span> &bull;
+        <?= $exp3 ?> in 3d &bull;
+        <?= $exp7 ?> in 7d &bull;
+        <?= $exp15 ?> in 15d
+    </div>
     <div class="d-flex gap-1 flex-wrap">
-        <a href="<?= e(url('pages/inventory.php?expiring=3&sort=fefo')) ?>" class="btn btn-sm <?= $expWindow === '3' ? 'btn-dark' : 'btn-warning' ?>">View 3-Day</a>
-        <a href="<?= e(url('pages/inventory.php?expiring=7&sort=fefo')) ?>" class="btn btn-sm <?= $expWindow === '7' ? 'btn-dark' : 'btn-outline-dark' ?>">View 7-Day</a>
-        <a href="<?= e(url('pages/inventory.php?expiring=15&sort=fefo')) ?>" class="btn btn-sm <?= $expWindow === '15' ? 'btn-dark' : 'btn-outline-dark' ?>">View 15-Day</a>
+        <a href="<?= e(url('pages/inventory.php?expiring=expired&sort=fefo')) ?>" class="btn btn-sm <?= $expWindow === 'expired' ? 'btn-danger fw-bold' : 'btn-outline-danger fw-semibold' ?>">Expired (<?= $expPast ?>)</a>
+        <a href="<?= e(url('pages/inventory.php?expiring=3&sort=fefo')) ?>" class="btn btn-sm <?= $expWindow === '3' ? 'btn-dark' : 'btn-warning' ?>">3-Day (<?= $exp3 ?>)</a>
+        <a href="<?= e(url('pages/inventory.php?expiring=7&sort=fefo')) ?>" class="btn btn-sm <?= $expWindow === '7' ? 'btn-dark' : 'btn-outline-dark' ?>">7-Day (<?= $exp7 ?>)</a>
+        <a href="<?= e(url('pages/inventory.php?expiring=15&sort=fefo')) ?>" class="btn btn-sm <?= $expWindow === '15' ? 'btn-dark' : 'btn-outline-dark' ?>">15-Day (<?= $exp15 ?>)</a>
     </div>
 </div>
 <?php endif; ?>
@@ -522,7 +620,7 @@ include __DIR__ . '/../includes/layout_start.php';
                 <i class="bi bi-trash me-1"></i>Discard Selected (<span id="invDiscardCountBtn">0</span>)
             </button>
             <?php endif; ?>
-            <?php if (has_perm('issues.view')): ?>
+            <?php if (!$isExpiryView && has_perm('issues.view')): ?>
             <button type="button" id="invIssueSelectedBtn" class="btn btn-sm btn-blood fw-semibold py-0 px-3">
                 <i class="bi bi-droplet-half me-1"></i>Issue Selected (<span id="invSelCountBtn">0</span>)
             </button>
@@ -617,28 +715,54 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td><?= status_badge($u['inventory_status']) ?></td>
                     <td>
                         <div class="d-inline-flex gap-1 align-items-center">
-                            <?php if ($canPickIssue): ?>
-                            <button type="button"
-                                    class="btn btn-sm btn-success py-0 px-2 btn-inv-issue"
-                                    data-unit-id="<?= (int)$u['id'] ?>"
-                                    data-bag-label="<?= e($bagDispLbl) ?>"
-                                    data-group="<?= e($grpDispLbl) ?>"
-                                    data-comp="<?= e($u['short_code']) ?>"
-                                    data-expiry="<?= e($expDispLbl) ?>">
-                                Issue
-                            </button>
-                            <?php endif; ?>
-                            <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="btn btn-sm btn-outline-secondary py-0 px-2">Label</a>
-                            <?php if ($canDiscardRow): ?>
-                            <button type="button"
-                                    class="btn btn-sm btn-danger py-0 px-2 btn-inv-discard"
-                                    data-unit-id="<?= (int)$u['id'] ?>"
-                                    data-bag-label="<?= e($bagDispLbl) ?>"
-                                    data-group="<?= e($grpDispLbl) ?>"
-                                    data-comp="<?= e($u['short_code']) ?>"
-                                    data-expiry="<?= e($expDispLbl) ?>">
-                                Discard
-                            </button>
+                            <?php if ($isExpiryView): ?>
+                                <?php if (has_any_perm(['inventory.edit', 'inventory.adjust_stock'])): ?>
+                                <button type="button"
+                                        class="btn btn-sm btn-primary py-0 px-2 btn-inv-fix-expiry text-nowrap"
+                                        data-unit-id="<?= (int)$u['id'] ?>"
+                                        data-bag-label="<?= e($bagDispLbl) ?>"
+                                        data-group="<?= e($grpDispLbl) ?>"
+                                        data-comp="<?= e($u['short_code']) ?>"
+                                        data-expiry="<?= e($expDispLbl) ?>">
+                                    <i class="bi bi-arrow-counterclockwise me-1"></i>Reverse / Fix Expiry
+                                </button>
+                                <?php endif; ?>
+                                <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="btn btn-sm btn-outline-secondary py-0 px-2">Label</a>
+                                <?php if ($canDiscardRow): ?>
+                                <button type="button"
+                                        class="btn btn-sm btn-danger py-0 px-2 btn-inv-discard"
+                                        data-unit-id="<?= (int)$u['id'] ?>"
+                                        data-bag-label="<?= e($bagDispLbl) ?>"
+                                        data-group="<?= e($grpDispLbl) ?>"
+                                        data-comp="<?= e($u['short_code']) ?>"
+                                        data-expiry="<?= e($expDispLbl) ?>">
+                                    Discard
+                                </button>
+                                <?php endif; ?>
+                            <?php else: ?>
+                                <?php if ($canPickIssue): ?>
+                                <button type="button"
+                                        class="btn btn-sm btn-success py-0 px-2 btn-inv-issue"
+                                        data-unit-id="<?= (int)$u['id'] ?>"
+                                        data-bag-label="<?= e($bagDispLbl) ?>"
+                                        data-group="<?= e($grpDispLbl) ?>"
+                                        data-comp="<?= e($u['short_code']) ?>"
+                                        data-expiry="<?= e($expDispLbl) ?>">
+                                    Issue
+                                </button>
+                                <?php endif; ?>
+                                <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="btn btn-sm btn-outline-secondary py-0 px-2">Label</a>
+                                <?php if ($canDiscardRow): ?>
+                                <button type="button"
+                                        class="btn btn-sm btn-danger py-0 px-2 btn-inv-discard"
+                                        data-unit-id="<?= (int)$u['id'] ?>"
+                                        data-bag-label="<?= e($bagDispLbl) ?>"
+                                        data-group="<?= e($grpDispLbl) ?>"
+                                        data-comp="<?= e($u['short_code']) ?>"
+                                        data-expiry="<?= e($expDispLbl) ?>">
+                                    Discard
+                                </button>
+                                <?php endif; ?>
                             <?php endif; ?>
                         </div>
                     </td>
@@ -864,6 +988,44 @@ include __DIR__ . '/../includes/layout_start.php';
 </div>
 <?php endif; ?>
 
+<!-- Reverse / Update Expiry Date Modal -->
+<?php if (has_any_perm(['inventory.edit', 'inventory.adjust_stock'])): ?>
+<div class="modal fade" id="invFixExpiryModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header py-2 bg-primary-subtle">
+                <h6 class="modal-title fw-bold text-primary"><i class="bi bi-arrow-counterclockwise me-1"></i>Reverse / Update Expiry Date</h6>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <form method="post">
+                <?= csrf_field() ?>
+                <input type="hidden" name="action" value="update_expiry_date">
+                <input type="hidden" name="unit_id" id="invFixExpUnitId" value="">
+                <input type="hidden" name="return_qs" value="<?= e($_SERVER['QUERY_STRING'] ?? '') ?>">
+                <div class="modal-body p-3 small">
+                    <div class="bg-light border rounded p-2 mb-3">
+                        <div>Bag: <strong id="invFixExpBagLbl" class="text-dark">—</strong></div>
+                        <div class="text-muted">Current Expiry: <strong id="invFixExpOldDate" class="text-danger">—</strong></div>
+                    </div>
+                    <div class="mb-2">
+                        <label class="form-label small fw-semibold mb-1">New Expiry Date * (DD/MM/YYYY)</label>
+                        <input type="text" name="new_expiry_date" id="invFixExpNewDate" data-pk-date="1" class="form-control form-control-sm fw-bold" placeholder="DD/MM/YYYY" required>
+                    </div>
+                    <div>
+                        <label class="form-label small fw-semibold mb-1">Reason / Note *</label>
+                        <input type="text" name="reason" id="invFixExpReason" class="form-control form-control-sm" value="Expiry date corrected / restored to Ready Stock" required>
+                    </div>
+                </div>
+                <div class="modal-footer py-2">
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-sm btn-primary fw-semibold"><i class="bi bi-check2-circle me-1"></i>Save &amp; Restore Bag</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+<?php endif; ?>
+
 <?php
 $extra_scripts = '<script>
 document.addEventListener("DOMContentLoaded", function(){
@@ -872,6 +1034,8 @@ document.addEventListener("DOMContentLoaded", function(){
     const modal = new bootstrap.Modal(modalEl);
     const discardModalEl = document.getElementById("invDiscardModal");
     const discardModal = discardModalEl ? new bootstrap.Modal(discardModalEl) : null;
+    const fixExpModalEl = document.getElementById("invFixExpiryModal");
+    const fixExpModal = fixExpModalEl ? new bootstrap.Modal(fixExpModalEl) : null;
     const patBase = ' . json_encode(url('pages/quick_issue.php?unit_ids=')) . ';
     const bulkBase = ' . json_encode(url('pages/bulk_sale.php?unit_ids=')) . ';
     const bulkBar = document.getElementById("invBulkBar");
@@ -973,6 +1137,17 @@ document.addEventListener("DOMContentLoaded", function(){
     document.querySelectorAll(".btn-inv-discard").forEach(function(btn){
         btn.addEventListener("click", function(){
             openDiscardModalForItems([readItemFromEl(btn)]);
+        });
+    });
+    document.querySelectorAll(".btn-inv-fix-expiry").forEach(function(btn){
+        btn.addEventListener("click", function(){
+            if (!fixExpModal) return;
+            const item = readItemFromEl(btn);
+            document.getElementById("invFixExpUnitId").value = item.id;
+            document.getElementById("invFixExpBagLbl").textContent = item.bag + " [" + item.group + " " + item.comp + "]";
+            document.getElementById("invFixExpOldDate").textContent = item.expiry;
+            document.getElementById("invFixExpNewDate").value = item.expiry;
+            fixExpModal.show();
         });
     });
 
