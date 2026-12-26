@@ -217,13 +217,14 @@ include __DIR__ . '/../includes/layout_start.php';
                 <input type="hidden" name="sub_token" value="<?= e(issue_submission_token('quick_donate')) ?>">
 
                 <div class="mb-3">
+                    <?php $qdInitMode = (($_GET['mode'] ?? '') === 'register') ? 'register' : ($preselectDonorId > 0 ? 'existing' : 'new'); ?>
                     <label class="form-label fw-bold small">1. Donor Details (ڈونر کی تفصیلات)</label>
                     <div class="btn-group w-100 mb-2" role="group">
-                        <input type="radio" class="btn-check" name="donor_mode" id="modeNew" value="new" <?= $preselectDonorId <= 0 ? 'checked' : '' ?>>
+                        <input type="radio" class="btn-check" name="donor_mode" id="modeNew" value="new" <?= $qdInitMode === 'new' ? 'checked' : '' ?>>
                         <label class="btn btn-sm btn-outline-danger" for="modeNew"><i class="bi bi-person-plus me-1"></i>New Donor + Bag</label>
-                        <input type="radio" class="btn-check" name="donor_mode" id="modeExisting" value="existing" <?= $preselectDonorId > 0 ? 'checked' : '' ?>>
+                        <input type="radio" class="btn-check" name="donor_mode" id="modeExisting" value="existing" <?= $qdInitMode === 'existing' ? 'checked' : '' ?>>
                         <label class="btn btn-sm btn-outline-primary" for="modeExisting"><i class="bi bi-people me-1"></i>Existing Donor</label>
-                        <input type="radio" class="btn-check" name="donor_mode" id="modeRegisterOnly" value="register_only">
+                        <input type="radio" class="btn-check" name="donor_mode" id="modeRegisterOnly" value="register_only" <?= $qdInitMode === 'register' ? 'checked' : '' ?>>
                         <label class="btn btn-sm btn-outline-dark" for="modeRegisterOnly"><i class="bi bi-person-check me-1"></i>Grouping Only (صرف ڈونر رجسٹر)</label>
                     </div>
 

@@ -75,6 +75,63 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             set_flash('danger', 'Discard failed: ' . $e->getMessage());
         }
         redirect('pages/discards.php');
+    } elseif ($action === 'restore_discard_unit') {
+        require_any_perm(['discards.approve', 'inventory.edit', 'inventory.adjust_stock']);
+        $dscId = (int)($_POST['discard_id'] ?? 0);
+        $newExpRaw = trim((string)($_POST['new_expiry_date'] ?? ''));
+        $newExp = bbms_parse_date($newExpRaw, '') ?: '';
+        $reason = trim((string)($_POST['reason'] ?? 'Restored from Discards to Ready Stock'));
+        if ($newExp === '') {
+            set_flash('danger', 'Please enter a valid new Expiry Date (DD/MM/YYYY).');
+            redirect('pages/discards.php');
+        }
+        $dsc = db_fetch_one(
+            "SELECT bd.*, bu.barcode, bu.inventory_status, bu.storage_location_id, bu.expiry_date
+             FROM blood_discards bd
+             INNER JOIN blood_units bu ON bu.id = bd.blood_unit_id
+             WHERE bd.id = ?",
+            [$dscId],
+            'i'
+        );
+        if (!$dsc) {
+            set_flash('danger', 'Discard record not found.');
+            redirect('pages/discards.php');
+        }
+        db_begin();
+        try {
+            db_exec(
+                "UPDATE blood_units
+                 SET inventory_status = 'Available', expiry_date = ?, is_quarantined = 0, quarantine_reason = NULL, is_reserved = 0
+                 WHERE id = ?",
+                [$newExp, (int)$dsc['blood_unit_id']],
+                'si'
+            );
+            $restNote = mb_substr(trim((string)$dsc['reason_details'] . ' [Restored to Available on ' . date('d/m/Y') . ', New Exp: ' . format_date($newExp) . ($reason !== '' ? ' — ' . $reason : '') . ']'), 0, 500);
+            db_exec(
+                "UPDATE blood_discards SET status = 'Rejected', reason_details = ? WHERE id = ?",
+                [$restNote, $dscId],
+                'si'
+            );
+            db_insert(
+                "INSERT INTO inventory_movements (blood_unit_id, movement_type, from_status, to_status, from_location_id, to_location_id, reference_type, reference_id, reason, performed_by)
+                 VALUES (?, 'Adjustment', ?, 'Available', ?, ?, 'discard_restore', ?, ?, ?)",
+                [(int)$dsc['blood_unit_id'], (string)$dsc['inventory_status'], (int)$dsc['storage_location_id'], (int)$dsc['storage_location_id'], $dscId, $reason, $uid]
+            );
+            audit_log('DISCARD_RESTORED_TO_STOCK', 'discards', (int)$dsc['blood_unit_id'], (string)$dsc['barcode'], [
+                'old_status' => $dsc['inventory_status'],
+                'old_expiry' => $dsc['expiry_date'],
+            ], [
+                'new_status' => 'Available',
+                'new_expiry' => $newExp,
+                'reason' => $reason,
+            ]);
+            db_commit();
+            set_flash('success', "Bag {$dsc['barcode']} restored to Available Stock with new Expiry Date " . format_date($newExp) . ".");
+        } catch (Throwable $e) {
+            db_rollback();
+            set_flash('danger', 'Restore failed: ' . $e->getMessage());
+        }
+        redirect('pages/discards.php');
     } elseif ($action === 'approve_discard') {
         require_perm('discards.approve');
         $dscId = (int)($_POST['discard_id'] ?? 0);
@@ -166,7 +223,8 @@ if ($qFilter !== '') {
 $dscWhereSql = implode(' AND ', $dscWhere);
 
 $discards = db_fetch_all(
-    "SELECT bd.*, bu.barcode, bc.short_code,
+    "SELECT bd.*, bu.barcode, bu.collection_datetime, bu.expiry_date, bu.created_at AS unit_created_at, bc.short_code,
+            COALESCE(don.donation_code, '') AS donation_code,
             COALESCE(d.full_name, '') AS source_name,
             COALESCE(d.donor_type, '') AS donor_type,
             u.full_name AS init_name,
@@ -349,9 +407,27 @@ include __DIR__ . '/../includes/layout_start.php';
                         <span class="badge bg-light text-dark border"><?= e($ds['short_code']) ?></span>
                     </td>
                     <td data-sort-val="<?= e(strtolower($srcName)) ?>">
-                        <?php if ($srcName !== ''): ?>
-                        <div class="fw-semibold"><?= e($srcName) ?></div>
-                        <small class="text-muted"><?= e($srcKind) ?></small>
+                        <?php $purExpRow = null; if ($srcName !== ''):
+                            $isPurchDsc = (($ds['donor_type'] ?? '') === 'External Purchase');
+                            $inDateRaw = (string)($ds['collection_datetime'] ?: ($ds['unit_created_at'] ?? ''));
+                            $purExpRow = $isPurchDsc ? bbms_find_purchase_expense_for_unit([
+                                'id' => (int)$ds['blood_unit_id'],
+                                'barcode' => (string)$ds['barcode'],
+                                'donation_code' => (string)($ds['donation_code'] ?? ''),
+                                'donor_name' => $srcName,
+                                'donor_type' => (string)($ds['donor_type'] ?? ''),
+                                'collection_datetime' => (string)($ds['collection_datetime'] ?? ''),
+                                'created_at' => (string)($ds['unit_created_at'] ?? ''),
+                            ]) : null;
+                        ?>
+                        <div class="fw-semibold"><a href="<?= e(url('pages/party_ledger.php?mode=party&party=' . urlencode($srcName))) ?>" target="_blank" rel="noopener" class="text-decoration-none text-reset"><?= e($srcName) ?></a></div>
+                        <small class="text-muted">
+                            <?= e($srcKind) ?>
+                            <?php if ($inDateRaw !== ''): ?>&bull; In: <?= e(format_date($inDateRaw)) ?><?php endif; ?>
+                            <?php if ($purExpRow && !empty($purExpRow['id'])): ?>
+                                &bull; <a href="<?= e(url('pages/purchase_bill.php?id=' . (int)$purExpRow['id'])) ?>" target="_blank" rel="noopener" class="text-decoration-none fw-semibold"><i class="bi bi-receipt"></i> Bill</a>
+                            <?php endif; ?>
+                        </small>
                         <?php else: ?>
                         <span class="text-muted">—</span>
                         <?php endif; ?>
@@ -377,7 +453,22 @@ include __DIR__ . '/../includes/layout_start.php';
                             </form>
                         </div>
                         <?php else: ?>
+                        <div class="d-flex align-items-center flex-wrap gap-1">
+                            <?php if (!empty($purExpRow['id'])): ?>
+                            <a href="<?= e(url('pages/purchase_bill.php?id=' . (int)$purExpRow['id'])) ?>" target="_blank" rel="noopener" class="btn btn-sm btn-outline-primary py-0 px-2 text-nowrap" title="Open Purchase Bill"><i class="bi bi-receipt me-1"></i>Bill</a>
+                            <?php endif; ?>
+                            <?php if ($ds['status'] === 'Approved' && has_any_perm(['discards.approve', 'inventory.edit', 'inventory.adjust_stock'])): ?>
+                            <button type="button"
+                                    class="btn btn-sm btn-outline-success py-0 px-2 text-nowrap dsc-btn-restore"
+                                    data-dsc-id="<?= (int)$ds['id'] ?>"
+                                    data-bag="<?= e($bagText) ?>"
+                                    data-expiry="<?= e(!empty($ds['expiry_date']) ? date('d/m/Y', strtotime((string)$ds['expiry_date'])) : date('d/m/Y', strtotime('+7 days'))) ?>"
+                                    title="Reverse Discard & Fix Expiry">
+                                <i class="bi bi-arrow-counterclockwise me-1"></i>Reverse
+                            </button>
+                            <?php endif; ?>
                             <span class="text-muted"><?= e($ds['approver_name'] ?: $ds['init_name']) ?></span>
+                        </div>
                         <?php endif; ?>
                     </td>
                 </tr>
@@ -387,6 +478,52 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
 </div>
 
+<!-- Reverse / Restore Discarded Bag Modal -->
+<div class="modal fade bbms-no-print" id="dscRestoreModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-sm">
+        <form method="post" class="modal-content">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="restore_discard_unit">
+            <input type="hidden" name="discard_id" id="dscRestId" value="">
+            <div class="modal-header py-2 bg-success-subtle">
+                <h6 class="modal-title fw-bold mb-0"><i class="bi bi-arrow-counterclockwise me-1"></i>Reverse / Restore Bag</h6>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body small">
+                <div class="mb-2 p-2 rounded bg-light border">
+                    Bag: <strong id="dscRestBag">—</strong>
+                </div>
+                <div class="mb-2">
+                    <label class="form-label fw-semibold mb-1">New Expiry Date * (DD/MM/YYYY)</label>
+                    <input type="text" name="new_expiry_date" id="dscRestExpiry" data-pk-date="1" class="form-control form-control-sm fw-bold" required>
+                </div>
+                <div class="mb-1">
+                    <label class="form-label fw-semibold mb-1">Reason *</label>
+                    <input type="text" name="reason" class="form-control form-control-sm" value="Restored from Discards to Ready Stock" required>
+                </div>
+            </div>
+            <div class="modal-footer py-2">
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="submit" class="btn btn-sm btn-success fw-semibold">Restore to Stock</button>
+            </div>
+        </form>
+    </div>
+</div>
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+    const restModEl = document.getElementById("dscRestoreModal");
+    if (!restModEl || typeof bootstrap === "undefined") return;
+    const restMod = new bootstrap.Modal(restModEl);
+    document.querySelectorAll(".dsc-btn-restore").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+            document.getElementById("dscRestId").value = btn.dataset.dscId || "";
+            document.getElementById("dscRestBag").textContent = btn.dataset.bag || "—";
+            document.getElementById("dscRestExpiry").value = btn.dataset.expiry || "";
+            restMod.show();
+        });
+    });
+});
+</script>
 <?php
 $extra_scripts = '<script>
 document.addEventListener("DOMContentLoaded", function () {

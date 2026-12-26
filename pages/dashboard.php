@@ -229,12 +229,20 @@ $openTempAlerts = (int)db_fetch_val("SELECT COUNT(*) FROM temperature_alerts WHE
 $pendingStockCount = bbms_get_pending_stock_count();
 $consumableItems = $simpleMode ? bbms_get_consumables() : [];
 $progressDate = $simpleMode ? (bbms_parse_date((string)($_GET['progress_date'] ?? ''), date('Y-m-d')) ?: date('Y-m-d')) : date('Y-m-d');
-$progScope = ($simpleMode && $openShiftNow && (($_GET['prog_scope'] ?? '') === 'shift')) ? 'shift' : 'day';
-if ($progScope === 'shift' && $openShiftNow) {
+$lastClosedShift = ($simpleMode) ? db_fetch_one("SELECT * FROM daily_shifts WHERE status = 'Closed' ORDER BY id DESC LIMIT 1") : null;
+$reqProgScope = (string)($_GET['prog_scope'] ?? '');
+if ($simpleMode && $reqProgScope === 'last_shift' && $lastClosedShift) {
+    $progScope = 'last_shift';
+    $progressDate = (string)$lastClosedShift['shift_date'];
+    $dailyProgress = bbms_get_daily_working_summary($progressDate, null, (string)$lastClosedShift['started_at'], (string)$lastClosedShift['ended_at'], (float)$lastClosedShift['opening_cash']);
+    $progLabSummary = has_perm('laboratory.view') ? bbms_lab_get_summary($progressDate, (string)$lastClosedShift['started_at'], (string)$lastClosedShift['ended_at'], (int)$lastClosedShift['id']) : ['totals' => []];
+} elseif ($simpleMode && $openShiftNow && $reqProgScope !== 'day' && !isset($_GET['progress_date'])) {
+    $progScope = 'shift';
     $progressDate = (string)$openShiftNow['shift_date'];
     $dailyProgress = bbms_get_daily_working_summary($progressDate, null, (string)$openShiftNow['started_at'], null, (float)$openShiftNow['opening_cash']);
     $progLabSummary = has_perm('laboratory.view') ? bbms_lab_get_summary($progressDate, (string)$openShiftNow['started_at'], null, (int)$openShiftNow['id']) : ['totals' => []];
 } else {
+    $progScope = 'day';
     $dailyProgress = $simpleMode ? bbms_get_daily_working_summary($progressDate) : [];
     $progLabSummary = ($simpleMode && has_perm('laboratory.view')) ? bbms_lab_get_summary($progressDate) : ['totals' => []];
 }
@@ -463,144 +471,7 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
     </div>
 </div>
 
-<!-- ROW 7: 4 Stock & Operations Boxes (Whole Blood Stock | FFP Stock | Separation Only | Discard) -->
-<div class="row g-2 g-md-3 mb-3">
-    <div class="col-6 col-md-3">
-        <div class="bbms-stat-card border-danger-subtle h-100 d-flex flex-column justify-content-between p-3 position-relative">
-            <a href="<?= e(url('pages/inventory.php?exclude_ffp=1&status=Available')) ?>" class="stretched-link text-decoration-none">
-                <div class="d-flex align-items-center justify-content-between gap-1 mb-1">
-                    <span class="badge bg-danger">Whole Blood Stock</span>
-                    <i class="bi bi-droplet-fill text-danger"></i>
-                </div>
-                <div class="fs-4 fw-bold text-dark lh-sm"><?= $wbAvailableCount ?> <span class="small fw-normal text-muted">Bags</span></div>
-                <div class="small text-muted">Issue / Discard / Labels</div>
-            </a>
-            <?php if (has_perm('inventory.create')): ?>
-            <div class="mt-2" style="position:relative;z-index:2;">
-                <a href="<?= e(url('pages/stock_purchase.php')) ?>" class="btn btn-sm btn-outline-danger py-1 px-2 w-100"><i class="bi bi-plus-circle me-1"></i>Stock In</a>
-            </div>
-            <?php endif; ?>
-        </div>
-    </div>
-    <div class="col-6 col-md-3">
-        <div class="bbms-stat-card border-info-subtle bg-info-subtle h-100 d-flex flex-column justify-content-between p-3 position-relative">
-            <a href="<?= e(url($ffpCompId > 0 ? 'pages/inventory.php?component_id=' . $ffpCompId . '&status=Available' : 'pages/inventory.php?status=Available')) ?>" class="stretched-link text-decoration-none">
-                <div class="d-flex align-items-center justify-content-between gap-1 mb-1">
-                    <span class="badge bg-info text-dark">FFP Stock</span>
-                    <span class="small text-muted d-none d-sm-inline">Plasma</span>
-                </div>
-                <div class="fs-4 fw-bold text-dark lh-sm"><?= $ffpAvailableCount ?> <span class="small fw-normal text-muted">Bags</span></div>
-                <div class="small text-muted">Fresh Frozen Plasma</div>
-            </a>
-            <?php if (has_perm('inventory.create')): ?>
-            <div class="mt-2" style="position:relative;z-index:2;">
-                <a href="<?= e(url('pages/stock_purchase.php?preset=ffp')) ?>" class="btn btn-sm btn-primary py-1 px-2 w-100"><i class="bi bi-plus-circle me-1"></i>Add FFP</a>
-            </div>
-            <?php endif; ?>
-        </div>
-    </div>
-    <div class="col-6 col-md-3">
-        <a href="<?= e(url('pages/separation_only.php')) ?>" class="text-decoration-none">
-            <div class="bbms-stat-card border-danger-subtle h-100 d-flex flex-column justify-content-between p-3">
-                <div>
-                    <div class="d-flex align-items-center justify-content-between gap-1 mb-1">
-                        <span class="badge bg-danger-subtle text-danger">Service</span>
-                        <i class="bi bi-layers-half text-danger"></i>
-                    </div>
-                    <div class="fw-bold text-dark fs-6 lh-sm mt-1">Separation Only</div>
-                    <div class="small text-muted">PCV / FFP / PLT سیپریشن</div>
-                </div>
-                <div class="mt-2">
-                    <span class="btn btn-sm btn-outline-danger py-1 px-2 w-100">Open (Today: <?= (int)($todayTotals['separation_count'] ?? 0) ?>)</span>
-                </div>
-            </div>
-        </a>
-    </div>
-    <div class="col-6 col-md-3">
-        <div class="bbms-stat-card border-secondary-subtle h-100 d-flex flex-column justify-content-between p-3 position-relative">
-            <a href="<?= e(url('pages/discards.php')) ?>" class="stretched-link text-decoration-none">
-                <div class="d-flex align-items-center justify-content-between gap-1 mb-1">
-                    <span class="badge bg-dark text-white">Discard</span>
-                    <i class="bi bi-trash3 text-secondary"></i>
-                </div>
-                <div class="fs-4 fw-bold text-dark lh-sm"><?= $discardedTodayCount ?> <span class="small fw-normal text-muted">Today</span></div>
-                <div class="small text-muted">Total Discarded: <strong><?= $discardedTotalCount ?></strong></div>
-            </a>
-            <div class="mt-2" style="position:relative;z-index:2;">
-                <a href="<?= e(url('pages/inventory.php?status=Discarded')) ?>" class="btn btn-sm btn-outline-dark py-1 px-2 w-100"><i class="bi bi-list-ul me-1"></i>Discarded Bags</a>
-            </div>
-        </div>
-    </div>
-</div>
-
-<!-- ROW 7B: 4 Compact Summary Boxes (Ready Blood Bags | Active Donor List | Open Requests | Expiring in 7 Days) -->
-<div class="row g-2 g-md-3 mb-3">
-    <div class="col-6 col-md-3">
-        <a href="<?= e(url('pages/inventory.php?status=Available')) ?>" class="text-decoration-none">
-            <div class="bbms-stat-card h-100 d-flex flex-column justify-content-between p-3">
-                <div>
-                    <div class="text-muted small fw-semibold">Ready Blood Bags</div>
-                    <div class="fs-4 fw-bold text-success lh-sm my-1"><?= max(0, (int)($invSummary['total_available'] ?? 0) - $ffpAvailableCount) ?></div>
-                </div>
-                <div class="small text-muted">FFP Ready: <strong><?= $ffpAvailableCount ?></strong></div>
-            </div>
-        </a>
-    </div>
-    <div class="col-6 col-md-3">
-        <div class="bbms-stat-card h-100 position-relative d-flex flex-column justify-content-between p-3">
-            <a href="<?= e(url('pages/donors.php?status=Active')) ?>" class="stretched-link text-decoration-none">
-                <div class="text-muted small fw-semibold">Active Donor List</div>
-                <div class="fs-4 fw-bold text-primary lh-sm my-1"><?= (int)($donorStats['active_donors'] ?? 0) ?></div>
-                <div class="small text-muted">Registered Lifesavers</div>
-            </a>
-            <?php if (has_perm('donations.create')): ?>
-            <div class="mt-2" style="position:relative;z-index:2;">
-                <a href="<?= e(url('pages/quick_donate.php')) ?>" class="btn btn-sm btn-outline-danger py-0 px-2 w-100">+ Donor Entry</a>
-            </div>
-            <?php endif; ?>
-        </div>
-    </div>
-    <div class="col-6 col-md-3">
-        <a href="<?= e(url('pages/requests.php?open=1')) ?>" class="text-decoration-none">
-            <div class="bbms-stat-card h-100 d-flex flex-column justify-content-between p-3">
-                <div>
-                    <div class="text-muted small fw-semibold">Open Requests</div>
-                    <div class="fs-4 fw-bold text-danger lh-sm my-1"><?= (int)($reqStats['pending_requests'] ?? 0) ?></div>
-                </div>
-                <div class="small text-muted">Emergency: <strong><?= (int)($reqStats['emergency_requests'] ?? 0) ?></strong></div>
-            </div>
-        </a>
-    </div>
-    <div class="col-6 col-md-3">
-        <?php
-        $dashExpiredPastCount = (int)db_fetch_val(
-            "SELECT COUNT(*) FROM blood_units WHERE is_deleted = 0 AND ((inventory_status IN ('Available','Reserved') AND expiry_date < CURDATE()) OR inventory_status = 'Expired')"
-        );
-        $expCardHref = $dashExpiredPastCount > 0
-            ? url('pages/inventory.php?expiring=expired&sort=fefo')
-            : url('pages/inventory.php?expiring=' . $expUrgentDays . '&sort=fefo');
-        ?>
-        <a href="<?= e($expCardHref) ?>" class="text-decoration-none">
-            <div class="bbms-stat-card <?= $dashExpiredPastCount > 0 ? 'border-danger-subtle' : 'border-warning-subtle' ?> h-100 d-flex flex-column justify-content-between p-3">
-                <div>
-                    <div class="d-flex align-items-center justify-content-between gap-1">
-                        <span class="text-muted small fw-semibold">Expiring in <?= $expUrgentDays ?> Days</span>
-                        <i class="bi bi-hourglass-split <?= $dashExpiredPastCount > 0 ? 'text-danger' : 'text-warning' ?>"></i>
-                    </div>
-                    <div class="d-flex align-items-baseline gap-2 my-1">
-                        <span class="fs-4 fw-bold text-warning lh-sm"><?= (int)($invSummary['exp_7_days'] ?? 0) ?></span>
-                        <?php if ($dashExpiredPastCount > 0): ?>
-                        <span class="badge bg-danger">Expired: <?= $dashExpiredPastCount ?></span>
-                        <?php endif; ?>
-                    </div>
-                </div>
-                <div class="small text-muted">Expired / 3 / 7 / 15-Day Watch &rarr;</div>
-            </div>
-        </a>
-    </div>
-</div>
-
-<!-- ROW 8: Consumable Items (All 9 compact in 1 single row on desktop) -->
+<!-- ROW 7: Consumable Items (Below Blood Groups, all 9 compact in 1 row) -->
 <?php if (has_perm('inventory.view')): ?>
 <div class="bbms-card mb-2">
     <div class="bbms-card-header py-1 px-2 small">
@@ -630,6 +501,141 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
 </div>
 <?php endif; ?>
 
+<!-- ROW 8A: 4 Stock & Operations Boxes (Whole Blood Stock | FFP Stock | Separation Only | Discard) -->
+<div class="row g-2 mb-2">
+    <div class="col-6 col-md-3">
+        <div class="bbms-stat-card border-danger-subtle bg-danger-subtle bg-opacity-50 h-100 d-flex flex-column justify-content-between p-2 px-3 position-relative">
+            <a href="<?= e(url('pages/inventory.php?exclude_ffp=1&status=Available')) ?>" class="stretched-link text-decoration-none">
+                <div class="d-flex align-items-center justify-content-between gap-1 mb-1">
+                    <span class="badge bg-danger">Whole Blood Stock</span>
+                    <i class="bi bi-droplet-fill text-danger"></i>
+                </div>
+                <div class="fs-4 fw-bold text-dark lh-sm"><?= $wbAvailableCount ?> <span class="small fw-normal text-muted">Bags</span></div>
+                <div class="small text-muted">Issue / Discard / Labels</div>
+            </a>
+            <?php if (has_perm('inventory.create')): ?>
+            <div class="mt-2" style="position:relative;z-index:2;">
+                <a href="<?= e(url('pages/stock_purchase.php')) ?>" class="btn btn-sm btn-danger py-1 px-2 w-100 fw-semibold"><i class="bi bi-plus-circle me-1"></i>Stock In</a>
+            </div>
+            <?php endif; ?>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="bbms-stat-card border-info-subtle bg-info-subtle h-100 d-flex flex-column justify-content-between p-2 px-3 position-relative">
+            <a href="<?= e(url($ffpCompId > 0 ? 'pages/inventory.php?component_id=' . $ffpCompId . '&status=Available' : 'pages/inventory.php?status=Available')) ?>" class="stretched-link text-decoration-none">
+                <div class="d-flex align-items-center justify-content-between gap-1 mb-1">
+                    <span class="badge bg-info text-dark">FFP Stock</span>
+                    <span class="small text-muted d-none d-sm-inline">Plasma</span>
+                </div>
+                <div class="fs-4 fw-bold text-dark lh-sm"><?= $ffpAvailableCount ?> <span class="small fw-normal text-muted">Bags</span></div>
+                <div class="small text-muted">Fresh Frozen Plasma</div>
+            </a>
+            <?php if (has_perm('inventory.create')): ?>
+            <div class="mt-2" style="position:relative;z-index:2;">
+                <a href="<?= e(url('pages/stock_purchase.php?preset=ffp')) ?>" class="btn btn-sm btn-primary py-1 px-2 w-100 fw-semibold"><i class="bi bi-plus-circle me-1"></i>Add FFP</a>
+            </div>
+            <?php endif; ?>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <a href="<?= e(url('pages/separation_only.php')) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card border-warning-subtle bg-warning-subtle bg-opacity-50 h-100 d-flex flex-column justify-content-between p-2 px-3">
+                <div>
+                    <div class="d-flex align-items-center justify-content-between gap-1 mb-1">
+                        <span class="badge bg-warning text-dark">Separation Only</span>
+                        <i class="bi bi-layers-half text-warning"></i>
+                    </div>
+                    <div class="fs-4 fw-bold text-dark lh-sm"><?= (int)($todayTotals['separation_count'] ?? 0) ?> <span class="small fw-normal text-muted">Today</span></div>
+                    <div class="small text-muted">PCV / FFP / PLT سیپریشن</div>
+                </div>
+                <div class="mt-2">
+                    <span class="btn btn-sm btn-warning text-dark py-1 px-2 w-100 fw-semibold">Open Service</span>
+                </div>
+            </div>
+        </a>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="bbms-stat-card border-secondary-subtle bg-secondary-subtle bg-opacity-50 h-100 d-flex flex-column justify-content-between p-2 px-3 position-relative">
+            <a href="<?= e(url('pages/discards.php')) ?>" class="stretched-link text-decoration-none">
+                <div class="d-flex align-items-center justify-content-between gap-1 mb-1">
+                    <span class="badge bg-dark text-white">Discard</span>
+                    <i class="bi bi-trash3 text-secondary"></i>
+                </div>
+                <div class="fs-4 fw-bold text-dark lh-sm"><?= $discardedTodayCount ?> <span class="small fw-normal text-muted">Today</span></div>
+                <div class="small text-muted">Total Discarded: <strong><?= $discardedTotalCount ?></strong></div>
+            </a>
+            <div class="mt-2" style="position:relative;z-index:2;">
+                <a href="<?= e(url('pages/inventory.php?status=Discarded')) ?>" class="btn btn-sm btn-dark py-1 px-2 w-100 fw-semibold"><i class="bi bi-list-ul me-1"></i>Discarded Bags</a>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ROW 8B: 4 Compact Summary Boxes (Ready Blood Bags | Open Requests | Expiring in 7 Days | Active Donor List) -->
+<div class="row g-2 mb-3">
+    <div class="col-6 col-md-3">
+        <a href="<?= e(url('pages/inventory.php?status=Available')) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card h-100 d-flex flex-column justify-content-between p-2 px-3">
+                <div>
+                    <div class="text-muted small fw-semibold">Ready Blood Bags</div>
+                    <div class="fs-4 fw-bold text-success lh-sm my-1"><?= max(0, (int)($invSummary['total_available'] ?? 0) - $ffpAvailableCount) ?></div>
+                </div>
+                <div class="small text-muted">FFP Ready: <strong><?= $ffpAvailableCount ?></strong></div>
+            </div>
+        </a>
+    </div>
+    <div class="col-6 col-md-3">
+        <a href="<?= e(url('pages/requests.php?open=1')) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card h-100 d-flex flex-column justify-content-between p-2 px-3">
+                <div>
+                    <div class="text-muted small fw-semibold">Open Requests</div>
+                    <div class="fs-4 fw-bold text-danger lh-sm my-1"><?= (int)($reqStats['pending_requests'] ?? 0) ?></div>
+                </div>
+                <div class="small text-muted">Emergency: <strong><?= (int)($reqStats['emergency_requests'] ?? 0) ?></strong></div>
+            </div>
+        </a>
+    </div>
+    <div class="col-6 col-md-3">
+        <?php
+        $dashExpiredPastCount = (int)db_fetch_val(
+            "SELECT COUNT(*) FROM blood_units WHERE is_deleted = 0 AND ((inventory_status IN ('Available','Reserved') AND expiry_date < CURDATE()) OR inventory_status = 'Expired')"
+        );
+        $expCardHref = url('pages/inventory.php?expiring=' . $expUrgentDays . '&sort=fefo');
+        ?>
+        <a href="<?= e($expCardHref) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card <?= $dashExpiredPastCount > 0 ? 'border-danger-subtle' : 'border-warning-subtle' ?> h-100 d-flex flex-column justify-content-between p-2 px-3">
+                <div>
+                    <div class="d-flex align-items-center justify-content-between gap-1">
+                        <span class="text-muted small fw-semibold">Expiring in <?= $expUrgentDays ?> Days</span>
+                        <i class="bi bi-hourglass-split <?= $dashExpiredPastCount > 0 ? 'text-danger' : 'text-warning' ?>"></i>
+                    </div>
+                    <div class="d-flex align-items-baseline gap-2 my-1">
+                        <span class="fs-4 fw-bold text-warning lh-sm"><?= (int)($invSummary['exp_7_days'] ?? 0) ?></span>
+                        <?php if ($dashExpiredPastCount > 0): ?>
+                        <span class="badge bg-danger">Expired: <?= $dashExpiredPastCount ?></span>
+                        <?php endif; ?>
+                    </div>
+                </div>
+                <div class="small text-muted">Expired / 3 / 7 / 15-Day Watch &rarr;</div>
+            </div>
+        </a>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="bbms-stat-card border-primary-subtle bg-primary-subtle bg-opacity-25 h-100 position-relative d-flex flex-column justify-content-between p-2 px-3">
+            <a href="<?= e(url('pages/donors.php?status=Active')) ?>" class="stretched-link text-decoration-none">
+                <div class="text-muted small fw-semibold">Active Donor List</div>
+                <div class="fs-4 fw-bold text-primary lh-sm my-1"><?= (int)($donorStats['active_donors'] ?? 0) ?></div>
+                <div class="small text-muted">Registered Lifesavers</div>
+            </a>
+            <?php if (has_perm('donations.create')): ?>
+            <div class="mt-2" style="position:relative;z-index:2;">
+                <a href="<?= e(url('pages/quick_donate.php?mode=register')) ?>" class="btn btn-sm btn-primary py-1 px-2 w-100 fw-semibold">+ Donor Entry</a>
+            </div>
+            <?php endif; ?>
+        </div>
+    </div>
+</div>
+
 <!-- ROW 9: Daily Working, Live Entries, Daily Expense & Shift Control (Unified Home Workspace) -->
 <?php
 $dashDailyExpenses = array_values(array_filter(
@@ -653,8 +659,11 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
             <span><i class="bi bi-calendar2-check text-success me-2"></i>Daily Working &amp; Progress (<?= e(format_date($progressDate)) ?>)</span>
             <?php if ($openShiftNow): ?>
                 <div class="btn-group btn-group-sm bbms-no-print">
-                    <a href="<?= e(url('pages/dashboard.php?progress_date=' . urlencode($progressDate))) ?>" class="btn <?= $progScope === 'day' ? 'btn-dark' : 'btn-outline-dark' ?> py-0 px-2">Full Day</a>
-                    <a href="<?= e(url('pages/dashboard.php?prog_scope=shift')) ?>" class="btn <?= $progScope === 'shift' ? 'btn-primary' : 'btn-outline-primary' ?> py-0 px-2">Active Shift (<?= e($openShiftNow['shift_code']) ?>)</a>
+                    <a href="<?= e(url('pages/dashboard.php?prog_scope=shift')) ?>" class="btn <?= $progScope === 'shift' ? 'btn-primary fw-semibold' : 'btn-outline-primary' ?> py-0 px-2">Active Shift (<?= e($openShiftNow['shift_code']) ?>)</a>
+                    <?php if ($lastClosedShift): ?>
+                    <a href="<?= e(url('pages/dashboard.php?prog_scope=last_shift')) ?>" class="btn <?= $progScope === 'last_shift' ? 'btn-secondary fw-semibold' : 'btn-outline-secondary' ?> py-0 px-2">Last Shift</a>
+                    <?php endif; ?>
+                    <a href="<?= e(url('pages/dashboard.php?prog_scope=day&progress_date=' . urlencode($progressDate))) ?>" class="btn <?= $progScope === 'day' ? 'btn-dark fw-semibold' : 'btn-outline-dark' ?> py-0 px-2">Full Day</a>
                 </div>
             <?php else: ?>
                 <form method="post" class="d-inline-flex align-items-center gap-1 bbms-no-print">
@@ -1065,7 +1074,7 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
         </div>
 
         <!-- Daily Expense Quick Add (Deducted from Cash) -->
-        <div class="border rounded p-2 px-3 bg-warning-subtle bg-opacity-25 mb-3 bbms-no-print">
+        <div class="border border-warning border-2 rounded p-2 px-3 bg-warning-subtle mb-3 bbms-no-print">
             <div class="d-flex justify-content-between align-items-center mb-2">
                 <span class="small fw-bold text-dark"><i class="bi bi-cash-coin text-warning me-1"></i>Daily Expense (روزمرہ خرچہ — Deducted from Cash)</span>
                 <span class="badge bg-danger-subtle text-danger"><?= format_money($dashDailyExpTotal) ?></span>
@@ -1111,26 +1120,26 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
             $dashHandoverChoices = array_values(array_filter($dashStaffUsers, fn($su) => (int)$su['id'] !== $dashCurUid)) ?: $dashStaffUsers;
         ?>
         <!-- Close & Handover Active Shift (Directly on Home) -->
-        <div class="border rounded p-2 px-3 bg-light mb-2 bbms-no-print">
-            <div class="small fw-bold text-dark mb-1"><i class="bi bi-box-arrow-right text-danger me-1"></i>Close &amp; Handover Active Shift (<?= e($openShiftNow['shift_code']) ?> — <?= e($openShiftNow['staff_name']) ?>)</div>
-            <form method="post" class="row g-2 align-items-end" onsubmit="return confirm('Close this shift, save handover, and log out?');">
+        <div class="border border-dark border-2 rounded p-2 px-3 bg-secondary-subtle mb-2 bbms-no-print">
+            <div class="small fw-bold text-dark mb-1"><i class="bi bi-lock-fill text-danger me-1"></i>Lock, Close &amp; Handover Active Shift (<?= e($openShiftNow['shift_code']) ?> — <?= e($openShiftNow['staff_name']) ?>)</div>
+            <form method="post" class="row g-2 align-items-end" onsubmit="return confirm('Lock & close this shift, save handover, and log out?');">
                 <?= csrf_field() ?>
                 <input type="hidden" name="action" value="close_shift">
                 <input type="hidden" name="shift_id" value="<?= (int)$openShiftNow['id'] ?>">
                 <div class="col-12 col-md-4">
-                    <select name="handover_to" class="form-select form-select-sm" data-searchable="1" required>
-                        <option value="">-- Select Next Employee / Owner --</option>
+                    <input type="text" name="handover_to" list="dashHandoverList" class="form-control form-control-sm" placeholder="Type or select receiver name *" required>
+                    <datalist id="dashHandoverList">
                         <?php foreach ($dashHandoverChoices as $su): ?>
-                        <option value="<?= e($su['full_name']) ?>"><?= e($su['full_name']) ?> (<?= e($su['username']) ?>)</option>
+                        <option value="<?= e($su['full_name']) ?>"></option>
                         <?php endforeach; ?>
-                        <option value="Doctor Sahib (Owner)">Doctor Sahib (Owner)</option>
-                    </select>
+                        <option value="Doctor Sahib (Owner)"></option>
+                    </datalist>
                 </div>
                 <div class="col-12 col-md-5">
                     <input type="text" name="handover_notes" class="form-control form-control-sm" placeholder="Optional handover note...">
                 </div>
                 <div class="col-12 col-md-3">
-                    <button type="submit" class="btn btn-sm btn-dark w-100 fw-semibold"><i class="bi bi-box-arrow-right me-1"></i>Close &amp; Handover</button>
+                    <button type="submit" class="btn btn-sm btn-dark w-100 fw-semibold"><i class="bi bi-lock-fill me-1"></i>Lock &amp; Handover</button>
                 </div>
             </form>
         </div>

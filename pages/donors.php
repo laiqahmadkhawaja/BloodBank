@@ -505,7 +505,7 @@ $page_subtitle = $includeSuppliers ? 'Showing all records including purchase & s
 $breadcrumbs = [['label' => 'Donor Operations'], ['label' => 'Donors List']];
 $page_actions = '<div class="d-flex gap-2 flex-wrap">';
 if (has_perm('donations.create')) {
-    $page_actions .= '<a href="' . e(url('pages/quick_donate.php')) . '" class="btn btn-sm btn-blood fw-semibold"><i class="bi bi-heart-pulse me-1"></i>New Donor Entry</a>';
+    $page_actions .= '<a href="' . e(url('pages/donors.php?action=new')) . '" class="btn btn-sm btn-blood fw-semibold"><i class="bi bi-person-plus me-1"></i>New Donor Entry</a>';
 }
 $page_actions .= '<button type="button" class="btn btn-sm btn-outline-secondary" data-bs-toggle="collapse" data-bs-target="#donorAdvPanel"><i class="bi bi-sliders me-1"></i>More Filters / Tools</button>';
 $page_actions .= '</div>';
@@ -514,12 +514,20 @@ include __DIR__ . '/../includes/layout_start.php';
 
 <div class="bbms-card p-3 mb-3">
     <form method="get" class="d-flex gap-2 align-items-center flex-wrap">
-        <div class="flex-grow-1" style="min-width:240px;">
+        <div class="flex-grow-1" style="min-width:220px;">
             <input type="text" name="q" class="form-control form-control-sm" value="<?= e($q) ?>" placeholder="Search Donor by Name, Mobile, Donor ID, City, or CNIC...">
+        </div>
+        <div style="width:140px;">
+            <select name="blood_group" class="form-select form-select-sm" data-no-search="1">
+                <option value="">All Groups</option>
+                <?php foreach ($bloodGroups as $bg): ?>
+                <option value="<?= e($bg) ?>" <?= $bgFilter === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option>
+                <?php endforeach; ?>
+            </select>
         </div>
         <?php if ($includeSuppliers): ?><input type="hidden" name="include_suppliers" value="1"><?php endif; ?>
         <button type="submit" class="btn btn-sm btn-blood px-3 fw-semibold"><i class="bi bi-search me-1"></i>Search</button>
-        <?php if ($q !== '' || $showAdvDonor): ?>
+        <?php if ($q !== '' || $bgFilter !== '' || $showAdvDonor): ?>
         <a href="<?= e(url('pages/donors.php')) ?>" class="btn btn-sm btn-outline-secondary">Reset</a>
         <?php endif; ?>
         <span class="badge bg-light text-dark border ms-auto"><?= $total ?> Donor(s)</span>
@@ -528,15 +536,7 @@ include __DIR__ . '/../includes/layout_start.php';
     <div class="collapse <?= $showAdvDonor ? 'show' : '' ?> mt-3 pt-3 border-top" id="donorAdvPanel">
         <form method="get" class="row g-2 align-items-end">
             <input type="hidden" name="q" value="<?= e($q) ?>">
-            <div class="col-6 col-md-2">
-                <label class="form-label small fw-semibold mb-1">Blood Group</label>
-                <select name="blood_group" class="form-select form-select-sm" data-no-search="1">
-                    <option value="">All Groups</option>
-                    <?php foreach ($bloodGroups as $bg): ?>
-                    <option value="<?= e($bg) ?>" <?= $bgFilter === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option>
-                    <?php endforeach; ?>
-                </select>
-            </div>
+            <input type="hidden" name="blood_group" value="<?= e($bgFilter) ?>">
             <div class="col-6 col-md-2">
                 <label class="form-label small fw-semibold mb-1">Status</label>
                 <select name="status" class="form-select form-select-sm" data-no-search="1">
@@ -561,8 +561,8 @@ include __DIR__ . '/../includes/layout_start.php';
                 <?php if (has_perm('donors.export')): ?>
                 <a href="<?= e(url('pages/donors.php?' . http_build_query(array_merge($_GET, ['export' => 'csv'])))) ?>" class="btn btn-sm btn-outline-success"><i class="bi bi-download me-1"></i>CSV</a>
                 <?php endif; ?>
-                <?php if (has_perm('donors.create')): ?>
-                <a href="<?= e(url('pages/donors.php?action=new')) ?>" class="btn btn-sm btn-outline-primary"><i class="bi bi-person-plus"></i> Full Form</a>
+                <?php if (has_perm('donations.create')): ?>
+                <a href="<?= e(url('pages/quick_donate.php')) ?>" class="btn btn-sm btn-outline-danger fw-semibold"><i class="bi bi-heart-pulse me-1"></i>Donor Bleed</a>
                 <?php endif; ?>
             </div>
         </form>

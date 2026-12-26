@@ -797,7 +797,7 @@ include __DIR__ . '/../includes/layout_start.php';
                                                     data-group="<?= e($grpDispLbl) ?>"
                                                     data-comp="<?= e($u['short_code']) ?>"
                                                     data-expiry="<?= e($expDispLbl) ?>">
-                                                <i class="bi bi-arrow-counterclockwise me-1"></i>Reverse / Fix Expiry
+                                                    <i class="bi bi-arrow-counterclockwise me-1"></i><?= $daysLeft < 0 ? 'Reverse / Fix Expiry' : 'Extend Expiry' ?>
                                             </button>
                                             <?php endif; ?>
                                             <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="btn btn-sm btn-outline-secondary py-0 px-2">Label</a>
