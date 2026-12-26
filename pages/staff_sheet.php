@@ -61,12 +61,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $sum = bbms_staff_get_summary($targetDate, $uid);
             $stLock = $sum['totals'] ?? [];
             $lockerName = (string)(current_user()['full_name'] ?? current_user()['username'] ?? 'Staff');
+            $recByName = mb_substr(trim((string)($_POST['received_by_name'] ?? '')), 0, 120);
+            $recAmtRaw = trim((string)($_POST['received_amount'] ?? ''));
+            $recAmt = ($recAmtRaw !== '' && is_numeric($recAmtRaw))
+                ? round(max(0.0, (float)$recAmtRaw), 2)
+                : round((float)($stLock['final_cash'] ?? 0), 2);
             db_exec(
-                "UPDATE staff_manual_sheets SET is_locked = 1, locked_by = ?, locked_at = NOW() WHERE sheet_date = ?",
-                [$lockerName, $targetDate],
-                'ss'
+                "UPDATE staff_manual_sheets SET is_locked = 1, locked_by = ?, locked_at = NOW(), received_by_name = ?, received_amount = ? WHERE sheet_date = ?",
+                [$lockerName, $recByName !== '' ? $recByName : null, $recAmt, $targetDate],
+                'ssds'
             );
-            set_flash('success', 'Staff Sheet for ' . format_date($targetDate) . ' is now LOCKED (Final Cash in Hand: ' . format_money($stLock['final_cash'] ?? 0) . ').');
+            $recInfo = $recByName !== '' ? " | Received by {$recByName}: " . format_money($recAmt) : '';
+            set_flash('success', 'Staff Sheet for ' . format_date($targetDate) . ' is now LOCKED (Final Cash in Hand: ' . format_money($stLock['final_cash'] ?? 0) . $recInfo . ').');
         } elseif ($action === 'unlock_staff_sheet') {
             if (!is_admin()) {
                 throw new RuntimeException('Only Admin can unlock a locked Staff Sheet.');
@@ -553,15 +559,19 @@ $page_actions = '<div class="d-flex gap-2 flex-wrap bbms-no-print">'
 include __DIR__ . '/../includes/layout_start.php';
 ?>
 <style>
-@page { size: A4 landscape; margin: 6mm 7mm; }
+@page { size: A4 portrait; margin: 6mm 6mm; }
 @media print {
-    html, body { font-size: 9.5px !important; background: #fff !important; color: #000 !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    html, body { font-size: 9px !important; background: #fff !important; color: #000 !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
     .bbms-shell, .bbms-main, .bbms-content { display: block !important; margin: 0 !important; padding: 0 !important; animation: none !important; opacity: 1 !important; transform: none !important; }
-    .bbms-card { box-shadow: none !important; border-color: #000 !important; margin-bottom: 5px !important; }
-    #smPrintHeader, #smOpeningStrip, #smSectionLog, #smClosingStockStrip, #smSectionStock, #smSectionFinance { color: #000 !important; }
-    table th, table td { padding: 2px 4px !important; font-size: 9px !important; border-color: #000 !important; color: #000 !important; }
+    .bbms-card { box-shadow: none !important; border-color: #000 !important; margin-bottom: 4px !important; page-break-inside: avoid; break-inside: avoid; }
+    #smPrintHeader, #smOpeningStrip, #smSectionLog, #smClosingStockStrip, #smSectionFinance { color: #000 !important; }
+    #smSectionStock { display: none !important; }
+    #smSectionFinance { display: flex !important; flex-wrap: nowrap !important; }
+    #smSectionFinance > .col-md-6 { width: 50% !important; flex: 0 0 50% !important; max-width: 50% !important; }
+    table th, table td { padding: 1.5px 3px !important; font-size: 8.2px !important; line-height: 1.2 !important; border-color: #000 !important; color: #000 !important; }
     .text-muted, .text-secondary, .text-danger, .text-primary, .text-success, .text-info-emphasis { color: #000 !important; }
-    .badge { border: 1px solid #000 !important; color: #000 !important; background: #fff !important; }
+    .badge { border: 1px solid #000 !important; color: #000 !important; background: #fff !important; font-size: 7.5px !important; padding: 1px 3px !important; }
+    #smPrintSigs { margin-top: 8px !important; }
 }
 </style>
 
@@ -599,15 +609,6 @@ include __DIR__ . '/../includes/layout_start.php';
             <a href="<?= e(url('pages/staff_sheet.php?date=' . urlencode($nextDayYmd))) ?>" class="btn btn-sm btn-outline-secondary" title="Next Day"><i class="bi bi-chevron-right"></i></a>
             <?php if ($viewDate !== $todayStr): ?>
                 <a href="<?= e(url('pages/staff_sheet.php')) ?>" class="btn btn-sm btn-outline-dark">Today</a>
-            <?php endif; ?>
-            <?php if (!$isSheetLocked): ?>
-                <button type="button" class="btn btn-sm btn-outline-dark fw-semibold ms-1" data-bs-toggle="modal" data-bs-target="#smLockModal">
-                    <i class="bi bi-lock-fill me-1"></i>Lock Sheet
-                </button>
-            <?php elseif (is_admin()): ?>
-                <button type="button" class="btn btn-sm btn-outline-warning text-dark fw-semibold ms-1" onclick="document.getElementById('smUnlockForm').submit()">
-                    <i class="bi bi-unlock me-1"></i>Unlock Sheet
-                </button>
             <?php endif; ?>
         </form>
     </div>
@@ -1131,15 +1132,63 @@ include __DIR__ . '/../includes/layout_start.php';
                         <td class="text-muted">Online Expenses (آن لائن خرچہ)</td>
                         <td class="text-end text-danger">- <?= format_money($totals['expense_online']) ?></td>
                     </tr>
-                    <tr class="table-success fw-bold">
-                        <td>Final Cash in Hand (بقایا نقد کیش)</td>
-                        <td class="text-end fs-6 text-dark"><?= format_money($totals['final_cash']) ?></td>
-                    </tr>
                     <tr class="table-info fw-bold">
                         <td>Net Online / Bank Balance (بینک بیلنس)</td>
                         <td class="text-end fs-6 text-info-emphasis"><?= format_money($totals['net_online']) ?></td>
                     </tr>
+                    <tr class="table-success fw-bold border-top border-2">
+                        <td>Final Cash in Hand (بقایا نقد کیش)</td>
+                        <td class="text-end fs-6 text-dark"><?= format_money($totals['final_cash']) ?></td>
+                    </tr>
+                    <?php
+                    $smRecByDisp = trim((string)($sheet['received_by_name'] ?? ''));
+                    $smRecAmtDisp = ($sheet['received_amount'] !== null && $sheet['received_amount'] !== '') ? (float)$sheet['received_amount'] : null;
+                    ?>
+                    <?php if ($isSheetLocked && ($smRecByDisp !== '' || $smRecAmtDisp !== null)): ?>
+                    <tr class="table-warning fw-bold">
+                        <td>Amount Received By (وصول کنندہ): <span class="text-dark"><?= e($smRecByDisp !== '' ? $smRecByDisp : '—') ?></span></td>
+                        <td class="text-end fs-6 text-dark"><?= $smRecAmtDisp !== null ? format_money($smRecAmtDisp) : '—' ?></td>
+                    </tr>
+                    <?php endif; ?>
                 </table>
+
+                <div class="mt-2 pt-2 border-top bbms-no-print">
+                    <?php if ($isSheetLocked): ?>
+                        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+                            <div class="small text-success fw-semibold">
+                                <i class="bi bi-lock-fill me-1"></i>Sheet LOCKED by <strong><?= e($sheet['locked_by'] ?? 'Staff') ?></strong>
+                                <span class="text-muted fw-normal">(<?= e(format_datetime($sheet['locked_at'] ?? '')) ?>)</span>
+                            </div>
+                            <?php if (is_admin()): ?>
+                            <button type="button" class="btn btn-sm btn-outline-warning text-dark fw-semibold" onclick="if(confirm('Unlock Staff Sheet for <?= e(format_date($viewDate)) ?>?')) document.getElementById('smUnlockForm').submit();">
+                                <i class="bi bi-unlock me-1"></i>Unlock Sheet (Admin)
+                            </button>
+                            <?php endif; ?>
+                        </div>
+                    <?php else: ?>
+                        <form method="post" class="p-2 rounded border border-warning bg-warning-subtle bg-opacity-50" onsubmit="return confirm('Lock Staff Sheet for <?= e(format_date($viewDate)) ?>?\n\nFinal Cash in Hand: <?= e(format_money($totals['final_cash'])) ?>\nNet Online / Bank: <?= e(format_money($totals['net_online'])) ?>\n\nAfter locking, staff cannot edit or delete entries on this sheet.');">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="action" value="lock_staff_sheet">
+                            <input type="hidden" name="sheet_date" value="<?= e($viewDate) ?>">
+                            <input type="hidden" name="ret_date" value="<?= e($viewDate) ?>">
+                            <div class="row g-2 align-items-end">
+                                <div class="col-sm-5">
+                                    <label class="form-label small fw-bold mb-1 text-dark">Amount Received By (نام)</label>
+                                    <input type="text" name="received_by_name" class="form-control form-control-sm" value="<?= e($smRecByDisp) ?>" placeholder="e.g. Qaiser Sb / Owner">
+                                </div>
+                                <div class="col-sm-4">
+                                    <label class="form-label small fw-bold mb-1 text-dark">Received Amount (PKR)</label>
+                                    <input type="number" step="0.01" min="0" name="received_amount" class="form-control form-control-sm fw-bold" value="<?= e(number_format($smRecAmtDisp !== null ? $smRecAmtDisp : (float)$totals['final_cash'], 2, '.', '')) ?>" placeholder="Amount">
+                                </div>
+                                <div class="col-sm-3">
+                                    <button type="submit" class="btn btn-sm btn-danger w-100 fw-semibold text-nowrap">
+                                        <i class="bi bi-lock-fill me-1"></i>Lock Sheet (شیٹ لاک کریں)
+                                    </button>
+                                </div>
+                            </div>
+                        </form>
+                    <?php endif; ?>
+                </div>
             </div>
         </div>
     </div>
@@ -1155,7 +1204,7 @@ include __DIR__ . '/../includes/layout_start.php';
         </span>
     </button>
 </div>
-<div class="row g-2 mb-2 d-none d-print-flex" id="smSectionStock">
+<div class="row g-2 mb-2 d-none bbms-no-print" id="smSectionStock">
     <div class="col-md-7">
         <div class="bbms-card h-100">
             <div class="bbms-card-header py-1 px-2 small fw-bold bg-light">
@@ -1244,7 +1293,7 @@ include __DIR__ . '/../includes/layout_start.php';
 <div class="mt-3 d-flex justify-content-between align-items-center flex-wrap gap-2 bbms-no-print">
     <a href="<?= e(url('pages/staff_history.php')) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-clock-history me-1"></i>Staff Sheet History</a>
     <div class="d-flex gap-2 flex-wrap">
-        <?php $smExportSel = '#smPrintHeader, #smOpeningStrip, #smSectionLog, #smClosingStockStrip, #smSectionFinance, #smSectionStock, #smPrintSigs'; ?>
+        <?php $smExportSel = '#smPrintHeader, #smOpeningStrip, #smSectionLog, #smClosingStockStrip, #smSectionFinance, #smPrintSigs'; ?>
         <button type="button" class="btn btn-sm btn-outline-primary fw-semibold"
                 data-doc-download="1"
                 data-doc-selector="<?= e($smExportSel) ?>"
@@ -1283,7 +1332,7 @@ include __DIR__ . '/../includes/layout_start.php';
     <div class="text-center" style="width:220px;border-top:1px solid #000;padding-top:4px;">Checked By</div>
 </div>
 
-<?php if (!$isSheetLocked): ?>
+<?php if (false && !$isSheetLocked): ?>
 <!-- Lock Sheet Modal -->
 <div class="modal fade bbms-no-print" id="smLockModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered">

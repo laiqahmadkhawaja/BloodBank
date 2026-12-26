@@ -326,83 +326,72 @@ include __DIR__ . '/../includes/layout_start.php';
 <?php elseif ($simpleMode): ?>
 <!-- SIMPLE, EASY STRAIGHTFORWARD HOME SCREEN (Exact Client Layout Order) -->
 
-<!-- ROW 1: People Waiting for Blood | Pending Stock -->
-<div class="row g-2 g-md-3 mb-2 mb-md-3">
-    <div class="col-6">
-        <div class="bbms-stat-card border-danger-subtle text-center p-3 h-100 position-relative d-flex flex-column justify-content-between">
+<!-- ROW 1: Patient Issue & Report | Stock In | Stock Out (3 per row) -->
+<div class="row g-2 mb-2">
+    <?php if (has_perm('issues.view')): ?>
+    <div class="col-6 col-md-4">
+        <a href="<?= e(url('pages/quick_issue.php')) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card border-danger-subtle text-center p-2 h-100">
+                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-danger-subtle text-danger mb-1" style="width:38px;height:38px;"><i class="bi bi-file-earmark-medical fs-5"></i></div>
+                <div class="fw-bold text-dark small lh-sm">Patient Issue &amp; Report</div>
+                <div class="text-muted" style="font-size:0.72rem;">مریض + کراس میچ رپورٹ</div>
+            </div>
+        </a>
+    </div>
+    <?php endif; ?>
+    <?php if (has_perm('inventory.create')): ?>
+    <div class="col-6 col-md-4">
+        <a href="<?= e(url('pages/stock_purchase.php')) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card border-primary-subtle text-center p-2 h-100">
+                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-primary-subtle text-primary mb-1" style="width:38px;height:38px;"><i class="bi bi-bag-plus fs-5"></i></div>
+                <div class="fw-bold text-dark small lh-sm">Stock In (Bulk Buy)</div>
+                <div class="text-muted" style="font-size:0.72rem;">اکٹھا بلڈ خریدیں</div>
+            </div>
+        </a>
+    </div>
+    <?php endif; ?>
+    <?php if (has_perm('issues.view')): ?>
+    <div class="col-6 col-md-4">
+        <a href="<?= e(url('pages/bulk_sale.php')) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card border-warning-subtle text-center p-2 h-100">
+                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-warning-subtle text-warning mb-1" style="width:38px;height:38px;"><i class="bi bi-truck fs-5"></i></div>
+                <div class="fw-bold text-dark small lh-sm">Stock Out (Bulk Sale)</div>
+                <div class="text-muted" style="font-size:0.72rem;">پارٹی / ہسپتال بلک سیل</div>
+            </div>
+        </a>
+    </div>
+    <?php endif; ?>
+    <div class="col-6 col-md-4">
+        <div class="bbms-stat-card border-danger-subtle text-center p-2 h-100 position-relative d-flex flex-column justify-content-between">
             <a href="<?= e(url('pages/requests.php?open=1')) ?>" class="stretched-link text-decoration-none">
-                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-danger-subtle text-danger mb-2" style="width:46px;height:46px;"><i class="bi bi-journal-medical fs-4"></i></div>
-                <div class="fw-bold text-dark fs-6 lh-sm">People Waiting for Blood</div>
-                <div class="small text-muted mt-1"><span class="badge bg-danger-subtle text-danger"><?= (int)($reqStats['pending_requests'] ?? 0) ?> Waiting</span></div>
+                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-danger-subtle text-danger mb-1" style="width:38px;height:38px;"><i class="bi bi-journal-medical fs-5"></i></div>
+                <div class="fw-bold text-dark small lh-sm">People Waiting for Blood <span class="badge bg-danger-subtle text-danger ms-1"><?= (int)($reqStats['pending_requests'] ?? 0) ?></span></div>
             </a>
             <?php if (has_perm('requests.create')): ?>
-            <div class="mt-2" style="position:relative;z-index:2;">
-                <a href="<?= e(url('pages/requests.php?action=new')) ?>" class="btn btn-sm btn-blood py-1 px-2 w-100">+ New Request</a>
+            <div class="mt-1" style="position:relative;z-index:2;">
+                <a href="<?= e(url('pages/requests.php?action=new')) ?>" class="btn btn-sm btn-blood py-0 px-2 w-100" style="font-size:0.72rem;">+ New Request</a>
             </div>
             <?php endif; ?>
         </div>
     </div>
-    <div class="col-6">
+    <div class="col-6 col-md-4">
         <a href="<?= e(url('pages/pending_stock.php')) ?>" class="text-decoration-none">
-            <div class="bbms-stat-card <?= $pendingStockCount > 0 ? 'border-warning bg-warning-subtle' : 'border-secondary-subtle' ?> text-center p-3 h-100 d-flex flex-column justify-content-center">
-                <div class="d-inline-flex align-items-center justify-content-center rounded-circle <?= $pendingStockCount > 0 ? 'bg-warning text-dark' : 'bg-warning-subtle text-warning' ?> mx-auto mb-2" style="width:46px;height:46px;"><i class="bi bi-hourglass-split fs-4"></i></div>
-                <div class="fw-bold text-dark fs-6 lh-sm">Pending Stock</div>
-                <div class="small text-muted">پینڈنگ اسٹاک</div>
-                <div class="mt-1"><span class="badge <?= $pendingStockCount > 0 ? 'bg-dark text-warning' : 'bg-secondary-subtle text-secondary' ?>"><?= $pendingStockCount ?> Waiting</span></div>
+            <div class="bbms-stat-card <?= $pendingStockCount > 0 ? 'border-warning bg-warning-subtle' : 'border-secondary-subtle' ?> text-center p-2 h-100 d-flex flex-column justify-content-center">
+                <div class="d-inline-flex align-items-center justify-content-center rounded-circle <?= $pendingStockCount > 0 ? 'bg-warning text-dark' : 'bg-warning-subtle text-warning' ?> mx-auto mb-1" style="width:38px;height:38px;"><i class="bi bi-hourglass-split fs-5"></i></div>
+                <div class="fw-bold text-dark small lh-sm">Pending Stock <span class="badge <?= $pendingStockCount > 0 ? 'bg-dark text-warning' : 'bg-secondary-subtle text-secondary' ?> ms-1"><?= $pendingStockCount ?></span></div>
+                <div class="text-muted" style="font-size:0.72rem;">پینڈنگ اسٹاک</div>
             </div>
         </a>
     </div>
-</div>
-
-<!-- ROW 2: Patient Issue & Report | Shift Register Sheet -->
-<div class="row g-2 g-md-3 mb-2 mb-md-3">
-    <?php if (has_perm('issues.view')): ?>
-    <div class="col-6">
-        <a href="<?= e(url('pages/quick_issue.php')) ?>" class="text-decoration-none">
-            <div class="bbms-stat-card border-danger-subtle text-center p-3 h-100">
-                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-danger-subtle text-danger mb-2" style="width:46px;height:46px;"><i class="bi bi-file-earmark-medical fs-4"></i></div>
-                <div class="fw-bold text-dark fs-6 lh-sm">Patient Issue &amp; Report</div>
-                <div class="small text-muted">مریض + کراس میچ رپورٹ</div>
-            </div>
-        </a>
-    </div>
-    <?php endif; ?>
-    <div class="<?= has_perm('issues.view') ? 'col-6' : 'col-12' ?>">
+    <div class="col-6 col-md-4">
         <a href="<?= e(url('pages/shift_sheet.php')) ?>" class="text-decoration-none">
-            <div class="bbms-stat-card border-success-subtle text-center p-3 h-100">
-                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-success-subtle text-success mb-2" style="width:46px;height:46px;"><i class="bi bi-file-earmark-richtext fs-4"></i></div>
-                <div class="fw-bold text-dark fs-6 lh-sm">Shift Register Sheet</div>
-                <div class="small text-muted">روزانہ رجسٹر اور پرنٹ شیٹ</div>
-                <div class="mt-1"><span class="badge bg-success-subtle text-success">Today Cash: <?= format_money($todayTotals['net_cash_hand'] ?? 0) ?></span></div>
+            <div class="bbms-stat-card border-success-subtle text-center p-2 h-100 d-flex flex-column justify-content-center">
+                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-success-subtle text-success mx-auto mb-1" style="width:38px;height:38px;"><i class="bi bi-file-earmark-richtext fs-5"></i></div>
+                <div class="fw-bold text-dark small lh-sm">Shift Register Sheet</div>
+                <div class="mt-1"><span class="badge bg-success-subtle text-success" style="font-size:0.7rem;">Today Cash: <?= format_money($todayTotals['net_cash_hand'] ?? 0) ?></span></div>
             </div>
         </a>
     </div>
-</div>
-
-<!-- ROW 3: Stock In | Stock Out -->
-<div class="row g-2 g-md-3 mb-2 mb-md-3">
-    <?php if (has_perm('inventory.create')): ?>
-    <div class="col-6">
-        <a href="<?= e(url('pages/stock_purchase.php')) ?>" class="text-decoration-none">
-            <div class="bbms-stat-card border-primary-subtle text-center p-3 h-100">
-                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-primary-subtle text-primary mb-2" style="width:46px;height:46px;"><i class="bi bi-bag-plus fs-4"></i></div>
-                <div class="fw-bold text-dark fs-6 lh-sm">Stock In (Bulk Buy)</div>
-                <div class="small text-muted">اکٹھا بلڈ خریدیں</div>
-            </div>
-        </a>
-    </div>
-    <?php endif; ?>
-    <?php if (has_perm('issues.view')): ?>
-    <div class="col-6">
-        <a href="<?= e(url('pages/bulk_sale.php')) ?>" class="text-decoration-none">
-            <div class="bbms-stat-card border-warning-subtle text-center p-3 h-100">
-                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-warning-subtle text-warning mb-2" style="width:46px;height:46px;"><i class="bi bi-truck fs-4"></i></div>
-                <div class="fw-bold text-dark fs-6 lh-sm">Stock Out (Bulk Sale)</div>
-                <div class="small text-muted">پارٹی / ہسپتال بلک سیل</div>
-            </div>
-        </a>
-    </div>
-    <?php endif; ?>
 </div>
 
 <!-- ROW 4: Blood Available Right Now (8 Groups: +ve Left / -ve Right on mobile, 4x2 on desktop) -->
@@ -611,29 +600,30 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
     </div>
 </div>
 
-<!-- ROW 8: Consumable Items -->
+<!-- ROW 8: Consumable Items (All 9 compact in 1 single row on desktop) -->
 <?php if (has_perm('inventory.view')): ?>
-<div class="bbms-card mb-3">
-    <div class="bbms-card-header py-2">
-        <span><i class="bi bi-box2-heart text-primary me-2"></i>Consumable Items Stock (CPD Bags &amp; Screening Kits)</span>
-        <a href="<?= e(url('pages/consumables.php')) ?>" class="btn btn-sm btn-outline-primary py-0 px-2"><i class="bi bi-plus-circle me-1"></i>Manage / Add Stock</a>
+<div class="bbms-card mb-2">
+    <div class="bbms-card-header py-1 px-2 small">
+        <span class="fw-bold"><i class="bi bi-box2-heart text-primary me-1"></i>Consumable Items Stock (CPD Bags &amp; Screening Kits)</span>
+        <a href="<?= e(url('pages/consumables.php')) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" style="font-size:0.72rem;"><i class="bi bi-plus-circle me-1"></i>Manage</a>
     </div>
-    <div class="p-2 px-3">
-        <div class="row g-2">
+    <div class="p-2">
+        <style>
+            .dash-cons-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 6px; }
+        </style>
+        <div class="dash-cons-grid">
             <?php foreach ($consumableItems as $ci):
                 $cQty = (int)$ci['quantity'];
                 $cLow = (int)$ci['low_threshold'];
                 $cColor = $cQty === 0 ? 'text-danger' : ($cQty <= $cLow ? 'text-warning' : 'text-success');
             ?>
-            <div class="col-6 col-sm-4 col-md-2">
-                <a href="<?= e(url('pages/consumables.php')) ?>" class="text-decoration-none">
-                    <div class="border rounded p-2 text-center bg-light-subtle h-100">
-                        <div class="small fw-semibold text-dark text-truncate" title="<?= e($ci['item_name']) ?>"><?= e($ci['item_name']) ?></div>
-                        <div class="fs-4 fw-bold <?= $cColor ?> lh-sm my-1"><?= $cQty ?></div>
-                        <div class="text-muted" style="font-size:0.7rem;"><?= e($ci['unit_label']) ?></div>
-                    </div>
-                </a>
-            </div>
+            <a href="<?= e(url('pages/consumables.php')) ?>" class="text-decoration-none">
+                <div class="border rounded px-1 py-1 text-center bg-light-subtle h-100">
+                    <div class="fw-semibold text-dark text-truncate" style="font-size:0.7rem;" title="<?= e($ci['item_name']) ?>"><?= e($ci['item_name']) ?></div>
+                    <div class="fs-6 fw-bold <?= $cColor ?> lh-sm"><?= $cQty ?></div>
+                    <div class="text-muted" style="font-size:0.65rem;"><?= e($ci['unit_label']) ?></div>
+                </div>
+            </a>
             <?php endforeach; ?>
         </div>
     </div>
@@ -783,7 +773,7 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
         <div class="table-responsive bbms-scroll-table mb-3">
             <table id="dashActivityTable" class="table table-sm table-hover align-middle mb-0 small" data-sortable="1" data-init-sort-col="1" data-init-sort-dir="desc">
                 <thead class="table-light sticky-top">
-                    <tr><th style="width:36px;" data-no-sort="1" data-row-num="1">#</th><th>Time</th><th>Type</th><th>Patient / Donor / Source</th><th>Blood / Detail</th><th class="text-end">Amount / Status &amp; Action</th><th class="text-center bbms-no-print" style="width:128px;">Return / Action</th></tr>
+                    <tr><th style="width:32px;" data-no-sort="1" data-row-num="1">#</th><th>Time</th><th>Type</th><th>Patient / Donor / Source</th><th>Blood / Detail</th><th class="text-center bbms-no-print" style="width:128px;">Docs</th><th class="text-end" style="width:118px;">Amount</th><th class="text-center bbms-no-print" style="width:94px;">Return</th><th style="width:70px;">Staff</th></tr>
                 </thead>
                 <tbody>
                     <?php $actSerial = 0; foreach ($activityTimeline as $act):
@@ -820,14 +810,9 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                             </small>
                         </td>
                         <td data-sort-val="<?= e(strtolower($bagsStr)) ?>"><?= (int)$po['bag_qty'] ?> Bag(s) &bull; <small><?= e($bagsStr) ?></small></td>
-                        <td class="text-end fw-semibold" data-sort-val="<?= e(number_format((float)$po['total_amount'], 2, '.', '')) ?>">
-                            <div><?= format_money($po['total_amount']) ?><?= (float)$po['balance_amount'] > 0 ? ' <span class="text-danger">(Due ' . format_money($po['balance_amount']) . ')</span>' : '' ?></div>
-                            <?php $poShare = (float)($po['share_amount'] ?? 0); $poSharePaid = !empty($po['share_paid']); if ($poShare > 0.009): ?>
-                            <div class="small <?= $poSharePaid ? 'text-success' : 'text-danger' ?>" style="font-size:0.72rem;">
-                                Share: <?= format_money($poShare) ?> <?= $poSharePaid ? '✓ Paid' : '(Unpaid)' ?>
-                            </div>
-                            <?php endif; ?>
-                            <div class="mt-1 d-flex justify-content-end flex-wrap gap-1 bbms-no-print">
+                        <?php $poShare = (float)($po['share_amount'] ?? 0); $poSharePaid = !empty($po['share_paid']); ?>
+                        <td class="text-center bbms-no-print">
+                            <div class="d-inline-flex flex-wrap justify-content-center gap-1">
                                 <?php if ($poShare > 0.009 && !$poSharePaid): ?>
                                 <form method="post" class="d-inline" onsubmit="return confirm('Mark Share (<?= e(format_money($poShare)) ?>) Paid in Cash?');">
                                     <?= csrf_field() ?>
@@ -835,14 +820,23 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                                     <input type="hidden" name="issue_id" value="<?= $issId ?>">
                                     <input type="hidden" name="progress_date" value="<?= e($progressDate) ?>">
                                     <input type="hidden" name="prog_scope" value="<?= e($progScope) ?>">
-                                    <button type="submit" class="btn btn-sm btn-outline-success py-0 px-2">Pay Share</button>
+                                    <button type="submit" class="btn btn-sm btn-outline-success py-0 px-1" style="font-size:0.72rem;">Pay Share</button>
                                 </form>
                                 <?php endif; ?>
                                 <?php if (!$act['is_sep']): ?>
-                                <a href="<?= e(url('pages/issue_report.php?id=' . $issId)) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" title="Open Cross Match Report & Consent"><i class="bi bi-file-earmark-medical me-1"></i>Report</a>
+                                <a href="<?= e(url('pages/issue_report.php?id=' . $issId)) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" style="font-size:0.72rem;" title="Open Cross Match Report & Consent"><i class="bi bi-file-earmark-medical me-1"></i>Report</a>
                                 <?php endif; ?>
-                                <a href="<?= e(url('pages/issue_bill.php?id=' . $issId)) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" title="Open Bill"><i class="bi bi-receipt me-1"></i>Bill</a>
+                                <a href="<?= e(url('pages/issue_bill.php?id=' . $issId)) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" style="font-size:0.72rem;" title="Open Bill"><i class="bi bi-receipt me-1"></i>Bill</a>
                             </div>
+                        </td>
+                        <td class="text-end fw-bold" data-sort-val="<?= e(number_format((float)$po['total_amount'], 2, '.', '')) ?>">
+                            <div class="<?= (float)$po['balance_amount'] > 0.009 ? 'text-primary' : 'text-success' ?>" style="font-size:0.9rem;"><?= format_money($po['total_amount']) ?></div>
+                            <?php if ((float)$po['balance_amount'] > 0.009): ?><div class="text-danger fw-semibold" style="font-size:0.7rem;">Due <?= format_money($po['balance_amount']) ?></div><?php endif; ?>
+                            <?php if ($poShare > 0.009): ?>
+                            <div class="small <?= $poSharePaid ? 'text-success' : 'text-danger' ?>" style="font-size:0.68rem;">
+                                Share: <?= format_money($poShare) ?> <?= $poSharePaid ? '✓' : '(Unpaid)' ?>
+                            </div>
+                            <?php endif; ?>
                         </td>
                         <td class="text-center border-start bbms-no-print">
                             <?php if (!$isDirectBleed && has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
@@ -850,12 +844,13 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                                 $issId,
                                 (string)($po['patient_name'] ?: $po['hospital_name']),
                                 '<input type="hidden" name="progress_date" value="' . e($progressDate) . '"><input type="hidden" name="prog_scope" value="' . e($progScope) . '">',
-                                'btn btn-sm btn-outline-danger py-0 px-2'
+                                'btn btn-sm btn-outline-danger py-0 px-1 text-nowrap'
                             ) ?>
                             <?php else: ?>
                             <span class="text-muted small">—</span>
                             <?php endif; ?>
                         </td>
+                        <td class="small text-muted text-nowrap"><?= e($po['issuer_name'] ?? $po['staff_name'] ?? '—') ?></td>
                     </tr>
                     <?php elseif ($act['kind'] === 'in' || $act['kind'] === 'sep_in'):
                             $pi = $act['row'];
@@ -889,24 +884,27 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                             <?= blood_group_badge($piBg) ?> <span class="badge bg-light text-dark border"><?= e($pi['comp_short']) ?></span>
                             <?= $dispBagPi !== '' ? '<small class="text-muted ms-1">' . e($dispBagPi) . '</small>' : '' ?>
                         </td>
-                        <td class="text-end" data-sort-val="<?= e($pi['inventory_status']) ?>">
-                            <div><?= status_badge($pi['inventory_status']) ?></div>
-                            <div class="mt-1 d-flex justify-content-end flex-wrap gap-1 bbms-no-print">
+                        <td class="text-center bbms-no-print">
+                            <div class="d-inline-flex justify-content-center flex-wrap gap-1">
                                 <?php if ($linkedIssId > 0): ?>
-                                <a href="<?= e(url('pages/issue_report.php?id=' . $linkedIssId)) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" title="Open Cross Match Report & Bill"><i class="bi bi-file-earmark-medical me-1"></i>Report</a>
-                                <a href="<?= e(url('pages/issue_bill.php?id=' . $linkedIssId)) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" title="Open Bill"><i class="bi bi-receipt me-1"></i>Bill</a>
+                                <a href="<?= e(url('pages/issue_report.php?id=' . $linkedIssId)) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" style="font-size:0.72rem;" title="Open Cross Match Report & Bill"><i class="bi bi-file-earmark-medical me-1"></i>Report</a>
+                                <a href="<?= e(url('pages/issue_bill.php?id=' . $linkedIssId)) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" style="font-size:0.72rem;" title="Open Bill"><i class="bi bi-receipt me-1"></i>Bill</a>
                                 <?php elseif ($pi['donor_type'] === 'External Purchase'): ?>
-                                <a href="<?= e(url('pages/party_ledger.php?mode=supplier&key=' . urlencode((string)$pi['source_name']))) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" title="Open Supplier Party Khata"><i class="bi bi-journal-text me-1"></i>Bill / Khata</a>
-                                <a href="<?= e(url('pages/inventory.php?view=' . (int)$pi['id'])) ?>" class="btn btn-sm btn-outline-secondary py-0 px-2" title="View Bag Details"><i class="bi bi-box-arrow-up-right"></i></a>
+                                <a href="<?= e(url('pages/party_ledger.php?mode=supplier&key=' . urlencode((string)$pi['source_name']))) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" style="font-size:0.72rem;" title="Open Supplier Party Khata"><i class="bi bi-journal-text me-1"></i>Khata</a>
+                                <a href="<?= e(url('pages/inventory.php?view=' . (int)$pi['id'])) ?>" class="btn btn-sm btn-outline-secondary py-0 px-1" style="font-size:0.72rem;" title="View Bag Details"><i class="bi bi-box-arrow-up-right"></i></a>
                                 <?php elseif ($act['is_sep']): ?>
-                                <a href="<?= e(url('pages/separation_only.php')) ?>" class="btn btn-sm btn-outline-warning text-dark py-0 px-2" title="Open Separation Only"><i class="bi bi-layers-half me-1"></i>Details</a>
-                                <a href="<?= e(url('pages/inventory.php?view=' . (int)$pi['id'])) ?>" class="btn btn-sm btn-outline-secondary py-0 px-2" title="View Bag Details"><i class="bi bi-box-arrow-up-right"></i></a>
+                                <a href="<?= e(url('pages/separation_only.php')) ?>" class="btn btn-sm btn-outline-warning text-dark py-0 px-2" style="font-size:0.72rem;" title="Open Separation Only"><i class="bi bi-layers-half me-1"></i>Details</a>
+                                <a href="<?= e(url('pages/inventory.php?view=' . (int)$pi['id'])) ?>" class="btn btn-sm btn-outline-secondary py-0 px-1" style="font-size:0.72rem;" title="View Bag Details"><i class="bi bi-box-arrow-up-right"></i></a>
                                 <?php else: ?>
-                                <a href="<?= e(url('pages/inventory.php?view=' . (int)$pi['id'])) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" title="Open Bag Report / Testing Details"><i class="bi bi-box-arrow-up-right me-1"></i>View Bag</a>
+                                <a href="<?= e(url('pages/inventory.php?view=' . (int)$pi['id'])) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" style="font-size:0.72rem;" title="Open Bag Report / Testing Details"><i class="bi bi-box-arrow-up-right me-1"></i>View Bag</a>
                                 <?php endif; ?>
                             </div>
                         </td>
+                        <td class="text-end" data-sort-val="<?= e($pi['inventory_status']) ?>">
+                            <div><?= status_badge($pi['inventory_status']) ?></div>
+                        </td>
                         <td class="text-center border-start text-muted small bbms-no-print">—</td>
+                        <td class="small text-muted text-nowrap"><?= e($pi['staff_name'] ?? '—') ?></td>
                     </tr>
                     <?php elseif ($act['kind'] === 'expense'):
                             $ex = $act['row'];
@@ -925,9 +923,10 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                             <small class="text-muted"><?= e($ex['expense_code']) ?> &bull; <?= e($ex['staff_name'] ?? 'Staff') ?></small>
                         </td>
                         <td><small><?= e($ex['description']) ?></small></td>
+                        <td class="text-center text-muted small bbms-no-print">—</td>
                         <td class="text-end fw-bold <?= $isDueExp ? 'text-primary' : 'text-danger' ?>" data-sort-val="<?= e(number_format((float)$ex['amount'], 2, '.', '')) ?>">
                             -<?= format_money($ex['amount']) ?>
-                            <div class="text-muted fw-normal" style="font-size:0.7rem;"><?= e($ex['payment_method']) ?></div>
+                            <div class="text-muted fw-normal" style="font-size:0.68rem;"><?= e($ex['payment_method']) ?></div>
                         </td>
                         <td class="text-center border-start bbms-no-print">
                             <?php if ($isDailyExp): ?>
@@ -937,12 +936,13 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                                 <input type="hidden" name="expense_id" value="<?= (int)$ex['id'] ?>">
                                 <input type="hidden" name="progress_date" value="<?= e($progressDate) ?>">
                                 <input type="hidden" name="prog_scope" value="<?= e($progScope) ?>">
-                                <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-2" title="Remove Expense"><i class="bi bi-x"></i></button>
+                                <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-1" title="Remove Expense"><i class="bi bi-x"></i></button>
                             </form>
                             <?php else: ?>
                             <span class="text-muted small">—</span>
                             <?php endif; ?>
                         </td>
+                        <td class="small text-muted text-nowrap"><?= e($ex['staff_name'] ?? '—') ?></td>
                     </tr>
                     <?php elseif ($act['kind'] === 'receipt'):
                             $py = $act['row'];
@@ -961,8 +961,10 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                             <small class="text-muted"><?= e($py['receipt_number']) ?><?= !empty($py['invoice_number']) ? ' &bull; ' . e($py['invoice_number']) : '' ?></small>
                         </td>
                         <td><small><?= e($py['payment_type']) ?> (<?= e($py['payment_method']) ?>)</small></td>
+                        <td class="text-center text-muted small bbms-no-print">—</td>
                         <td class="text-end fw-bold <?= $isRefPy ? 'text-danger' : 'text-success' ?>"><?= ($isRefPy ? '-' : '+') . format_money($py['amount']) ?></td>
                         <td class="text-center border-start text-muted small bbms-no-print">—</td>
+                        <td class="small text-muted text-nowrap"><?= e($py['staff_name'] ?? '—') ?></td>
                     </tr>
                     <?php else:
                             $sp = $act['row'];
@@ -987,69 +989,77 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                             <small class="text-muted"><?= e($sp['sep_code']) ?><?= !empty($spMeta['voucher_number']) ? ' &bull; ' . e($spMeta['voucher_number']) : '' ?></small>
                         </td>
                         <td><?= (int)$sp['quantity'] ?> Bag(s) (<?= e($bgLbl) ?>) &bull; <small><?= e(implode(' | ', $compSummary) ?: 'Separation') ?></small></td>
-                        <td class="text-end fw-semibold" data-sort-val="<?= e(number_format($amtTot, 2, '.', '')) ?>">
-                            <div><?= format_money($amtTot) ?><?= $amtBal > 0 ? ' <span class="text-danger">(Due ' . format_money($amtBal) . ')</span>' : ' <small class="text-muted">(' . e($sp['payment_method']) . ')</small>' ?></div>
-                            <div class="mt-1 d-flex justify-content-end gap-1 bbms-no-print">
+                        <td class="text-center bbms-no-print">
+                            <div class="d-inline-flex justify-content-center gap-1">
                                 <?php if ($spIssId > 0): ?>
-                                <a href="<?= e(url('pages/issue_bill.php?id=' . $spIssId)) ?>" class="btn btn-sm btn-outline-dark py-0 px-2"><i class="bi bi-receipt me-1"></i>Bill</a>
+                                <a href="<?= e(url('pages/issue_bill.php?id=' . $spIssId)) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" style="font-size:0.72rem;"><i class="bi bi-receipt me-1"></i>Bill</a>
                                 <?php endif; ?>
-                                <a href="<?= e(url('pages/separation_only.php')) ?>" class="btn btn-sm btn-outline-dark py-0 px-2"><i class="bi bi-layers-half me-1"></i>Open</a>
+                                <a href="<?= e(url('pages/separation_only.php')) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" style="font-size:0.72rem;"><i class="bi bi-layers-half me-1"></i>Open</a>
                             </div>
                         </td>
+                        <td class="text-end fw-bold" data-sort-val="<?= e(number_format($amtTot, 2, '.', '')) ?>">
+                            <div class="<?= $amtBal > 0.009 ? 'text-primary' : 'text-success' ?>" style="font-size:0.9rem;"><?= format_money($amtTot) ?></div>
+                            <?php if ($amtBal > 0.009): ?>
+                                <div class="text-danger fw-semibold" style="font-size:0.68rem;">Due <?= format_money($amtBal) ?></div>
+                            <?php else: ?>
+                                <div class="text-muted fw-normal" style="font-size:0.68rem;"><?= e($sp['payment_method']) ?></div>
+                            <?php endif; ?>
+                        </td>
                         <td class="text-center border-start text-muted small bbms-no-print">—</td>
+                        <td class="small text-muted text-nowrap"><?= e($sp['operator_name'] ?? $sp['staff_name'] ?? '—') ?></td>
                     </tr>
                     <?php endif; endforeach;
                     if (empty($activityTimeline)): ?>
-                    <tr><td colspan="7" class="text-center text-muted py-3">No working entries recorded on <?= e(format_date($progressDate)) ?>.</td></tr>
+                    <tr><td colspan="9" class="text-center text-muted py-3">No working entries recorded on <?= e(format_date($progressDate)) ?>.</td></tr>
                     <?php endif; ?>
                 </tbody>
             </table>
         </div>
 
-        <!-- 4 Summary Totals Below Working Entries (Stock In, Stock Out, Cash/Bank, Net Cash & Due) -->
-        <div class="row g-2 mb-3">
+        <!-- 4 Summary Totals Below Working Entries (Compact) -->
+        <div class="row g-2 mb-2">
             <div class="col-6 col-md-3">
-                <div class="border border-primary-subtle rounded p-2 bg-light-subtle h-100 d-flex flex-column justify-content-between">
-                    <div>
-                        <div class="mb-1"><span class="badge bg-primary text-white fw-bold px-2 py-1">Stock In</span></div>
-                        <button type="button" class="btn btn-sm btn-outline-primary fw-bold fs-5 px-3 py-1 my-1 dash-prog-filter-btn" id="dashCardStockInBtn" data-act-jump="in" title="Show Stock In bags above">
-                            <?= (int)($progTotals['bags_in'] ?? 0) ?> <span class="small fw-semibold">Bags</span>
+                <div class="border border-primary-subtle rounded px-2 py-1 bg-light-subtle h-100 d-flex flex-column justify-content-between">
+                    <div class="d-flex justify-content-between align-items-center gap-1">
+                        <span class="badge bg-primary text-white fw-bold px-2 py-1" style="font-size:0.7rem;">Stock In</span>
+                        <button type="button" class="btn btn-sm btn-outline-primary fw-bold px-2 py-0 dash-prog-filter-btn" id="dashCardStockInBtn" data-act-jump="in" title="Show Stock In bags above">
+                            <?= (int)($progTotals['bags_in'] ?? 0) ?> Bags
                         </button>
                     </div>
-                    <div class="text-muted" style="font-size:0.72rem;">Buy: <?= (int)($progTotals['bags_in_purchased'] ?? 0) ?> &bull; Donor: <?= max(0, (int)($progTotals['bags_in_donated'] ?? 0) - (int)($progTotals['bags_in_separation'] ?? 0)) ?> &bull; Sep: <?= (int)($progTotals['bags_in_separation'] ?? 0) ?></div>
+                    <div class="text-muted mt-1" style="font-size:0.68rem;">Buy: <?= (int)($progTotals['bags_in_purchased'] ?? 0) ?> &bull; Donor: <?= max(0, (int)($progTotals['bags_in_donated'] ?? 0) - (int)($progTotals['bags_in_separation'] ?? 0)) ?> &bull; Sep: <?= (int)($progTotals['bags_in_separation'] ?? 0) ?></div>
                 </div>
             </div>
             <div class="col-6 col-md-3">
-                <div class="border border-danger-subtle rounded p-2 bg-light-subtle h-100 d-flex flex-column justify-content-between">
-                    <div>
-                        <div class="mb-1"><span class="badge bg-danger text-white fw-bold px-2 py-1">Stock Out / Issued</span></div>
-                        <button type="button" class="btn btn-sm btn-outline-danger fw-bold fs-5 px-3 py-1 my-1 dash-prog-filter-btn" id="dashCardStockOutBtn" data-act-jump="out" title="Show Stock Out / Issued bags above">
-                            <?= (int)($progTotals['bags_out'] ?? 0) ?> <span class="small fw-semibold">Bags</span>
+                <div class="border border-danger-subtle rounded px-2 py-1 bg-light-subtle h-100 d-flex flex-column justify-content-between">
+                    <div class="d-flex justify-content-between align-items-center gap-1">
+                        <span class="badge bg-danger text-white fw-bold px-2 py-1" style="font-size:0.7rem;">Stock Out</span>
+                        <button type="button" class="btn btn-sm btn-outline-danger fw-bold px-2 py-0 dash-prog-filter-btn" id="dashCardStockOutBtn" data-act-jump="out" title="Show Stock Out / Issued bags above">
+                            <?= (int)($progTotals['bags_out'] ?? 0) ?> Bags
                         </button>
                     </div>
-                    <div class="text-muted" style="font-size:0.72rem;"><?= (int)($progTotals['out_tx_count'] ?? 0) ?> Issue / Sale Bills</div>
+                    <div class="text-muted mt-1" style="font-size:0.68rem;"><?= (int)($progTotals['out_tx_count'] ?? 0) ?> Issue / Sale Bills</div>
                 </div>
             </div>
             <div class="col-6 col-md-3">
-                <div class="border border-success-subtle rounded p-2 bg-light-subtle h-100 d-flex flex-column justify-content-between">
-                    <div>
-                        <div class="mb-1"><span class="badge bg-success text-white fw-bold px-2 py-1">Cash &amp; Bank In</span></div>
-                        <a href="<?= e(url('pages/simple_reports.php?tab=cash&from=' . urlencode($progressDate) . '&to=' . urlencode($progressDate))) ?>" id="dashCardCashInBtn" class="btn btn-sm btn-outline-success fw-bold fs-6 px-3 py-1 my-1" title="View Cash &amp; Bank Receipts">
+                <div class="border border-success-subtle rounded px-2 py-1 bg-light-subtle h-100 d-flex flex-column justify-content-between">
+                    <div class="d-flex justify-content-between align-items-center gap-1">
+                        <span class="badge bg-success text-white fw-bold px-2 py-1" style="font-size:0.7rem;">Cash &amp; Bank In</span>
+                        <a href="<?= e(url('pages/simple_reports.php?tab=cash&from=' . urlencode($progressDate) . '&to=' . urlencode($progressDate))) ?>" id="dashCardCashInBtn" class="btn btn-sm btn-outline-success fw-bold px-2 py-0" title="View Cash &amp; Bank Receipts">
                             <?= format_money((float)($progTotals['cash_in'] ?? 0) + (float)($progTotals['bank_in'] ?? 0)) ?>
                         </a>
                     </div>
-                    <div class="text-muted" style="font-size:0.72rem;">Cash: <?= format_money($progTotals['cash_in'] ?? 0) ?> &bull; Bank: <?= format_money($progTotals['bank_in'] ?? 0) ?> &bull; Exp: <?= format_money($progTotals['cash_out'] ?? 0) ?></div>
+                    <div class="text-muted mt-1" style="font-size:0.68rem;">Cash: <?= format_money($progTotals['cash_in'] ?? 0) ?> &bull; Bank: <?= format_money($progTotals['bank_in'] ?? 0) ?> &bull; Exp: <?= format_money($progTotals['cash_out'] ?? 0) ?></div>
                 </div>
             </div>
             <div class="col-6 col-md-3">
-                <div class="border border-dark-subtle rounded p-2 bg-light-subtle h-100 d-flex flex-column justify-content-between">
-                    <div>
-                        <div class="mb-1"><span class="badge bg-dark text-white fw-bold px-2 py-1">Net Cash in Hand</span></div>
-                        <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" id="dashCardDueHandoverBtn" class="btn btn-sm btn-outline-dark fw-bold fs-6 px-3 py-1 my-1" title="View Due &amp; Handover Details">
+                <div class="border border-dark-subtle rounded px-2 py-1 bg-light-subtle h-100 d-flex flex-column justify-content-between">
+                    <div class="d-flex justify-content-between align-items-center gap-1">
+                        <span class="badge bg-dark text-white fw-bold px-2 py-1" style="font-size:0.7rem;">Net Cash</span>
+                        <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" id="dashCardDueHandoverBtn" class="btn btn-sm btn-outline-dark fw-bold px-2 py-0" title="View Due &amp; Handover Details">
                             <?= format_money($progTotals['net_cash_hand'] ?? 0) ?>
                         </a>
                     </div>
-                    <div class="text-muted" style="font-size:0.72rem;">Recv Due: <?= format_money($progTotals['receivable_due'] ?? 0) ?> &bull; Pay Due: <?= format_money($progTotals['payable_due'] ?? 0) ?></div>
+                    <div class="text-muted mt-1" style="font-size:0.68rem;">Recv Due: <?= format_money($progTotals['receivable_due'] ?? 0) ?> &bull; Pay Due: <?= format_money($progTotals['payable_due'] ?? 0) ?></div>
                 </div>
             </div>
         </div>

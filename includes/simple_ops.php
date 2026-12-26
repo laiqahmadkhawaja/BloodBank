@@ -1972,6 +1972,7 @@ function bbms_separation_ensure(): void
           `sep_code` VARCHAR(32) NOT NULL,
           `hospital_id` INT UNSIGNED NOT NULL,
           `hospital_name` VARCHAR(160) NOT NULL,
+          `patient_name` VARCHAR(160) DEFAULT NULL,
           `blood_group` VARCHAR(10) DEFAULT NULL,
           `quantity` INT UNSIGNED NOT NULL DEFAULT 1,
           `issued_components` VARCHAR(120) DEFAULT NULL,
@@ -1987,6 +1988,10 @@ function bbms_separation_ensure(): void
           KEY `idx_sep_hosp` (`hospital_id`, `id`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
     );
+    $sepCols = array_column(db_fetch_all("SHOW COLUMNS FROM `separation_only_logs`"), 'Field');
+    if (!in_array('patient_name', $sepCols, true)) {
+        db()->query("ALTER TABLE `separation_only_logs` ADD COLUMN `patient_name` VARCHAR(160) DEFAULT NULL AFTER `hospital_name`");
+    }
 }
 
 /**
@@ -2226,13 +2231,15 @@ function bbms_process_separation_only(array $input, int $uid): array
             }
         }
 
+        $sepPatientName = mb_substr(trim((string)($input['patient_name'] ?? '')), 0, 160);
         db_insert(
-            "INSERT INTO separation_only_logs (sep_code, hospital_id, hospital_name, blood_group, quantity, issued_components, reserved_components, fee_amount, payment_method, issue_id, invoice_id, remarks, created_by)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO separation_only_logs (sep_code, hospital_id, hospital_name, patient_name, blood_group, quantity, issued_components, reserved_components, fee_amount, payment_method, issue_id, invoice_id, remarks, created_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
                 $sepCode,
                 $hospitalId,
                 $hospName,
+                $sepPatientName !== '' ? $sepPatientName : null,
                 $bloodGroup !== '' ? $bloodGroup : null,
                 $qty,
                 implode(', ', $issuedList),
@@ -4775,7 +4782,7 @@ function bbms_build_shift_chronological_log(array $summary): array
             'ref' => $refMain,
             'sub_ref' => $refSub,
             'party' => $sp['hospital_name'],
-            'party_sub' => 'Separation Service • Qty: ' . (int)$sp['quantity'] . (!empty($sp['remarks']) ? ' • ' . $sp['remarks'] : ''),
+            'party_sub' => 'Separation Service' . (!empty($sp['patient_name']) ? ' • Pt: ' . $sp['patient_name'] : '') . ' • Qty: ' . (int)$sp['quantity'] . (!empty($sp['remarks']) ? ' • ' . $sp['remarks'] : ''),
             'bag_detail' => $bgText . ' | ' . implode(' • ', $detailParts),
             'group_display' => $bgText . ' (' . (int)$sp['quantity'] . ' Separation)',
             'bag_display' => implode(' • ', $detailParts),
@@ -7469,6 +7476,14 @@ function bbms_staff_sheet_ensure(): void
     $etCol = db_fetch_one("SHOW COLUMNS FROM `staff_manual_entries` LIKE 'entry_type'");
     if ($etCol && stripos((string)($etCol['Type'] ?? ''), 'BLEED') === false) {
         db_exec("ALTER TABLE `staff_manual_entries` MODIFY COLUMN `entry_type` ENUM('OUT','IN','BLEED','DISC','DUE_REC','SEP','CONS_IN') NOT NULL DEFAULT 'OUT'");
+    }
+
+    $smsCols = array_column(db_fetch_all("SHOW COLUMNS FROM `staff_manual_sheets`"), 'Field');
+    if (!in_array('received_by_name', $smsCols, true)) {
+        db_exec("ALTER TABLE `staff_manual_sheets` ADD COLUMN `received_by_name` VARCHAR(120) DEFAULT NULL AFTER `locked_at`");
+    }
+    if (!in_array('received_amount', $smsCols, true)) {
+        db_exec("ALTER TABLE `staff_manual_sheets` ADD COLUMN `received_amount` DECIMAL(12,2) DEFAULT NULL AFTER `received_by_name`");
     }
 
     db_exec(

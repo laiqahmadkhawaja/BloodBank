@@ -517,7 +517,8 @@ $total = (int)db_fetch_val(
     "SELECT COUNT(*) FROM blood_units bu INNER JOIN blood_components bc ON bc.id = bu.component_id INNER JOIN donors dnr ON dnr.id = bu.donor_id INNER JOIN donations don ON don.id = bu.donation_id WHERE {$whereSql}",
     $params
 );
-$pg = paginate_params($total, 25);
+$invPerPage = ($statusFilter === 'Available' || $statusFilter === 'Reserved' || $isExpiryView || $bgFilter !== '') ? 500 : 100;
+$pg = paginate_params($total, $invPerPage);
 $units = db_fetch_all(
     "SELECT bu.*, bc.short_code, bc.name AS component_name, sl.location_code, sl.location_name,
             dnr.donor_code, dnr.full_name AS donor_name, dnr.donor_type,
@@ -629,148 +630,248 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
     <?php endif; ?>
     <style>
-        #invUnitsTable tbody tr > td { border-bottom: 1.5px solid #cbd5e1 !important; }
+        .inv-grp-details { border: 1px solid #cbd5e1; border-radius: 6px; margin-bottom: 6px; background: #fff; overflow: hidden; }
+        .inv-grp-details.grp-neg { border-color: #f1a7a7; }
+        .inv-grp-details.grp-pos { border-color: #a3cfbb; }
+        .inv-grp-details.grp-ffp { border-color: #9ec5fe; }
+        .inv-grp-summary { list-style: none; cursor: pointer; padding: 7px 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; user-select: none; background: #f8fafc; }
+        .inv-grp-summary::-webkit-details-marker { display: none; }
+        .inv-grp-details[open] .inv-grp-summary { border-bottom: 1px solid #cbd5e1; }
+        .inv-grp-details[open] .inv-grp-toggle-lbl::after { content: "Close"; }
+        .inv-grp-details:not([open]) .inv-grp-toggle-lbl::after { content: "Open"; }
+        .inv-grp-details[open] .inv-grp-chev { transform: rotate(180deg); }
+        .inv-grp-chev { transition: transform .15s ease; display: inline-block; }
+        .inv-grp-table tbody tr > td { border-bottom: 1px solid #e2e8f0 !important; }
     </style>
-    <div class="table-responsive">
-        <?php
-            $colIdxOffset = ($showInvCheckCol ? 1 : 0) + 1;
-            $initSortColAttr = '';
-            $initSortDirAttr = '';
-            if ($sortMode === 'collected_asc') {
-                $initSortColAttr = ' data-init-sort-col="' . (4 + $colIdxOffset) . '" data-init-sort-dir="asc"';
-            } elseif ($sortMode === 'collected_desc') {
-                $initSortColAttr = ' data-init-sort-col="' . (4 + $colIdxOffset) . '" data-init-sort-dir="desc"';
-            } elseif ($sortMode === 'fefo') {
-                $initSortColAttr = ' data-init-sort-col="' . (5 + $colIdxOffset) . '" data-init-sort-dir="asc"';
-            }
-        ?>
-        <table class="table table-hover align-middle mb-0 small" id="invUnitsTable" data-sortable="1"<?= $initSortColAttr ?>>
-            <thead>
-                <tr>
-                    <?php if ($showInvCheckCol): ?>
-                    <th style="width:36px;" class="text-center" data-no-sort="1">
-                        <input type="checkbox" class="form-check-input" id="invPickAll" title="Select all eligible bags on this page">
-                    </th>
-                    <?php endif; ?>
-                    <th style="width:36px;" data-no-sort="1" data-row-num="1">#</th>
-                    <th>Unit Barcode</th>
-                    <th>Group</th>
-                    <th>Component</th>
-                    <th>Supplier / Source</th>
-                    <th>Collected</th>
-                    <th>Expiry (FEFO)</th>
-                    <th>Status</th>
-                    <th data-no-sort="1">Action</th>
-                </tr>
-            </thead>
-            <tbody>
-            <?php if (empty($units)): ?>
-                <tr><td colspan="<?= $showInvCheckCol ? 10 : 9 ?>" class="text-center text-muted py-4">No blood units match these filters.</td></tr>
-            <?php else: foreach ($units as $uIdx => $u):
-                $daysLeft = (int)floor((strtotime($u['expiry_date']) - strtotime(date('Y-m-d'))) / 86400);
-                $invBag = bbms_display_bag_no($u['barcode']);
-                $canPickIssue = ($u['inventory_status'] === 'Available' && $daysLeft >= 0 && has_perm('issues.view'));
-                $canDiscardRow = ($canDiscardInv && !in_array($u['inventory_status'], ['Issued', 'Discarded', 'Transferred'], true));
-                $canPickRow = $canPickIssue || $canDiscardRow;
-                $bagDispLbl = $invBag !== '' ? $invBag : ($u['donation_code'] . ' (No Bag #)');
-                $grpDispLbl = format_blood_group($u['confirmed_blood_group'] ?: $u['initial_blood_group']);
-                $expDispLbl = format_date($u['expiry_date']);
-                $srcInfo = bbms_describe_unit_source($u);
-                $invRowSearch = strtolower(trim($bagDispLbl . ' ' . $u['barcode'] . ' ' . $u['donation_code'] . ' ' . $grpDispLbl . ' ' . $u['short_code'] . ' ' . $u['component_name'] . ' ' . $srcInfo['name'] . ' ' . $srcInfo['path'] . ' ' . $u['inventory_status']));
+    <?php
+    $grpOrder = ['A+','B+','O+','AB+','A-','B-','O-','AB-','FFP'];
+    $groupedUnits = [];
+    foreach ($units as $u) {
+        $isFfpUnit = (strtoupper((string)($u['short_code'] ?? '')) === 'FFP');
+        $rawBg = trim((string)($u['confirmed_blood_group'] ?: $u['initial_blood_group']));
+        $gKey = $isFfpUnit ? 'FFP' : ($rawBg !== '' ? $rawBg : 'Unknown');
+        if (!isset($groupedUnits[$gKey])) {
+            $groupedUnits[$gKey] = [];
+        }
+        $groupedUnits[$gKey][] = $u;
+    }
+    $sortedGrpKeys = [];
+    foreach ($grpOrder as $gk) {
+        if (isset($groupedUnits[$gk])) {
+            $sortedGrpKeys[] = $gk;
+        }
+    }
+    foreach (array_keys($groupedUnits) as $gk) {
+        if (!in_array($gk, $sortedGrpKeys, true)) {
+            $sortedGrpKeys[] = $gk;
+        }
+    }
+    $autoOpenAll = ($bgFilter !== '' || $barcodeFilter !== '' || $isExpiryView || count($sortedGrpKeys) <= 1);
+    ?>
+    <div class="p-2" id="invGroupedContainer">
+        <?php if (empty($units)): ?>
+            <div class="text-center text-muted py-4">No blood units match these filters.</div>
+        <?php else: ?>
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2 px-1">
+                <span class="small text-muted fw-semibold">
+                    Showing <strong><?= count($units) ?></strong> bag(s) in <strong><?= count($sortedGrpKeys) ?></strong> group(s) — click any group to open/close
+                </span>
+                <button type="button" id="invExpandAllBtn" class="btn btn-sm btn-outline-dark py-0 px-2 fw-semibold" style="font-size:0.78rem;">
+                    <i class="bi bi-arrows-expand me-1"></i><span><?= $autoOpenAll ? 'Collapse All' : 'Expand All' ?></span>
+                </button>
+            </div>
+            <?php
+            $globalRowNum = (int)$pg['offset'];
+            foreach ($sortedGrpKeys as $gKey):
+                $gUnits = $groupedUnits[$gKey];
+                $gCount = count($gUnits);
+                $isFfpGrp = ($gKey === 'FFP');
+                $isNegGrp = (!$isFfpGrp && str_contains($gKey, '-'));
+                $grpCssCls = $isFfpGrp ? 'grp-ffp' : ($isNegGrp ? 'grp-neg' : 'grp-pos');
+                $gDates = [];
+                foreach ($gUnits as $gu) {
+                    $ts = strtotime((string)($gu['collection_datetime'] ?? ''));
+                    if ($ts) {
+                        $gDates[] = $ts;
+                    }
+                }
+                $dateRangeTxt = '';
+                if (!empty($gDates)) {
+                    $dMin = date('d/m/Y', min($gDates));
+                    $dMax = date('d/m/Y', max($gDates));
+                    $dateRangeTxt = ($dMin === $dMax) ? $dMin : ($dMin . ' → ' . $dMax);
+                }
+                $gBadgeBg = $isFfpGrp ? 'bg-info text-dark' : ($isNegGrp ? 'bg-danger text-white' : 'bg-success text-white');
+                $gLabelDisp = $isFfpGrp ? 'FFP' : format_blood_group($gKey);
             ?>
-                <tr class="inv-unit-row <?= $canPickRow ? 'inv-pickable-row' : '' ?>" data-bg="<?= e($u['confirmed_blood_group'] ?: $u['initial_blood_group']) ?>" data-search="<?= e($invRowSearch) ?>">
-                    <?php if ($showInvCheckCol): ?>
-                    <td class="text-center">
-                        <?php if ($canPickRow): ?>
-                        <input type="checkbox"
-                               class="form-check-input inv-bag-chk"
-                               value="<?= (int)$u['id'] ?>"
-                               data-bag-label="<?= e($bagDispLbl) ?>"
-                               data-group="<?= e($grpDispLbl) ?>"
-                               data-comp="<?= e($u['short_code']) ?>"
-                               data-expiry="<?= e($expDispLbl) ?>">
+            <details class="inv-grp-details <?= $grpCssCls ?>" <?= $autoOpenAll ? 'open' : '' ?>>
+                <summary class="inv-grp-summary">
+                    <div class="d-flex align-items-center flex-wrap gap-2">
+                        <span class="badge <?= $gBadgeBg ?> px-2 py-1" style="min-width:54px; font-size:0.8rem;"><?= e($gLabelDisp) ?></span>
+                        <span class="badge bg-light text-dark border"><?= $gCount ?> <?= $gCount === 1 ? 'Bag' : 'Bags' ?></span>
+                        <?php if ($dateRangeTxt !== ''): ?>
+                        <span class="small text-muted"><i class="bi bi-calendar3 me-1"></i><?= e($dateRangeTxt) ?></span>
                         <?php endif; ?>
-                    </td>
-                    <?php endif; ?>
-                    <td class="text-muted fw-semibold inv-row-num"><?= (int)$pg['offset'] + $uIdx + 1 ?></td>
-                    <td data-sort-val="<?= e(strtolower($invBag !== '' ? $invBag : $u['donation_code'])) ?>">
-                        <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="fw-bold text-decoration-none"><?= $invBag !== '' ? '<code>' . e($invBag) . '</code>' : '<span class="text-muted">No Bag #</span>' ?></a>
-                        <div class="text-muted"><?= e($u['donation_code']) ?></div>
-                    </td>
-                    <td data-sort-val="<?= e($grpDispLbl) ?>"><?= blood_group_badge($u['confirmed_blood_group'] ?: $u['initial_blood_group']) ?></td>
-                    <td data-sort-val="<?= e($u['short_code'] . ' ' . sprintf('%05d', (int)$u['volume_ml'])) ?>"><strong><?= e($u['short_code']) ?></strong> (<?= (int)$u['volume_ml'] ?> mL)</td>
-                    <td data-sort-val="<?= e(strtolower($srcInfo['name'] . ' ' . $srcInfo['path'])) ?>">
-                        <div class="fw-semibold text-dark"><?= e($srcInfo['name']) ?></div>
-                        <span class="badge <?= e($srcInfo['badge_cls']) ?>" style="font-size:0.68rem;"><?= e($srcInfo['path']) ?></span>
-                    </td>
-                    <td data-sort-val="<?= (int)strtotime((string)$u['collection_datetime']) ?>"><?= format_date($u['collection_datetime']) ?></td>
-                    <td data-sort-val="<?= (int)strtotime((string)$u['expiry_date']) ?>">
-                        <strong><?= $expDispLbl ?></strong>
-                        <?php if ($daysLeft < 0): ?>
-                            <div class="text-danger fw-semibold">Expired</div>
-                        <?php elseif ($daysLeft <= 15): ?>
-                            <div class="<?= $daysLeft <= 7 ? 'text-warning' : 'text-info-emphasis' ?> fw-semibold"><?= $daysLeft ?>d left</div>
-                        <?php endif; ?>
-                    </td>
-                    <td><?= status_badge($u['inventory_status']) ?></td>
-                    <td>
-                        <div class="d-inline-flex gap-1 align-items-center">
-                            <?php if ($isExpiryView): ?>
-                                <?php if (has_any_perm(['inventory.edit', 'inventory.adjust_stock'])): ?>
-                                <button type="button"
-                                        class="btn btn-sm btn-primary py-0 px-2 btn-inv-fix-expiry text-nowrap"
-                                        data-unit-id="<?= (int)$u['id'] ?>"
-                                        data-bag-label="<?= e($bagDispLbl) ?>"
-                                        data-group="<?= e($grpDispLbl) ?>"
-                                        data-comp="<?= e($u['short_code']) ?>"
-                                        data-expiry="<?= e($expDispLbl) ?>">
-                                    <i class="bi bi-arrow-counterclockwise me-1"></i>Reverse / Fix Expiry
-                                </button>
+                    </div>
+                    <span class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:0.75rem; pointer-events:none;">
+                        <i class="bi bi-chevron-down inv-grp-chev me-1"></i><span class="inv-grp-toggle-lbl"></span>
+                    </span>
+                </summary>
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0 small inv-grp-table">
+                        <thead class="table-light">
+                            <tr>
+                                <?php if ($showInvCheckCol): ?>
+                                <th style="width:36px;" class="text-center">
+                                    <input type="checkbox" class="form-check-input inv-grp-pick-all" title="Select all bags in <?= e($gLabelDisp) ?>">
+                                </th>
                                 <?php endif; ?>
-                                <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="btn btn-sm btn-outline-secondary py-0 px-2">Label</a>
-                                <?php if ($canDiscardRow): ?>
-                                <button type="button"
-                                        class="btn btn-sm btn-danger py-0 px-2 btn-inv-discard"
-                                        data-unit-id="<?= (int)$u['id'] ?>"
-                                        data-bag-label="<?= e($bagDispLbl) ?>"
-                                        data-group="<?= e($grpDispLbl) ?>"
-                                        data-comp="<?= e($u['short_code']) ?>"
-                                        data-expiry="<?= e($expDispLbl) ?>">
-                                    Discard
-                                </button>
+                                <th style="width:36px;">#</th>
+                                <th>Unit Barcode</th>
+                                <th>Group</th>
+                                <th>Component</th>
+                                <th>Supplier / Source</th>
+                                <th>Collected</th>
+                                <th>Expiry (FEFO)</th>
+                                <th>Status</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                        <?php foreach ($gUnits as $u):
+                            $globalRowNum++;
+                            $daysLeft = (int)floor((strtotime($u['expiry_date']) - strtotime(date('Y-m-d'))) / 86400);
+                            $invBag = bbms_display_bag_no($u['barcode']);
+                            $canPickIssue = ($u['inventory_status'] === 'Available' && $daysLeft >= 0 && has_perm('issues.view'));
+                            $canDiscardRow = ($canDiscardInv && !in_array($u['inventory_status'], ['Issued', 'Discarded', 'Transferred'], true));
+                            $canPickRow = $canPickIssue || $canDiscardRow;
+                            $bagDispLbl = $invBag !== '' ? $invBag : ($u['donation_code'] . ' (No Bag #)');
+                            $grpDispLbl = format_blood_group($u['confirmed_blood_group'] ?: $u['initial_blood_group']);
+                            $expDispLbl = format_date($u['expiry_date']);
+                            $srcInfo = bbms_describe_unit_source($u);
+                            $invRowSearch = strtolower(trim($bagDispLbl . ' ' . $u['barcode'] . ' ' . $u['donation_code'] . ' ' . $grpDispLbl . ' ' . $u['short_code'] . ' ' . $u['component_name'] . ' ' . $srcInfo['name'] . ' ' . $srcInfo['path'] . ' ' . $u['inventory_status']));
+                        ?>
+                            <tr class="inv-unit-row <?= $canPickRow ? 'inv-pickable-row' : '' ?>" data-bg="<?= e($u['confirmed_blood_group'] ?: $u['initial_blood_group']) ?>" data-search="<?= e($invRowSearch) ?>">
+                                <?php if ($showInvCheckCol): ?>
+                                <td class="text-center">
+                                    <?php if ($canPickRow): ?>
+                                    <input type="checkbox"
+                                           class="form-check-input inv-bag-chk"
+                                           value="<?= (int)$u['id'] ?>"
+                                           data-bag-label="<?= e($bagDispLbl) ?>"
+                                           data-group="<?= e($grpDispLbl) ?>"
+                                           data-comp="<?= e($u['short_code']) ?>"
+                                           data-expiry="<?= e($expDispLbl) ?>">
+                                    <?php endif; ?>
+                                </td>
                                 <?php endif; ?>
-                            <?php else: ?>
-                                <?php if ($canPickIssue): ?>
-                                <button type="button"
-                                        class="btn btn-sm btn-success py-0 px-2 btn-inv-issue"
-                                        data-unit-id="<?= (int)$u['id'] ?>"
-                                        data-bag-label="<?= e($bagDispLbl) ?>"
-                                        data-group="<?= e($grpDispLbl) ?>"
-                                        data-comp="<?= e($u['short_code']) ?>"
-                                        data-expiry="<?= e($expDispLbl) ?>">
-                                    Issue
-                                </button>
-                                <?php endif; ?>
-                                <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="btn btn-sm btn-outline-secondary py-0 px-2">Label</a>
-                                <?php if ($canDiscardRow): ?>
-                                <button type="button"
-                                        class="btn btn-sm btn-danger py-0 px-2 btn-inv-discard"
-                                        data-unit-id="<?= (int)$u['id'] ?>"
-                                        data-bag-label="<?= e($bagDispLbl) ?>"
-                                        data-group="<?= e($grpDispLbl) ?>"
-                                        data-comp="<?= e($u['short_code']) ?>"
-                                        data-expiry="<?= e($expDispLbl) ?>">
-                                    Discard
-                                </button>
-                                <?php endif; ?>
-                            <?php endif; ?>
-                        </div>
-                    </td>
-                </tr>
-            <?php endforeach; endif; ?>
-            </tbody>
-        </table>
+                                <td class="text-muted fw-semibold inv-row-num"><?= $globalRowNum ?></td>
+                                <td>
+                                    <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="fw-bold text-decoration-none"><?= $invBag !== '' ? '<code>' . e($invBag) . '</code>' : '<span class="text-muted">No Bag #</span>' ?></a>
+                                    <div class="text-muted"><?= e($u['donation_code']) ?></div>
+                                </td>
+                                <td><?= blood_group_badge($u['confirmed_blood_group'] ?: $u['initial_blood_group']) ?></td>
+                                <td><strong><?= e($u['short_code']) ?></strong> (<?= (int)$u['volume_ml'] ?> mL)</td>
+                                <td>
+                                    <div class="fw-semibold text-dark"><?= e($srcInfo['name']) ?></div>
+                                    <span class="badge <?= e($srcInfo['badge_cls']) ?>" style="font-size:0.68rem;"><?= e($srcInfo['path']) ?></span>
+                                </td>
+                                <td><?= format_date($u['collection_datetime']) ?></td>
+                                <td>
+                                    <strong><?= $expDispLbl ?></strong>
+                                    <?php if ($daysLeft < 0): ?>
+                                        <div class="text-danger fw-semibold">Expired</div>
+                                    <?php elseif ($daysLeft <= 15): ?>
+                                        <div class="<?= $daysLeft <= 7 ? 'text-warning' : 'text-info-emphasis' ?> fw-semibold"><?= $daysLeft ?>d left</div>
+                                    <?php endif; ?>
+                                </td>
+                                <td><?= status_badge($u['inventory_status']) ?></td>
+                                <td>
+                                    <div class="d-inline-flex gap-1 align-items-center">
+                                        <?php if ($isExpiryView): ?>
+                                            <?php if (has_any_perm(['inventory.edit', 'inventory.adjust_stock'])): ?>
+                                            <button type="button"
+                                                    class="btn btn-sm btn-primary py-0 px-2 btn-inv-fix-expiry text-nowrap"
+                                                    data-unit-id="<?= (int)$u['id'] ?>"
+                                                    data-bag-label="<?= e($bagDispLbl) ?>"
+                                                    data-group="<?= e($grpDispLbl) ?>"
+                                                    data-comp="<?= e($u['short_code']) ?>"
+                                                    data-expiry="<?= e($expDispLbl) ?>">
+                                                <i class="bi bi-arrow-counterclockwise me-1"></i>Reverse / Fix Expiry
+                                            </button>
+                                            <?php endif; ?>
+                                            <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="btn btn-sm btn-outline-secondary py-0 px-2">Label</a>
+                                            <?php if ($canDiscardRow): ?>
+                                            <button type="button"
+                                                    class="btn btn-sm btn-danger py-0 px-2 btn-inv-discard"
+                                                    data-unit-id="<?= (int)$u['id'] ?>"
+                                                    data-bag-label="<?= e($bagDispLbl) ?>"
+                                                    data-group="<?= e($grpDispLbl) ?>"
+                                                    data-comp="<?= e($u['short_code']) ?>"
+                                                    data-expiry="<?= e($expDispLbl) ?>">
+                                                Discard
+                                            </button>
+                                            <?php endif; ?>
+                                        <?php else: ?>
+                                            <?php if ($canPickIssue): ?>
+                                            <button type="button"
+                                                    class="btn btn-sm btn-success py-0 px-2 btn-inv-issue"
+                                                    data-unit-id="<?= (int)$u['id'] ?>"
+                                                    data-bag-label="<?= e($bagDispLbl) ?>"
+                                                    data-group="<?= e($grpDispLbl) ?>"
+                                                    data-comp="<?= e($u['short_code']) ?>"
+                                                    data-expiry="<?= e($expDispLbl) ?>">
+                                                Issue
+                                            </button>
+                                            <?php endif; ?>
+                                            <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="btn btn-sm btn-outline-secondary py-0 px-2">Label</a>
+                                            <?php if ($canDiscardRow): ?>
+                                            <button type="button"
+                                                    class="btn btn-sm btn-danger py-0 px-2 btn-inv-discard"
+                                                    data-unit-id="<?= (int)$u['id'] ?>"
+                                                    data-bag-label="<?= e($bagDispLbl) ?>"
+                                                    data-group="<?= e($grpDispLbl) ?>"
+                                                    data-comp="<?= e($u['short_code']) ?>"
+                                                    data-expiry="<?= e($expDispLbl) ?>">
+                                                Discard
+                                            </button>
+                                            <?php endif; ?>
+                                        <?php endif; ?>
+                                    </div>
+                                </td>
+                            </tr>
+                        <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </details>
+            <?php endforeach; ?>
+        <?php endif; ?>
     </div>
+    <script>
+    document.addEventListener("DOMContentLoaded", function () {
+        const expBtn = document.getElementById("invExpandAllBtn");
+        if (expBtn) {
+            expBtn.addEventListener("click", function () {
+                const items = Array.from(document.querySelectorAll(".inv-grp-details"));
+                const anyClosed = items.some(d => !d.open);
+                items.forEach(d => { d.open = anyClosed; });
+                const lbl = expBtn.querySelector("span");
+                if (lbl) lbl.textContent = anyClosed ? "Collapse All" : "Expand All";
+            });
+        }
+        document.querySelectorAll(".inv-grp-pick-all").forEach(function (master) {
+            master.addEventListener("change", function () {
+                const tbl = master.closest("table");
+                if (!tbl) return;
+                tbl.querySelectorAll(".inv-bag-chk").forEach(function (cb) {
+                    cb.checked = master.checked;
+                    cb.dispatchEvent(new Event("change", { bubbles: true }));
+                });
+            });
+        });
+    });
+    </script>
     <div class="p-3 pt-0"><?= render_pagination($pg, 'pages/inventory.php') ?></div>
 </div>
 

@@ -115,6 +115,12 @@ include __DIR__ . '/../includes/layout_start.php';
                     </div>
                 </div>
 
+                <!-- Optional Patient Name -->
+                <div class="mb-3">
+                    <label class="form-label small fw-bold">Patient Name (مریض کا نام) <span class="text-muted fw-normal">— Optional</span></label>
+                    <input type="text" name="patient_name" class="form-control form-control-sm" maxlength="160" placeholder="Optional patient name...">
+                </div>
+
                 <!-- Quantity & Blood Group -->
                 <div class="row g-2 mb-3">
                     <div class="col-md-5">
@@ -230,6 +236,7 @@ include __DIR__ . '/../includes/layout_start.php';
                             </td>
                             <td>
                                 <div class="fw-semibold"><?= e($sr['hospital_name']) ?></div>
+                                <?php if (!empty($sr['patient_name'])): ?><div class="text-dark" style="font-size:0.74rem;"><i class="bi bi-person me-1 text-muted"></i>Pt: <?= e($sr['patient_name']) ?></div><?php endif; ?>
                                 <?php if (!empty($sr['remarks'])): ?><div class="text-muted" style="font-size:0.72rem;"><?= e($sr['remarks']) ?></div><?php endif; ?>
                             </td>
                             <td>

@@ -294,7 +294,7 @@ $page_actions = '<div class="d-flex gap-2 flex-wrap bbms-no-print">'
 include __DIR__ . '/../includes/layout_start.php';
 ?>
 <style>
-@page { size: A4 landscape; margin: 5mm 6mm; }
+@page { size: A4 portrait; margin: 5mm 6mm; }
 #ssPrintHeader, #ssOpeningStrip, #ssSectionStock, #ssSectionLog, #ssClosingStockStrip, #ssSectionFinance, #ssPrintSigs {
     color: #000 !important;
 }
@@ -349,8 +349,7 @@ include __DIR__ . '/../includes/layout_start.php';
     #ssPrintHeader h5 { font-size: 14px !important; color: #000 !important; }
     .bbms-card-header { padding: 3px 6px !important; font-size: 10px !important; color: #000 !important; border-color: #000 !important; }
     #ssOpeningStrip, #ssClosingStockStrip { break-inside: avoid; page-break-inside: avoid; }
-    #ssSectionStock { display: grid !important; grid-template-columns: 1.32fr 1fr !important; gap: 6px !important; margin: 0 0 4px 0 !important; break-inside: avoid; page-break-inside: avoid; }
-    #ssSectionStock > [class*="col-"] { width: 100% !important; max-width: 100% !important; padding: 0 !important; margin: 0 !important; }
+    #ssSectionStock { display: none !important; }
     #ssSectionFinance { display: grid !important; grid-template-columns: 1.15fr 1fr !important; gap: 6px !important; margin: 0 !important; break-inside: avoid; page-break-inside: avoid; }
     #ssSectionFinance > .col-md-7,
     #ssSectionFinance > .col-md-5 { width: 100% !important; max-width: 100% !important; padding: 0 !important; margin: 0 !important; }
@@ -869,7 +868,7 @@ $sPendBatches = ((int)($totals['bags_in_pending_window'] ?? 0) > 0)
 </div>
 
 <!-- Stock Balance Chart (Left) & Consumables Chart (Right) Side-by-Side -->
-<div class="row g-2 mb-2" id="ssSectionStock">
+<div class="row g-2 mb-2 bbms-no-print" id="ssSectionStock">
     <div class="col-md-7">
         <div class="bbms-card h-100 d-flex flex-column">
             <div class="bbms-card-header py-1 px-2 small fw-bold bg-light">
@@ -1049,7 +1048,11 @@ $sPendBatches = ((int)($totals['bags_in_pending_window'] ?? 0) > 0)
                         <td class="text-muted">Bank Out &amp; Bank Refunds (بینک خرچہ / واپسی)</td>
                         <td class="text-end text-danger">- <?= format_money((float)$totals['bank_out'] + (float)$totals['bank_refund']) ?></td>
                     </tr>
-                    <tr class="table-success fw-bold">
+                    <tr class="table-info fw-bold">
+                        <td>Net Online / Bank Balance (بینک بیلنس)</td>
+                        <td class="text-end fs-6 text-info-emphasis"><?= format_money($netBankBalance) ?></td>
+                    </tr>
+                    <tr class="table-success fw-bold border-top border-2">
                         <td>Remaining Cash in Hand (بقایا نقد کیش)</td>
                         <td class="text-end fs-6 text-dark"><?= format_money($totals['net_cash_hand']) ?></td>
                     </tr>
@@ -1084,10 +1087,6 @@ $sPendBatches = ((int)($totals['bags_in_pending_window'] ?? 0) > 0)
                         <td class="text-end fs-6 text-dark"><?= format_money($sheetBalanceAfterOwner) ?></td>
                     </tr>
                     <?php endif; ?>
-                    <tr class="table-info fw-bold">
-                        <td>Net Online / Bank Balance (بینک بیلنس)</td>
-                        <td class="text-end fs-6 text-info-emphasis"><?= format_money($netBankBalance) ?></td>
-                    </tr>
                 </table>
                 <?php if (has_any_perm(['finance.create', 'reports.view'])): ?>
                 <form method="post" class="mt-2 pt-2 border-top row g-1 align-items-end bbms-no-print">
@@ -1186,7 +1185,7 @@ $sPendBatches = ((int)($totals['bags_in_pending_window'] ?? 0) > 0)
     <a href="<?= e(url('pages/daily_report.php')) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-arrow-left-circle me-1"></i>Daily Control</a>
     <div class="d-flex gap-2 flex-wrap">
         <?php
-        $ssExportSel = $isAutoBlockMode ? '#ssPrintHeader, #ssAutoBlocksContainer, #ssPrintSigs' : '#ssPrintHeader, #ssOpeningStrip, #ssSectionLog, #ssClosingStockStrip, #ssSectionStock, #ssSectionFinance, #ssPrintSigs';
+        $ssExportSel = $isAutoBlockMode ? '#ssPrintHeader, #ssAutoBlocksContainer, #ssPrintSigs' : '#ssPrintHeader, #ssOpeningStrip, #ssSectionLog, #ssClosingStockStrip, #ssSectionFinance, #ssPrintSigs';
         ?>
         <button type="button" class="btn btn-sm btn-outline-primary fw-semibold" id="btnDownloadShiftSheet"
                 data-doc-download="1"
