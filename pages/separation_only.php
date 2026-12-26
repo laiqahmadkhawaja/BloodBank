@@ -91,6 +91,11 @@ include __DIR__ . '/../includes/layout_start.php';
                 <?= csrf_field() ?>
                 <input type="hidden" name="sub_token" value="<?= e(issue_submission_token('separation_only')) ?>">
 
+                <?php
+                $sepPrePatName = trim((string)($_GET['pt_name'] ?? ''));
+                $sepPreBg = trim((string)($_GET['pt_bg'] ?? ''));
+                $sepPreHospId = (int)($_GET['hospital_id'] ?? 0);
+                ?>
                 <!-- Hospital Name -->
                 <div class="mb-3" id="sepHospitalWrap">
                     <label class="form-label small fw-bold">1. Hospital Name (ہسپتال کا نام) *</label>
@@ -101,7 +106,7 @@ include __DIR__ . '/../includes/layout_start.php';
                             <?php foreach ($hospitals as $hp):
                                 $ph = ($hp['contact_phone'] && $hp['contact_phone'] !== '—' && $hp['contact_phone'] !== '0000-0000000') ? " ({$hp['contact_phone']})" : '';
                             ?>
-                            <option value="<?= (int)$hp['id'] ?>"><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= e($ph) ?></option>
+                            <option value="<?= (int)$hp['id'] ?>" <?= $sepPreHospId === (int)$hp['id'] ? 'selected' : '' ?>><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= e($ph) ?></option>
                             <?php endforeach; ?>
                         </select>
                     </div>
@@ -118,7 +123,7 @@ include __DIR__ . '/../includes/layout_start.php';
                 <!-- Optional Patient Name -->
                 <div class="mb-3">
                     <label class="form-label small fw-bold">Patient Name (مریض کا نام) <span class="text-muted fw-normal">— Optional</span></label>
-                    <input type="text" name="patient_name" class="form-control form-control-sm" maxlength="160" placeholder="Optional patient name...">
+                    <input type="text" name="patient_name" class="form-control form-control-sm" value="<?= e($sepPrePatName) ?>" maxlength="160" placeholder="Optional patient name...">
                 </div>
 
                 <!-- Quantity & Blood Group -->
@@ -137,7 +142,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         <select name="blood_group" id="sepBgSelect" class="form-select form-select-sm">
                             <option value="">-- General / FFP Only --</option>
                             <?php foreach ($bloodGroups as $bg): ?>
-                            <option value="<?= e($bg) ?>"><?= e(format_blood_group($bg)) ?></option>
+                            <option value="<?= e($bg) ?>" <?= $sepPreBg === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option>
                             <?php endforeach; ?>
                         </select>
                     </div>

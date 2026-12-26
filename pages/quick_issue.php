@@ -401,20 +401,71 @@ include __DIR__ . '/../includes/layout_start.php';
                     </button>
                 </div>
 
-                <div class="row g-2 mt-2">
-                    <div class="col-md-4" id="qiDoctorWrap">
-                        <label class="form-label small fw-semibold mb-1">Doctor / Attendant</label>
-                        <input type="text" name="doctor_name" id="qiDoctorIn" class="form-control form-control-sm" value="<?= e($preDoctor) ?>">
+                <details class="mt-2">
+                    <summary class="small text-muted fw-semibold" style="cursor:pointer;">Optional Notes (Doctor / Diagnosis / Remarks)</summary>
+                    <div class="row g-2 mt-1">
+                        <div class="col-md-4" id="qiDoctorWrap">
+                            <label class="form-label small fw-semibold mb-1">Doctor / Attendant</label>
+                            <input type="text" name="doctor_name" id="qiDoctorIn" class="form-control form-control-sm" value="<?= e($preDoctor) ?>">
+                        </div>
+                        <div class="col-md-4" id="newPatDiagWrap">
+                            <label class="form-label small fw-semibold mb-1">Diagnosis / Note</label>
+                            <input type="text" name="new_diagnosis" id="qiNewDiag" class="form-control form-control-sm" value="<?= e($preDiag) ?>" placeholder="e.g. Surgery / Anemia">
+                        </div>
+                        <div class="col-md-4" id="qiRemarksWrap">
+                            <label class="form-label small fw-semibold mb-1">Remarks</label>
+                            <input type="text" name="notes" class="form-control form-control-sm" value="<?= e($preRemarks) ?>" placeholder="Optional note">
+                        </div>
                     </div>
-                    <div class="col-md-4" id="newPatDiagWrap">
-                        <label class="form-label small fw-semibold mb-1">Diagnosis / Note</label>
-                        <input type="text" name="new_diagnosis" id="qiNewDiag" class="form-control form-control-sm" value="<?= e($preDiag) ?>" placeholder="e.g. Surgery / Anemia">
-                    </div>
-                    <div class="col-md-4" id="qiRemarksWrap">
-                        <label class="form-label small fw-semibold mb-1">Remarks</label>
-                        <input type="text" name="notes" class="form-control form-control-sm" value="<?= e($preRemarks) ?>" placeholder="Optional note">
+                </details>
+
+                <!-- 3-Mode Unified Issue Switcher -->
+                <div class="mt-3 pt-2 border-top">
+                    <div class="small fw-bold text-dark mb-1"><i class="bi bi-diagram-3 me-1 text-primary"></i>Select Issue Mode (طریقہ منتخب کریں):</div>
+                    <div class="row g-2" id="qiModeBar">
+                        <div class="col-4">
+                            <button type="button" class="btn btn-sm btn-primary w-100 fw-semibold">
+                                <i class="bi bi-droplet-fill me-1"></i>Issue from Stock
+                            </button>
+                        </div>
+                        <div class="col-4">
+                            <button type="button" class="btn btn-sm btn-outline-danger w-100 fw-semibold" id="qiGoDirectBleed">
+                                <i class="bi bi-heart-pulse me-1"></i>Direct Bleed
+                            </button>
+                        </div>
+                        <div class="col-4">
+                            <button type="button" class="btn btn-sm btn-outline-warning text-dark w-100 fw-semibold" id="qiGoComponents">
+                                <i class="bi bi-layers-half me-1"></i>Components / Separation
+                            </button>
+                        </div>
                     </div>
                 </div>
+                <script>
+                (function () {
+                    function buildCarrierQs() {
+                        const name = (document.getElementById('qiNewPatName')?.value || '').trim();
+                        const age = (document.getElementById('qiNewPatAge')?.value || '').trim();
+                        const gender = (document.getElementById('qiNewPatGender')?.value || '').trim();
+                        const bg = (document.getElementById('newPatBg')?.value || '').trim();
+                        const hSel = document.getElementById('qiHospitalSelect');
+                        const hospId = (hSel && hSel.value && hSel.value !== '__custom__' && hSel.value !== '0') ? hSel.value : '';
+                        const p = new URLSearchParams();
+                        if (name) p.set('pt_name', name);
+                        if (age) p.set('pt_age', age);
+                        if (gender) p.set('pt_gender', gender);
+                        if (bg) p.set('pt_bg', bg);
+                        if (hospId) p.set('hospital_id', hospId);
+                        const qs = p.toString();
+                        return qs ? ('?' + qs) : '';
+                    }
+                    document.getElementById('qiGoDirectBleed')?.addEventListener('click', function () {
+                        window.location.href = <?= json_encode(url('pages/direct_donor_issue.php')) ?> + buildCarrierQs();
+                    });
+                    document.getElementById('qiGoComponents')?.addEventListener('click', function () {
+                        window.location.href = <?= json_encode(url('pages/separation_only.php')) ?> + buildCarrierQs();
+                    });
+                })();
+                </script>
             </div>
 
             <!-- 2. SELECTED BLOOD BAG(S) & DONOR DETAILS FOR REPORT -->

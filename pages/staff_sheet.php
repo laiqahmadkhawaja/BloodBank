@@ -602,13 +602,15 @@ include __DIR__ . '/../includes/layout_start.php';
             <?php endif; ?>
         </div>
 
-        <form method="get" class="d-flex align-items-center gap-1 flex-wrap">
-            <a href="<?= e(url('pages/staff_sheet.php?date=' . urlencode($prevDayYmd))) ?>" class="btn btn-sm btn-outline-secondary" title="Previous Day"><i class="bi bi-chevron-left"></i></a>
-            <input type="text" name="date" data-pk-date="1" value="<?= e(date('d/m/Y', strtotime($viewDate))) ?>" class="form-control form-control-sm" style="width:125px;">
-            <button type="submit" class="btn btn-sm btn-primary"><i class="bi bi-search me-1"></i>Load</button>
-            <a href="<?= e(url('pages/staff_sheet.php?date=' . urlencode($nextDayYmd))) ?>" class="btn btn-sm btn-outline-secondary" title="Next Day"><i class="bi bi-chevron-right"></i></a>
+        <form method="get" class="d-flex align-items-center gap-1 flex-nowrap">
+            <a href="<?= e(url('pages/staff_sheet.php?date=' . urlencode($prevDayYmd))) ?>" class="btn btn-sm btn-outline-secondary flex-shrink-0" title="Previous Day"><i class="bi bi-chevron-left"></i></a>
+            <div style="width:155px; flex:0 0 155px;">
+                <input type="text" name="date" data-pk-date="1" value="<?= e(date('d/m/Y', strtotime($viewDate))) ?>" class="form-control form-control-sm">
+            </div>
+            <button type="submit" class="btn btn-sm btn-primary text-nowrap flex-shrink-0"><i class="bi bi-search me-1"></i>Load</button>
+            <a href="<?= e(url('pages/staff_sheet.php?date=' . urlencode($nextDayYmd))) ?>" class="btn btn-sm btn-outline-secondary flex-shrink-0" title="Next Day"><i class="bi bi-chevron-right"></i></a>
             <?php if ($viewDate !== $todayStr): ?>
-                <a href="<?= e(url('pages/staff_sheet.php')) ?>" class="btn btn-sm btn-outline-dark">Today</a>
+                <a href="<?= e(url('pages/staff_sheet.php')) ?>" class="btn btn-sm btn-outline-dark text-nowrap flex-shrink-0">Today</a>
             <?php endif; ?>
         </form>
     </div>

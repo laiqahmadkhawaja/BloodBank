@@ -174,21 +174,28 @@ include __DIR__ . '/../includes/layout_start.php';
                     <div id="dbExistingPatPreview" class="mt-2 p-2 rounded border border-success-subtle bg-success-subtle bg-opacity-10 small d-none"></div>
                 </div>
 
+                <?php
+                $ddiPreName = trim((string)($_GET['pt_name'] ?? ''));
+                $ddiPreAge = trim((string)($_GET['pt_age'] ?? ''));
+                $ddiPreGender = trim((string)($_GET['pt_gender'] ?? 'Male'));
+                $ddiPreBg = trim((string)($_GET['pt_bg'] ?? ''));
+                $ddiPreHospId = (int)($_GET['hospital_id'] ?? 0);
+                ?>
                 <div id="dbNewPatFields" class="row g-2">
                     <div class="col-12">
                         <label class="form-label small fw-semibold">Patient Full Name *</label>
-                        <input type="text" name="new_patient_name" id="dbNewPatName" class="form-control form-control-sm" placeholder="Patient full name">
+                        <input type="text" name="new_patient_name" id="dbNewPatName" class="form-control form-control-sm" value="<?= e($ddiPreName) ?>" placeholder="Patient full name">
                     </div>
                     <div class="col-6 col-md-4">
                         <label class="form-label small fw-semibold">Age</label>
-                        <input type="number" name="new_patient_age" id="dbNewPatAge" class="form-control form-control-sm" value="" placeholder="Optional" min="0" max="120">
+                        <input type="number" name="new_patient_age" id="dbNewPatAge" class="form-control form-control-sm" value="<?= e($ddiPreAge) ?>" placeholder="Optional" min="0" max="120">
                     </div>
                     <div class="col-6 col-md-4">
                         <label class="form-label small fw-semibold">Gender</label>
                         <select name="new_patient_gender" id="dbNewPatGender" class="form-select form-select-sm" data-no-search="1">
-                            <option value="Male">Male</option>
-                            <option value="Female">Female</option>
-                            <option value="Other">Other</option>
+                            <option value="Male" <?= $ddiPreGender === 'Male' ? 'selected' : '' ?>>Male</option>
+                            <option value="Female" <?= $ddiPreGender === 'Female' ? 'selected' : '' ?>>Female</option>
+                            <option value="Other" <?= $ddiPreGender === 'Other' ? 'selected' : '' ?>>Other</option>
                         </select>
                     </div>
                     <div class="col-12 col-md-4">
@@ -196,7 +203,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         <select name="new_patient_blood_group" id="dbPatBg" class="form-select form-select-sm" data-no-search="1">
                             <option value="">-- Select Blood Group --</option>
                             <?php foreach ($bloodGroups as $bg): ?>
-                            <option value="<?= e($bg) ?>"><?= e(format_blood_group($bg)) ?></option>
+                            <option value="<?= e($bg) ?>" <?= $ddiPreBg === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option>
                             <?php endforeach; ?>
                         </select>
                     </div>
@@ -212,7 +219,7 @@ include __DIR__ . '/../includes/layout_start.php';
                                 if (strcasecmp(trim((string)$hp['hospital_name']), 'Pvt Hospital') === 0 || strcasecmp(trim((string)$hp['hospital_name']), 'Walk-In / Direct Patient Sale') === 0) continue;
                                 $hpDue = (float)($hp['due_balance'] ?? 0);
                             ?>
-                            <option value="<?= (int)$hp['id'] ?>"><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= $hpDue > 0 ? ' (Due: PKR ' . number_format($hpDue, 0) . ')' : '' ?></option>
+                            <option value="<?= (int)$hp['id'] ?>" <?= $ddiPreHospId === (int)$hp['id'] ? 'selected' : '' ?>><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= $hpDue > 0 ? ' (Due: PKR ' . number_format($hpDue, 0) . ')' : '' ?></option>
                             <?php endforeach; ?>
                         </select>
                     </div>
