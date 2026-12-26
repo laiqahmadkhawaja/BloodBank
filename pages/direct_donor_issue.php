@@ -135,7 +135,7 @@ include __DIR__ . '/../includes/layout_start.php';
 
     <div class="row g-3">
         <!-- LEFT COLUMN: 1. Patient -> 2. Donor Bleed -> 3. Separation -> 4. Consumables -->
-        <div class="col-lg-7">
+        <div class="col-12">
             <!-- 1. PATIENT DETAILS -->
             <div class="bbms-card p-3 mb-3">
                 <label class="form-label fw-bold small">1. Patient Details (مریض کی تفصیل)</label>
@@ -404,8 +404,8 @@ include __DIR__ . '/../includes/layout_start.php';
             </div>
         </div>
 
-        <!-- RIGHT COLUMN: 5. Cross Match, Receiver & Billing -->
-        <div class="col-lg-5">
+        <!-- 5. Cross Match, Receiver & 6. Billing (stacked below 1-4) -->
+        <div class="col-12">
             <div class="bbms-card p-3 mb-3">
                 <div class="fw-bold small mb-2">5. Cross Match &amp; Receiver Details</div>
                 <div class="btn-group w-100 mb-3" role="group">

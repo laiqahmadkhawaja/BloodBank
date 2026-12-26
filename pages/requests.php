@@ -154,6 +154,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
         redirect('pages/requests.php?view=' . $reqId);
+    } elseif ($action === 'delete_request') {
+        require_any_perm(['requests.reject', 'requests.create']);
+        $reqId = (int)($_POST['request_id'] ?? 0);
+        $req = db_fetch_one("SELECT * FROM blood_requests WHERE id = ? AND is_deleted = 0", [$reqId], 'i');
+        if ($req) {
+            db_begin();
+            try {
+                $activeRes = db_fetch_all("SELECT * FROM blood_reservations WHERE request_id = ? AND status = 'Active'", [$reqId], 'i');
+                foreach ($activeRes as $rs) {
+                    db_exec("UPDATE blood_reservations SET status='Cancelled', released_by=?, released_at=NOW(), release_reason='Parent request deleted' WHERE id=?", [$uid, (int)$rs['id']], 'ii');
+                    $unit = db_fetch_one("SELECT id, inventory_status, storage_location_id FROM blood_units WHERE id = ?", [(int)$rs['blood_unit_id']], 'i');
+                    if ($unit && $unit['inventory_status'] === 'Reserved') {
+                        db_exec("UPDATE blood_units SET inventory_status='Available', is_reserved=0, reserved_for_request_id=NULL WHERE id=?", [(int)$unit['id']], 'i');
+                    }
+                }
+                db_exec("UPDATE blood_requests SET is_deleted = 1, status = 'Cancelled' WHERE id = ?", [$reqId], 'i');
+                audit_log('BLOOD_REQUEST_DELETED', 'requests', $reqId, (string)$req['request_code'], ['status' => $req['status']], ['is_deleted' => 1]);
+                db_commit();
+                set_flash('success', "Request {$req['request_code']} deleted.");
+            } catch (Throwable $e) {
+                db_rollback();
+                set_flash('danger', 'Failed to delete request.');
+            }
+        }
+        redirect('pages/requests.php?open=1');
     }
 }
 
@@ -585,6 +610,16 @@ include __DIR__ . '/../includes/layout_start.php';
                             </a>
                             <?php endif; ?>
                             <a href="<?= e(url('pages/requests.php?view=' . (int)$rq['id'])) ?>" class="btn btn-sm btn-outline-secondary py-1 px-2">Details</a>
+                            <?php if ($isOpenReq && has_any_perm(['requests.reject', 'requests.create'])): ?>
+                            <form method="post" class="d-inline" onsubmit="return confirm('Delete request <?= e($rq['request_code']) ?> (<?= e($rq['patient_name']) ?>)?');">
+                                <?= csrf_field() ?>
+                                <input type="hidden" name="action" value="delete_request">
+                                <input type="hidden" name="request_id" value="<?= (int)$rq['id'] ?>">
+                                <button type="submit" class="btn btn-sm btn-outline-danger py-1 px-2" title="Delete Open Request">
+                                    <i class="bi bi-trash me-1"></i>Delete
+                                </button>
+                            </form>
+                            <?php endif; ?>
                         </div>
                     </td>
                 </tr>

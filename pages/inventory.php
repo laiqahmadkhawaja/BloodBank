@@ -666,7 +666,7 @@ include __DIR__ . '/../includes/layout_start.php';
             $sortedGrpKeys[] = $gk;
         }
     }
-    $autoOpenAll = ($bgFilter !== '' || $barcodeFilter !== '' || $isExpiryView || count($sortedGrpKeys) <= 1);
+    $autoOpenAll = ($bgFilter !== '' || $barcodeFilter !== '' || count($sortedGrpKeys) <= 1);
     ?>
     <div class="p-2" id="invGroupedContainer">
         <?php if (empty($units)): ?>

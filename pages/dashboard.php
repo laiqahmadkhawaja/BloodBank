@@ -229,7 +229,7 @@ $openTempAlerts = (int)db_fetch_val("SELECT COUNT(*) FROM temperature_alerts WHE
 $pendingStockCount = bbms_get_pending_stock_count();
 $consumableItems = $simpleMode ? bbms_get_consumables() : [];
 $progressDate = $simpleMode ? (bbms_parse_date((string)($_GET['progress_date'] ?? ''), date('Y-m-d')) ?: date('Y-m-d')) : date('Y-m-d');
-$lastClosedShift = ($simpleMode) ? db_fetch_one("SELECT * FROM daily_shifts WHERE status = 'Closed' ORDER BY id DESC LIMIT 1") : null;
+$lastClosedShift = ($simpleMode) ? db_fetch_one("SELECT * FROM daily_shift_handovers WHERE status = 'Closed' ORDER BY id DESC LIMIT 1") : null;
 $reqProgScope = (string)($_GET['prog_scope'] ?? '');
 if ($simpleMode && $reqProgScope === 'last_shift' && $lastClosedShift) {
     $progScope = 'last_shift';
@@ -545,7 +545,7 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
                         <span class="badge bg-warning text-dark">Separation Only</span>
                         <i class="bi bi-layers-half text-warning"></i>
                     </div>
-                    <div class="fs-4 fw-bold text-dark lh-sm"><?= (int)($todayTotals['separation_count'] ?? 0) ?> <span class="small fw-normal text-muted">Today</span></div>
+                    <div class="fs-4 fw-bold text-dark lh-sm"><?= (int)($progTotals['separation_count'] ?? 0) ?> <span class="small fw-normal text-muted"><?= $progScope === 'shift' ? 'This Shift' : 'Today' ?></span></div>
                     <div class="small text-muted">PCV / FFP / PLT سیپریشن</div>
                 </div>
                 <div class="mt-2">
@@ -777,9 +777,37 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                 <button type="button" class="btn btn-outline-warning text-dark" data-act-filter="sep">Separation (<?= (int)($progTotals['separation_count'] ?? 0) ?>)</button>
                 <button type="button" class="btn btn-outline-secondary" data-act-filter="fin">Exp / Due</button>
             </div>
-            <input type="text" id="dashActSearch" class="form-control form-control-sm" style="width:195px;" placeholder="Filter patient, bag, time...">
+            <div class="d-flex align-items-center gap-1">
+                <input type="text" id="dashActSearch" class="form-control form-control-sm" style="width:185px;" placeholder="Filter patient, bag, time...">
+                <button type="button" id="dashActExpandBtn" class="btn btn-sm btn-outline-dark text-nowrap fw-semibold" title="View all entries in full screen">
+                    <i class="bi bi-arrows-fullscreen me-1"></i><span>Full View</span>
+                </button>
+            </div>
         </div>
-        <div class="table-responsive bbms-scroll-table mb-3">
+        <style>
+            #dashActTableWrap.dash-act-fullscreen {
+                position: fixed !important;
+                inset: 10px !important;
+                z-index: 1060 !important;
+                background: #fff !important;
+                border: 2px solid #0f172a !important;
+                border-radius: 10px !important;
+                box-shadow: 0 20px 60px rgba(15, 23, 42, 0.35) !important;
+                max-height: none !important;
+                height: calc(100vh - 20px) !important;
+                padding: 12px !important;
+                margin: 0 !important;
+                overflow: auto !important;
+            }
+            #dashActFsBar { display: none; }
+            #dashActTableWrap.dash-act-fullscreen #dashActFsBar { display: flex !important; }
+        </style>
+        <?php $dashCanMutateRow = ($progScope !== 'last_shift' || is_admin()); ?>
+        <div class="table-responsive bbms-scroll-table mb-3" id="dashActTableWrap">
+            <div id="dashActFsBar" class="justify-content-between align-items-center mb-2 pb-2 border-bottom">
+                <strong class="small text-dark"><i class="bi bi-table me-1"></i>Daily Working &amp; Progress — Full View (<?= e(format_date($progressDate)) ?>)</strong>
+                <button type="button" id="dashActExitFsBtn" class="btn btn-sm btn-dark fw-semibold py-0 px-3"><i class="bi bi-fullscreen-exit me-1"></i>Close Full View (Esc)</button>
+            </div>
             <table id="dashActivityTable" class="table table-sm table-hover align-middle mb-0 small" data-sortable="1" data-init-sort-col="1" data-init-sort-dir="desc">
                 <thead class="table-light sticky-top">
                     <tr><th style="width:32px;" data-no-sort="1" data-row-num="1">#</th><th>Time</th><th>Type</th><th>Patient / Donor / Source</th><th>Blood / Detail</th><th class="text-center bbms-no-print" style="width:128px;">Docs</th><th class="text-end" style="width:118px;">Amount</th><th class="text-center bbms-no-print" style="width:94px;">Return</th><th style="width:70px;">Staff</th></tr>
@@ -822,7 +850,7 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                         <?php $poShare = (float)($po['share_amount'] ?? 0); $poSharePaid = !empty($po['share_paid']); ?>
                         <td class="text-center bbms-no-print">
                             <div class="d-inline-flex flex-wrap justify-content-center gap-1">
-                                <?php if ($poShare > 0.009 && !$poSharePaid): ?>
+                                <?php if ($dashCanMutateRow && $poShare > 0.009 && !$poSharePaid): ?>
                                 <form method="post" class="d-inline" onsubmit="return confirm('Mark Share (<?= e(format_money($poShare)) ?>) Paid in Cash?');">
                                     <?= csrf_field() ?>
                                     <input type="hidden" name="action" value="mark_issue_share_paid">
@@ -848,7 +876,7 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                             <?php endif; ?>
                         </td>
                         <td class="text-center border-start bbms-no-print">
-                            <?php if (!$isDirectBleed && has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
+                            <?php if ($dashCanMutateRow && !$isDirectBleed && has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
                             <?= bbms_render_return_issue_form(
                                 $issId,
                                 (string)($po['patient_name'] ?: $po['hospital_name']),
@@ -938,7 +966,7 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                             <div class="text-muted fw-normal" style="font-size:0.68rem;"><?= e($ex['payment_method']) ?></div>
                         </td>
                         <td class="text-center border-start bbms-no-print">
-                            <?php if ($isDailyExp): ?>
+                            <?php if ($dashCanMutateRow && $isDailyExp): ?>
                             <form method="post" class="d-inline" onsubmit="return confirm('Remove this daily expense?');">
                                 <?= csrf_field() ?>
                                 <input type="hidden" name="action" value="void_daily_expense">
@@ -1306,4 +1334,21 @@ $extra_scripts = '<script src="' . e(url('assets/vendor/chart.umd.min.js')) . '"
 ?>
 <?php endif; ?>
 
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    const wrap = document.getElementById('dashActTableWrap');
+    const openBtn = document.getElementById('dashActExpandBtn');
+    const closeBtn = document.getElementById('dashActExitFsBtn');
+    if (!wrap || !openBtn) return;
+    function setFs(on) {
+        wrap.classList.toggle('dash-act-fullscreen', on);
+        document.body.style.overflow = on ? 'hidden' : '';
+    }
+    openBtn.addEventListener('click', function () { setFs(!wrap.classList.contains('dash-act-fullscreen')); });
+    if (closeBtn) closeBtn.addEventListener('click', function () { setFs(false); });
+    document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && wrap.classList.contains('dash-act-fullscreen')) setFs(false);
+    });
+});
+</script>
 <?php include __DIR__ . '/../includes/layout_end.php'; ?>

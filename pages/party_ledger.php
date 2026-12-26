@@ -5,12 +5,12 @@ require_perm('reports.view');
 
 bbms_simple_defaults_ensure();
 
-$modeRaw = (string)($_GET['mode'] ?? (isset($_GET['party']) ? 'all' : 'party'));
+$modeRaw = (string)($_GET['mode'] ?? (isset($_GET['party']) ? 'all' : 'hospital'));
 $mode = in_array($modeRaw, ['party', 'patient', 'all', 'buyer', 'hospital', 'supplier'], true) ? $modeRaw : 'party';
 $selectedKey = trim((string)($_GET['key'] ?? ''));
 $selectedPartyParam = trim((string)($_GET['party'] ?? ''));
 $searchQ = trim((string)($_GET['q'] ?? ''));
-$dueOnly = (($_GET['show'] ?? 'all') === 'due');
+$dueOnly = isset($_GET['show']) ? ($_GET['show'] === 'due') : in_array($mode, ['hospital', 'supplier'], true);
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verify_csrf();
@@ -1357,18 +1357,18 @@ if (!$isDetailView):
 <?php if (!$isPatientScope): ?>
 <ul class="nav nav-tabs mb-3 bbms-no-print">
     <li class="nav-item">
-        <a class="nav-link <?= in_array($mode, ['party', 'all'], true) ? 'active fw-bold text-dark' : '' ?>" href="<?= e(url('pages/party_ledger.php?mode=party')) ?>">
-            <i class="bi bi-building me-1"></i>All Parties — Hospitals &amp; Suppliers (<?= count($unifiedParties) ?>)
-        </a>
-    </li>
-    <li class="nav-item">
-        <a class="nav-link <?= $mode === 'hospital' ? 'active fw-bold khata-rec' : 'khata-rec' ?>" href="<?= e(url('pages/party_ledger.php?mode=hospital' . ($dueOnly ? '&show=due' : '&show=all'))) ?>">
+        <a class="nav-link <?= $mode === 'hospital' ? 'active fw-bold khata-rec' : 'khata-rec' ?>" href="<?= e(url('pages/party_ledger.php?mode=hospital')) ?>">
             <i class="bi bi-hospital me-1"></i>Hospital / Regular Parties (<?= count($hospitalKhatas) ?>)
         </a>
     </li>
     <li class="nav-item">
-        <a class="nav-link <?= $mode === 'supplier' ? 'active fw-bold khata-pay' : 'khata-pay' ?>" href="<?= e(url('pages/party_ledger.php?mode=supplier' . ($dueOnly ? '&show=due' : '&show=all'))) ?>">
+        <a class="nav-link <?= $mode === 'supplier' ? 'active fw-bold khata-pay' : 'khata-pay' ?>" href="<?= e(url('pages/party_ledger.php?mode=supplier')) ?>">
             <i class="bi bi-box-seam me-1"></i>Supplier Payable (<?= count($supplierKhatas) ?>)
+        </a>
+    </li>
+    <li class="nav-item">
+        <a class="nav-link <?= in_array($mode, ['party', 'all'], true) ? 'active fw-bold text-dark' : '' ?>" href="<?= e(url('pages/party_ledger.php?mode=party')) ?>">
+            <i class="bi bi-building me-1"></i>All Parties — Hospitals &amp; Suppliers (<?= count($unifiedParties) ?>)
         </a>
     </li>
 </ul>
@@ -1456,7 +1456,7 @@ if (!$isDetailView):
         <span class="badge bg-dark" id="plPartyCount" data-unit="Parties"><?= count($filteredUnified) ?> Parties</span>
     </div>
     <div class="table-responsive" style="max-height:70vh; overflow:auto;">
-        <table class="table table-sm table-hover align-middle mb-0 small" id="plUnifiedTable" data-sortable="1">
+        <table class="table table-hover align-middle mb-0" style="font-size:0.9rem;" id="plUnifiedTable" data-sortable="1">
             <thead class="table-light" style="position:sticky; top:0; z-index:2;">
                 <tr>
                     <th style="width:45px;">#</th>
@@ -1528,26 +1528,35 @@ if (!$isDetailView):
             </select>
         </div>
         <div class="col-md-4 d-flex gap-2">
-            <button type="submit" class="btn btn-sm btn-blood">Search</button>
+            <button type="submit" class="btn btn-sm btn-primary fw-semibold">Search</button>
+            <a href="<?= e(url('pages/party_ledger.php?mode=supplier&show=' . ($dueOnly ? 'all' : 'due'))) ?>" class="btn btn-sm <?= $dueOnly ? 'btn-khata-pay fw-semibold' : 'btn-outline-khata-pay fw-semibold' ?> text-nowrap"><?= $dueOnly ? 'Show All Suppliers' : 'Only Open Due' ?></a>
             <a href="<?= e(url('pages/party_ledger.php?mode=supplier')) ?>" class="btn btn-sm btn-outline-secondary">Reset</a>
         </div>
     </form>
 </div>
 <div class="bbms-card">
-    <div class="bbms-card-header khata-pay-bg fw-bold"><span><i class="bi bi-box-seam me-2"></i>Supplier Payable Khata (سپلائرز جن کو پیسے دینے ہیں)</span></div>
+    <div class="bbms-card-header khata-pay-bg fw-bold">
+        <span><i class="bi bi-box-seam me-2"></i>Supplier Payable Khata (سپلائرز جن کو پیسے دینے ہیں)</span>
+        <span class="badge khata-pay-badge"><?= count($filteredSuppliers) ?> Suppliers</span>
+    </div>
     <div class="table-responsive">
-        <table class="table table-sm table-hover align-middle mb-0 small">
-            <thead class="table-light"><tr><th>Supplier Name</th><th>Last Date</th><th class="text-center">Bills (Due)</th><th class="text-end">Total Purchased</th><th class="text-end text-success">Paid</th><th class="text-end khata-pay">Payable Due</th><th>Khata</th></tr></thead>
+        <table class="table table-hover align-middle mb-0" style="font-size:0.9rem;">
+            <thead class="table-light"><tr><th>Supplier Name</th><th>Last Date</th><th class="text-center">Bills (Due)</th><th class="text-end">Total Purchased</th><th class="text-end text-success">Paid</th><th class="text-end khata-pay">Payable Due</th><th class="text-end">Action</th></tr></thead>
             <tbody>
                 <?php foreach ($filteredSuppliers as $sk): ?>
                 <tr>
                     <td><a href="<?= e(url('pages/party_ledger.php?mode=supplier&key=' . urlencode($sk['key']))) ?>" class="fw-bold text-decoration-none text-dark"><?= e($sk['name']) ?></a></td>
-                    <td><?= e(format_date($sk['last_date'])) ?></td>
+                    <td class="text-nowrap"><?= e(format_date($sk['last_date'])) ?></td>
                     <td class="text-center"><?= (int)$sk['bill_count'] ?> <?= $sk['due_count'] > 0 ? '<span class="badge khata-pay-badge">' . (int)$sk['due_count'] . ' due</span>' : '' ?></td>
-                    <td class="text-end"><?= format_money($sk['total_amount']) ?></td>
-                    <td class="text-end text-success"><?= format_money($sk['paid_amount']) ?></td>
+                    <td class="text-end fw-semibold"><?= format_money($sk['total_amount']) ?></td>
+                    <td class="text-end text-success fw-semibold"><?= format_money($sk['paid_amount']) ?></td>
                     <td class="text-end fw-bold <?= $sk['due_amount'] > 0 ? 'khata-pay' : 'text-muted' ?>"><?= format_money($sk['due_amount']) ?></td>
-                    <td><a href="<?= e(url('pages/party_ledger.php?mode=supplier&key=' . urlencode($sk['key']))) ?>" class="btn btn-sm btn-outline-khata-pay py-0 px-2">Open Khata</a></td>
+                    <td class="text-end text-nowrap">
+                        <a href="<?= e(url('pages/party_ledger.php?mode=supplier&key=' . urlencode($sk['key']))) ?>" class="btn btn-sm <?= $sk['due_amount'] > 0 ? 'btn-khata-pay' : 'btn-outline-khata-pay' ?> py-1 px-2 fw-semibold"><?= $sk['due_amount'] > 0 ? 'Khata / Pay' : 'Open Khata' ?></a>
+                        <?php if (has_perm('inventory.create')): ?>
+                        <a href="<?= e(url('pages/stock_purchase.php')) ?>" class="btn btn-sm btn-outline-secondary py-1 px-2" title="Stock In / Purchase Blood from Supplier"><i class="bi bi-bag-plus"></i></a>
+                        <?php endif; ?>
+                    </td>
                 </tr>
                 <?php endforeach; ?>
                 <?php if (empty($filteredSuppliers)): ?><tr><td colspan="7" class="text-center text-muted py-4">No supplier accounts match the filter.</td></tr><?php endif; ?>
@@ -1743,7 +1752,7 @@ if (!$isDetailView):
             <input type="text" id="plLiveFilter" class="form-control form-control-sm" value="<?= e($searchQ) ?>" placeholder="Type hospital name, phone, or code...">
         </div>
         <div class="col-md-3">
-            <a href="<?= e(url('pages/party_ledger.php?mode=' . urlencode($mode) . '&show=' . ($dueOnly ? 'all' : 'due'))) ?>" class="btn btn-sm <?= $dueOnly ? 'btn-outline-dark' : 'btn-outline-khata-rec' ?> w-100">
+            <a href="<?= e(url('pages/party_ledger.php?mode=' . urlencode($mode) . '&show=' . ($dueOnly ? 'all' : 'due'))) ?>" class="btn btn-sm <?= $dueOnly ? 'btn-danger fw-semibold' : 'btn-outline-danger fw-semibold' ?> w-100">
                 <?= $dueOnly ? 'Show All Hospitals' : 'Only Open Due' ?>
             </a>
         </div>

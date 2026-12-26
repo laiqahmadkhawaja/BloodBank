@@ -459,7 +459,7 @@ include __DIR__ . '/../includes/layout_start.php';
                             <?php endif; ?>
                             <?php if ($ds['status'] === 'Approved' && has_any_perm(['discards.approve', 'inventory.edit', 'inventory.adjust_stock'])): ?>
                             <button type="button"
-                                    class="btn btn-sm btn-outline-success py-0 px-2 text-nowrap dsc-btn-restore"
+                                    class="btn btn-sm btn-success fw-semibold py-0 px-2 text-nowrap dsc-btn-restore"
                                     data-dsc-id="<?= (int)$ds['id'] ?>"
                                     data-bag="<?= e($bagText) ?>"
                                     data-expiry="<?= e(!empty($ds['expiry_date']) ? date('d/m/Y', strtotime((string)$ds['expiry_date'])) : date('d/m/Y', strtotime('+7 days'))) ?>"
@@ -481,7 +481,7 @@ include __DIR__ . '/../includes/layout_start.php';
 <!-- Reverse / Restore Discarded Bag Modal -->
 <div class="modal fade bbms-no-print" id="dscRestoreModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered modal-sm">
-        <form method="post" class="modal-content">
+        <form method="post" class="modal-content" onsubmit="return confirm('Restore this discarded bag back to Available Stock with the new expiry date?');">
             <?= csrf_field() ?>
             <input type="hidden" name="action" value="restore_discard_unit">
             <input type="hidden" name="discard_id" id="dscRestId" value="">
