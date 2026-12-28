@@ -248,14 +248,25 @@ $prepareSheetData = function (array $sheetItems, int $sheetIdx, int $totalSheets
         $totalOvVolMl += (int)($itVol['_ov_vol_ml'] ?? 0);
     }
     $qtyPhrase = ($totalOvVolMl > 0) ? ($totalOvVolMl . ' ML') : $pintPhrase;
-    $compCodes = array_values(array_unique(array_map(
-        fn($i) => !empty($i['_ov_comp']) ? $i['_ov_comp'] : (($i['comp_code'] ?? 'WB') === 'WB' ? 'F.W.B' : $i['comp_code']),
-        $sheetItems
-    )));
-    $compLabel = !empty($compCodes) ? implode(' / ', $compCodes) : 'F.W.B';
+    $compCounts = [];
+    foreach ($sheetItems as $ci) {
+        $cc = !empty($ci['_ov_comp']) ? (string)$ci['_ov_comp'] : (((string)($ci['comp_code'] ?? 'WB') === 'WB') ? 'FRESH WHOLE BLOOD' : (string)$ci['comp_code']);
+        $compCounts[$cc] = ($compCounts[$cc] ?? 0) + 1;
+    }
+    if (count($compCounts) > 1) {
+        $compParts = [];
+        foreach ($compCounts as $cc => $cnt) {
+            $compParts[] = $cnt . ' ' . $cc;
+        }
+        $compLabel = implode(' AND ', $compParts);
+    } elseif (!empty($compCounts)) {
+        $compLabel = (string)array_key_first($compCounts);
+    } else {
+        $compLabel = 'FRESH WHOLE BLOOD';
+    }
 
     $consentCompNameMap = [
-        'WB' => 'Whole Blood', 'F.W.B' => 'Whole Blood',
+        'WB' => 'Whole Blood', 'F.W.B' => 'Whole Blood', 'FRESH WHOLE BLOOD' => 'Whole Blood',
         'RBC' => 'PCV', 'PRBC' => 'PCV', 'PCV' => 'PCV',
         'FFP' => 'FFP', 'PLT' => 'PLT', 'CRYO' => 'Cryo', 'CRY' => 'Cryo',
     ];
@@ -438,17 +449,19 @@ include __DIR__ . '/../includes/layout_start.php';
     text-align: center;
 }
 .bg-box-lbl {
-    font-size: 10px;
-    font-weight: 700;
+    font-size: 10.5px;
+    font-weight: 800;
+    color: #000;
     margin-bottom: 1px;
 }
 .bg-box {
-    border: 1.3px solid #222;
+    border: 1.4px solid #111;
     border-radius: 6px;
     padding: 2px 6px;
-    font-size: 13.5px;
-    font-weight: 800;
-    min-height: 24px;
+    font-size: 15px;
+    font-weight: 900;
+    color: #000;
+    min-height: 26px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -468,62 +481,98 @@ include __DIR__ . '/../includes/layout_start.php';
     padding-right: 12px;
 }
 .detail-heading {
-    font-size: 12px;
-    font-weight: 700;
+    font-size: 12.6px;
+    font-weight: 800;
+    color: #000;
     text-decoration: underline;
     font-style: italic;
-    margin-bottom: 2px;
+    margin-bottom: 3px;
 }
 .detail-row {
     display: flex;
-    font-size: 11.6px;
-    line-height: 1.32;
+    font-size: 12.2px;
+    line-height: 1.36;
+    color: #000;
 }
 .detail-lbl {
-    width: 102px;
-    font-weight: 700;
+    width: 108px;
+    font-weight: 800;
+    color: #000;
     flex-shrink: 0;
 }
 .detail-val {
     flex: 1;
     border-bottom: 1px dotted #444;
-    font-weight: 600;
+    font-weight: 700;
+    color: #000;
 }
 .scr-title {
     text-align: center;
-    font-size: 12px;
-    font-weight: 700;
+    font-size: 12.6px;
+    font-weight: 800;
+    color: #000;
     text-decoration: underline;
     letter-spacing: 0.4px;
-    margin-bottom: 2px;
+    margin-bottom: 4px;
 }
 .scr-table {
-    width: 90%;
-    max-width: 680px;
-    margin: 0 auto 4px;
+    width: 78%;
+    max-width: 520px;
+    margin: 0 auto 5px;
     border-collapse: collapse;
-    font-size: 11.5px;
+    border: 1.3px solid #111;
+    font-size: 12px;
+    color: #000;
+}
+.scr-table th {
+    background: #ececec;
+    border-bottom: 1.2px solid #111;
+    padding: 2.5px 12px;
+    font-weight: 800;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+}
+.scr-table th:first-child {
+    text-align: left;
+    border-right: 1px solid #999;
+}
+.scr-table th:last-child {
+    text-align: center;
+}
+.scr-table tr:nth-child(even) td {
+    background: #f7f7f7;
 }
 .scr-table td {
-    padding: 1px 6px;
+    padding: 2.5px 12px;
+    border-bottom: 1px solid #bbb;
+}
+.scr-table tr:last-child td {
+    border-bottom: none;
 }
 .scr-table td:first-child {
-    font-weight: 700;
+    font-weight: 800;
+    border-right: 1px solid #999;
+    width: 58%;
 }
 .scr-table td:last-child {
-    text-align: right;
-    font-weight: 700;
+    text-align: center;
+    font-weight: 800;
+    letter-spacing: 0.4px;
 }
 .cm-note {
     text-align: center;
-    font-size: 10.8px;
+    font-size: 11.4px;
+    font-weight: 600;
     font-style: italic;
-    margin: 2px 0 1px;
+    color: #000;
+    margin: 3px 0 2px;
 }
 .cm-compat {
     text-align: center;
-    font-size: 10.8px;
-    font-weight: 700;
+    font-size: 11.6px;
+    font-weight: 800;
+    color: #000;
     text-transform: uppercase;
     margin-bottom: 4px;
 }
@@ -531,8 +580,8 @@ include __DIR__ . '/../includes/layout_start.php';
     display: flex;
     justify-content: space-between;
     align-items: flex-end;
-    font-size: 10.5px;
-    padding-top: 5px;
+    font-size: 9.6px;
+    padding-top: 4px;
 }
 .cm-court {
     border: 1px solid #222;
@@ -1326,7 +1375,7 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
         <!-- 4 ABO/Rh Summary Boxes -->
         <div class="bg-boxes">
             <div class="bg-box-wrap">
-                <div class="bg-box-lbl">Patient's B. Group</div>
+                <div class="bg-box-lbl">Patient's Blood Group</div>
                 <div class="bg-box"><?= e($patAbo) ?></div>
             </div>
             <div class="bg-box-wrap">
@@ -1334,7 +1383,7 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
                 <div class="bg-box"><?= e($patRh) ?></div>
             </div>
             <div class="bg-box-wrap">
-                <div class="bg-box-lbl">Donor's B. Group</div>
+                <div class="bg-box-lbl">Donor's Blood Group</div>
                 <div class="bg-box"><?= e($sd['donAbo']) ?></div>
             </div>
             <div class="bg-box-wrap">
@@ -1366,12 +1415,20 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
         <!-- SCREENING TEST TABLE -->
         <div class="scr-title">SCREENING TEST (<?= e($sd['methodLabel']) ?>)</div>
         <table class="scr-table">
+            <thead>
+                <tr>
+                    <th>Screening Test</th>
+                    <th>Result</th>
+                </tr>
+            </thead>
+            <tbody>
             <?php foreach ($sd['screeningRows'] as $sr): ?>
             <tr>
                 <td><?= e($sr['name']) ?></td>
                 <td><?= e($sr['result']) ?></td>
             </tr>
             <?php endforeach; ?>
+            </tbody>
         </table>
 
         <div class="cm-note">
@@ -1379,7 +1436,7 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
         </div>
         <div class="cm-compat">
             <?php if ($isWithoutCrossmatch): ?>
-                ISSUE <?= e($sd['qtyPhrase']) ?> OF <?= e($sd['compLabel']) ?> AFTER GROUPING AND SCREENING &mdash; WITHOUT CROSS MATCH.
+                ISSUE <?= e($sd['qtyPhrase']) ?> OF <?= e($sd['compLabel']) ?> AFTER GROUPING AND SCREENING WITHOUT CROSS MATCH.
             <?php else:
                 if (preg_match('/\bONE(?:\s*\(\s*0?1\s*\))?\s+PINTS?\b/i', $compatNote)) {
                     $resolvedCompat = preg_replace('/\bONE(?:\s*\(\s*0?1\s*\))?\s+PINTS?\b/i', $sd['qtyPhrase'], $compatNote);

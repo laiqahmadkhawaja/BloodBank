@@ -106,22 +106,27 @@ include __DIR__ . '/../includes/layout_start.php';
         <div class="col-12">
             <!-- 1. HOSPITAL / PARTY SELECTION -->
             <div class="bbms-card p-3 mb-3">
-                <label class="form-label fw-bold small">1. Hospital / Regular Party / Buyer (ہسپتال یا پارٹی)</label>
-                <div class="btn-group w-100 mb-3" role="group">
-                    <input type="radio" class="btn-check" name="patient_mode" id="bsExisting" value="existing" <?= $initMode === 'existing' ? 'checked' : '' ?>>
-                    <label class="btn btn-sm btn-outline-primary" for="bsExisting">Regular Party / Hospital (کھاتہ)</label>
-                    <input type="radio" class="btn-check" name="patient_mode" id="bsNew" value="bulk_sale" <?= $initMode === 'bulk_sale' ? 'checked' : '' ?>>
-                    <label class="btn btn-sm btn-outline-dark" for="bsNew">New / Walk-In Buyer</label>
+                <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                    <label class="form-label fw-bold small mb-0">1. Hospital / Regular Party / Buyer (ہسپتال یا پارٹی)</label>
+                    <div class="d-flex align-items-center flex-wrap gap-2">
+                        <div class="btn-group btn-group-sm" role="group">
+                            <input type="radio" class="btn-check" name="patient_mode" id="bsExisting" value="existing" <?= $initMode === 'existing' ? 'checked' : '' ?>>
+                            <label class="btn btn-outline-primary fw-semibold" for="bsExisting">Regular Party / Hospital</label>
+                            <input type="radio" class="btn-check" name="patient_mode" id="bsNew" value="bulk_sale" <?= $initMode === 'bulk_sale' ? 'checked' : '' ?>>
+                            <label class="btn btn-outline-dark fw-semibold" for="bsNew">New / Walk-In Buyer</label>
+                        </div>
+                        <button type="button" class="btn btn-sm btn-primary fw-semibold" id="btnToggleQuickParty">
+                            <i class="bi bi-plus-circle me-1"></i>Add New Party
+                        </button>
+                    </div>
                 </div>
 
                 <div id="bsExistingBox" class="<?= $initMode === 'existing' ? '' : 'd-none' ?>">
-                    <div class="mb-2">
-                        <button type="button" class="btn btn-sm btn-primary w-100 fw-semibold" id="btnToggleQuickParty">
-                            <i class="bi bi-plus-circle me-1"></i>Add New Hospital / Party
-                        </button>
-                    </div>
                     <div id="quickAddPartyBox" class="border border-primary rounded p-2 mb-2 bg-primary-subtle <?= $openAddParty ? '' : 'd-none' ?>">
-                        <div class="small fw-bold text-primary mb-2"><i class="bi bi-hospital me-1"></i>Quick Add Hospital / Regular Party</div>
+                        <div class="d-flex justify-content-between align-items-center mb-2">
+                            <div class="small fw-bold text-primary"><i class="bi bi-hospital me-1"></i>Quick Add Hospital / Regular Party</div>
+                            <button type="button" class="btn-close btn-sm" id="btnCloseQuickParty" aria-label="Close"></button>
+                        </div>
                         <div class="row g-2 align-items-end">
                             <div class="col-md-5">
                                 <label class="form-label small fw-semibold mb-1">Hospital / Party Name *</label>
@@ -138,8 +143,9 @@ include __DIR__ . '/../includes/layout_start.php';
                     </div>
 
                     <input type="text" class="form-control form-control-sm mb-2" placeholder="Search Hospital / Party by Name, Phone, or Code..." data-filter-select="bsPartySel">
-                    <select name="existing_patient_id" id="bsPartySel" class="form-select form-select-sm">
+                    <select name="existing_patient_id" id="bsPartySel" class="form-select fw-bold" style="font-size:1.05rem;">
                         <option value="">-- Select Hospital / Party --</option>
+                        <option value="__add_new__">+ Add New Hospital / Party (نیا ہسپتال / پارٹی شامل کریں)</option>
                         <optgroup label="Hospitals / Regular Parties (ہسپتال / پارٹیز)">
                         <?php foreach ($hospitals as $hp):
                             if ($hp['hospital_name'] === 'Walk-In / Direct Counter') continue;
@@ -174,7 +180,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         <div>
                             <i class="bi bi-journal-text me-1"></i>
                             <strong>Khata:</strong> <code id="bsKhataCode"></code> &bull;
-                            <strong>Previous Due:</strong> <span id="bsKhataDue" class="fw-bold text-primary"></span>
+                            <strong>Previous Due:</strong> <span id="bsKhataDue" class="fw-bold text-danger fs-6"></span>
                         </div>
                         <a href="#" id="bsKhataLink" target="_blank" class="btn btn-sm btn-primary py-0 px-2">Open Khata</a>
                     </div>
@@ -516,13 +522,43 @@ document.addEventListener("DOMContentLoaded", function(){
     }
 
     const partySel = document.getElementById("bsPartySel");
+    const quickBoxEl = document.getElementById("quickAddPartyBox");
+    const toggleQuickBtn = document.getElementById("btnToggleQuickParty");
+    const closeQuickBtn = document.getElementById("btnCloseQuickParty");
+    if (toggleQuickBtn && quickBoxEl) {
+        toggleQuickBtn.addEventListener("click", function () {
+            const isHidden = quickBoxEl.classList.toggle("d-none");
+            if (!isHidden) {
+                const qn = document.getElementById("quickPartyName");
+                if (qn) qn.focus();
+            }
+        });
+    }
+    if (closeQuickBtn && quickBoxEl) {
+        closeQuickBtn.addEventListener("click", function () {
+            quickBoxEl.classList.add("d-none");
+            if (partySel && partySel.value === "__add_new__") partySel.value = "";
+        });
+    }
     partySel.addEventListener("change", function(){
+        if (this.value === "__add_new__") {
+            if (quickBoxEl) {
+                quickBoxEl.classList.remove("d-none");
+                const qn = document.getElementById("quickPartyName");
+                if (qn) qn.focus();
+            }
+            const banner0 = document.getElementById("bsKhataBanner");
+            if (banner0) banner0.classList.add("d-none");
+            return;
+        }
         const opt = this.options[this.selectedIndex];
         const banner = document.getElementById("bsKhataBanner");
         if (banner && opt && opt.value) {
             document.getElementById("bsKhataCode").textContent = opt.getAttribute("data-code") || "";
             const dueVal = parseFloat(opt.getAttribute("data-due") || "0");
-            document.getElementById("bsKhataDue").textContent = "PKR " + dueVal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+            const dueEl = document.getElementById("bsKhataDue");
+            dueEl.textContent = "PKR " + dueVal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+            dueEl.className = dueVal > 0.009 ? "fw-bold text-danger fs-6" : "fw-bold text-success";
             document.getElementById("bsKhataLink").href = opt.getAttribute("data-khata") || "#";
             banner.classList.remove("d-none");
         } else if (banner) {

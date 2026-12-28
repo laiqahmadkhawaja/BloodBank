@@ -52,15 +52,6 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?= $navItem('activity_history.php', 'bi-activity', 'Live Activity History', 'issues.view') ?>
             <?= $navItem('inventory.php', 'bi-droplet-half', 'Blood Stock & Expiry', 'inventory.view') ?>
             <?= $navItem('discards.php', 'bi-trash3', 'Discard / Wastage', 'discards.view') ?>
-            <?= $navItem('lab_register.php', 'bi-clipboard2-pulse', 'Lab Sheet (لیب رجسٹر)', 'laboratory.view') ?>
-            <?php if (has_perm('laboratory.view')): ?>
-            <a href="<?= e(url('pages/lab_history.php?view=due')) ?>" class="bbms-nav-link<?= ($currentPage === 'lab_history.php' && $lhViewParam === 'due') ? ' active' : '' ?>">
-                <i class="bi bi-exclamation-circle text-warning"></i><span>Due List (لیب بقایا)</span>
-            </a>
-            <a href="<?= e(url('pages/lab_history.php?view=expenses')) ?>" class="bbms-nav-link<?= ($currentPage === 'lab_history.php' && $lhViewParam === 'expenses') ? ' active' : '' ?>">
-                <i class="bi bi-wallet2 text-danger"></i><span>Lab Expense (لیب خرچہ)</span>
-            </a>
-            <?php endif; ?>
             <?php if (has_perm('issues.view')): ?>
             <a href="<?= e(url('pages/staff_sheet.php')) ?>" class="bbms-nav-link<?= $isManualSheetNav ? ' active' : '' ?>">
                 <i class="bi bi-journal-check"></i><span>Manual Sheet (مینوئل شیٹ)</span>
@@ -74,7 +65,7 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <a href="<?= e(url('pages/party_ledger.php?mode=patient')) ?>" class="bbms-nav-link<?= $isPatientKhataNav ? ' active' : '' ?>">
                 <i class="bi bi-person-lines-fill"></i><span>Patient Khata (مریض کھاتہ)</span>
             </a>
-            <a href="<?= e(url('pages/party_ledger.php?mode=party')) ?>" class="bbms-nav-link<?= $isPartyKhataNav ? ' active' : '' ?>">
+            <a href="<?= e(url('pages/party_ledger.php?mode=hospital')) ?>" class="bbms-nav-link<?= $isPartyKhataNav ? ' active' : '' ?>">
                 <i class="bi bi-journal-text"></i><span>Party Khata (پارٹی کھاتہ)</span>
             </a>
             <?php endif; ?>
@@ -85,6 +76,21 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?= $navItem('daily_report.php', 'bi-archive', 'Shift Archive & Owner Khata', 'reports.view') ?>
             <?php if (is_super_admin()): ?>
             <?= $navItem('system_update.php', 'bi-cloud-arrow-up', 'System Update', 'settings.edit') ?>
+            <?php endif; ?>
+
+            <?php if (has_perm('laboratory.view')): ?>
+            <div class="bbms-nav-section">Laboratory (لیب)</div>
+            <?= $navItem('lab_home.php', 'bi-grid-1x2', 'Lab Home (لیب ہوم)', 'laboratory.view') ?>
+            <?= $navItem('lab_register.php', 'bi-clipboard2-pulse', 'Lab Sheet (لیب رجسٹر)', 'laboratory.view') ?>
+            <a href="<?= e(url('pages/lab_history.php?view=due')) ?>" class="bbms-nav-link<?= ($currentPage === 'lab_history.php' && $lhViewParam === 'due') ? ' active' : '' ?>">
+                <i class="bi bi-exclamation-circle text-warning"></i><span>Due List (لیب بقایا)</span>
+            </a>
+            <a href="<?= e(url('pages/lab_history.php?view=expenses')) ?>" class="bbms-nav-link<?= ($currentPage === 'lab_history.php' && $lhViewParam === 'expenses') ? ' active' : '' ?>">
+                <i class="bi bi-wallet2 text-danger"></i><span>Lab Expense (لیب خرچہ)</span>
+            </a>
+            <a href="<?= e(url('pages/lab_history.php')) ?>" class="bbms-nav-link<?= ($currentPage === 'lab_history.php' && !in_array($lhViewParam, ['due', 'expenses'], true)) ? ' active' : '' ?>">
+                <i class="bi bi-clock-history"></i><span>Lab History (لیب ہسٹری)</span>
+            </a>
             <?php endif; ?>
 
             <?php if (can_use_full_mode()): ?>
@@ -180,7 +186,7 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <a href="<?= e(url('pages/party_ledger.php?mode=patient')) ?>" class="bbms-nav-link<?= $isPatientKhataNav ? ' active' : '' ?>">
                 <i class="bi bi-person-lines-fill"></i><span>Patient Khata (مریض کھاتہ)</span>
             </a>
-            <a href="<?= e(url('pages/party_ledger.php?mode=party')) ?>" class="bbms-nav-link<?= $isPartyKhataNav ? ' active' : '' ?>">
+            <a href="<?= e(url('pages/party_ledger.php?mode=hospital')) ?>" class="bbms-nav-link<?= $isPartyKhataNav ? ' active' : '' ?>">
                 <i class="bi bi-journal-text"></i><span>Party Khata (پارٹی کھاتہ)</span>
             </a>
             <?php endif; ?>

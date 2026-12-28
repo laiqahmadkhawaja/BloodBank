@@ -5331,11 +5331,14 @@ function bbms_get_unified_party_directory(bool $includeBuyers = true): array
     return $list;
 }
 
-function bbms_add_manual_party_khata_entry(string $partyName, string $phone, string $entryType, float $amount, string $description, int $uid): array
+function bbms_add_manual_party_khata_entry(string $partyName, string $phone, string $entryType, float $amount, string $description, int $uid, ?string $entryDate = null): array
 {
     $partyName = trim(preg_replace('/\s+/', ' ', $partyName));
     $phone = trim($phone);
     $description = trim($description);
+    $parsedEntryDate = ($entryDate !== null && trim($entryDate) !== '')
+        ? (bbms_parse_date($entryDate, date('Y-m-d')) ?: date('Y-m-d'))
+        : date('Y-m-d');
     if ($partyName === '') {
         throw new RuntimeException('Please enter Party Name.');
     }
@@ -5352,24 +5355,24 @@ function bbms_add_manual_party_khata_entry(string $partyName, string $phone, str
                 $desc = $description !== '' ? $description : 'Manual Khata Receivable (لینے ہیں)';
                 $invId = db_insert(
                     "INSERT INTO invoices (invoice_number, invoice_date, hospital_id, patient_id, subtotal, discount_amount, tax_amount, total_amount, paid_amount, balance_amount, status, notes, created_by)
-                     VALUES (?, CURDATE(), ?, ?, ?, 0, 0, ?, 0.00, ?, 'Unpaid', ?, ?)",
-                    [$invNo, $hospId, $patId, $amount, $amount, $amount, '[Manual Khata Receivable] ' . $desc, $uid]
+                     VALUES (?, ?, ?, ?, ?, 0, 0, ?, 0.00, ?, 'Unpaid', ?, ?)",
+                    [$invNo, $parsedEntryDate, $hospId, $patId, $amount, $amount, $amount, '[Manual Khata Receivable] ' . $desc, $uid]
                 );
                 db_insert(
                     "INSERT INTO invoice_items (invoice_id, item_type, description, quantity, unit_price, line_total)
                      VALUES (?, 'Khata Entry', ?, 1, ?, ?)",
                     [$invId, $desc, $amount, $amount]
                 );
-                audit_log('MANUAL_KHATA_RECEIVABLE', 'finance', $invId, $invNo, null, ['party' => $partyName, 'amount' => $amount]);
+                audit_log('MANUAL_KHATA_RECEIVABLE', 'finance', $invId, $invNo, null, ['party' => $partyName, 'amount' => $amount, 'date' => $parsedEntryDate]);
             } elseif ($entryType === 'payable') {
                 $expCode = next_document_number('expense');
                 $desc = $description !== '' ? $description : 'Manual Khata Payable (دینے ہیں)';
                 $expId = db_insert(
                     "INSERT INTO expenses (expense_code, expense_date, category, amount, payment_method, vendor_name, description, created_by, approved_by, approved_at, status)
-                     VALUES (?, CURDATE(), 'Party Khata Payable', ?, 'Due', ?, ?, ?, ?, NOW(), 'Approved')",
-                    [$expCode, $amount, $partyName, $desc, $uid, $uid]
+                     VALUES (?, ?, 'Party Khata Payable', ?, 'Due', ?, ?, ?, ?, NOW(), 'Approved')",
+                    [$expCode, $parsedEntryDate, $amount, $partyName, $desc, $uid, $uid]
                 );
-                audit_log('MANUAL_KHATA_PAYABLE', 'finance', $expId, $expCode, null, ['party' => $partyName, 'amount' => $amount]);
+                audit_log('MANUAL_KHATA_PAYABLE', 'finance', $expId, $expCode, null, ['party' => $partyName, 'amount' => $amount, 'date' => $parsedEntryDate]);
             }
         }
 

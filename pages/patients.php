@@ -353,7 +353,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td>
                         <div class="d-flex gap-1 flex-wrap">
                             <a href="<?= e(url('pages/patients.php?view=' . $p['id'])) ?>" class="btn btn-sm btn-outline-dark">History</a>
-                            <a href="<?= e(url('pages/party_ledger.php?mode=patient&key=' . urlencode(bbms_party_key_from_row((string)$p['full_name'], (string)($p['contact_phone'] ?? ''), (int)($p['hospital_id'] ?? 0))))) ?>" class="btn btn-sm btn-outline-danger">Khata</a>
+                            <a href="<?= e(url('pages/party_ledger.php?mode=patient&key=' . urlencode(bbms_party_key_from_row((string)$p['full_name'], (string)($p['contact_phone'] ?? ''), 0)))) ?>" class="btn btn-sm btn-outline-danger"><i class="bi bi-journal-text me-1"></i>Patient Khata</a>
                             <?php if (has_perm('issues.view')): ?>
                             <a href="<?= e(url('pages/quick_issue.php?mode=existing&party=' . urlencode('P:' . (int)$p['id']))) ?>" class="btn btn-sm btn-blood">Issue</a>
                             <?php endif; ?>

@@ -990,7 +990,7 @@ $sPendBatches = ((int)($totals['bags_in_pending_window'] ?? 0) > 0)
 
 <!-- Section 3: Final Cash / Online (Bank) / Due Reconciliation -->
 <div class="row g-2" id="ssSectionFinance">
-    <div class="<?= has_perm('laboratory.view') ? 'col-md-7' : 'col-12' ?>">
+    <div class="col-12">
         <div class="bbms-card h-100">
             <div class="bbms-card-header py-1 px-2 small fw-bold bg-light">
                 <span><i class="bi bi-cash-stack text-success me-1"></i>3. Cash, Online (Bank) &amp; Due Reconciliation (کیش، بینک اور بقایا کا خلاصہ)</span>
@@ -1122,7 +1122,7 @@ $sPendBatches = ((int)($totals['bags_in_pending_window'] ?? 0) > 0)
             </div>
         </div>
     </div>
-    <?php if (has_perm('laboratory.view')): ?>
+    <?php if (false && has_perm('laboratory.view')): ?>
     <div class="col-md-5">
         <div class="bbms-card h-100 d-flex flex-column">
             <div class="bbms-card-header py-1 px-2 small fw-bold bg-light">

@@ -42,7 +42,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $postAction = (string)($_POST['action'] ?? '');
     $pDate = bbms_parse_date((string)($_POST['progress_date'] ?? ''), date('Y-m-d')) ?: date('Y-m-d');
     $pScope = (($_POST['prog_scope'] ?? '') === 'shift') ? 'shift' : 'day';
-    $dashBack = 'pages/dashboard.php?progress_date=' . urlencode($pDate) . ($pScope === 'shift' ? '&prog_scope=shift' : '');
+    $dashBack = ($pScope === 'shift')
+        ? 'pages/dashboard.php?prog_scope=shift'
+        : ('pages/dashboard.php?progress_date=' . urlencode($pDate) . '&prog_scope=day');
 
     if ($postAction === 'cancel_return_issue') {
         require_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create']);
@@ -236,7 +238,7 @@ if ($simpleMode && $reqProgScope === 'last_shift' && $lastClosedShift) {
     $progressDate = (string)$lastClosedShift['shift_date'];
     $dailyProgress = bbms_get_daily_working_summary($progressDate, null, (string)$lastClosedShift['started_at'], (string)$lastClosedShift['ended_at'], (float)$lastClosedShift['opening_cash']);
     $progLabSummary = has_perm('laboratory.view') ? bbms_lab_get_summary($progressDate, (string)$lastClosedShift['started_at'], (string)$lastClosedShift['ended_at'], (int)$lastClosedShift['id']) : ['totals' => []];
-} elseif ($simpleMode && $openShiftNow && $reqProgScope !== 'day' && !isset($_GET['progress_date'])) {
+} elseif ($simpleMode && $openShiftNow && ($reqProgScope === 'shift' || ($reqProgScope !== 'day' && !isset($_GET['progress_date'])))) {
     $progScope = 'shift';
     $progressDate = (string)$openShiftNow['shift_date'];
     $dailyProgress = bbms_get_daily_working_summary($progressDate, null, (string)$openShiftNow['started_at'], null, (float)$openShiftNow['opening_cash']);
@@ -571,16 +573,20 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
     </div>
 </div>
 
-<!-- ROW 8B: 4 Compact Summary Boxes (Ready Blood Bags | Open Requests | Expiring in 7 Days | Active Donor List) -->
+<!-- ROW 8B: 4 Compact Summary Boxes (Open Patients | Open Requests | Expiring in 7 Days | Active Donor List) -->
 <div class="row g-2 mb-3">
     <div class="col-6 col-md-3">
-        <a href="<?= e(url('pages/inventory.php?status=Available')) ?>" class="text-decoration-none">
-            <div class="bbms-stat-card h-100 d-flex flex-column justify-content-between p-2 px-3">
+        <?php $dashOpenPatientsCount = (int)db_fetch_val("SELECT COUNT(*) FROM patients WHERE is_deleted = 0"); ?>
+        <a href="<?= e(url('pages/patients.php')) ?>" class="text-decoration-none">
+            <div class="bbms-stat-card border-primary-subtle h-100 d-flex flex-column justify-content-between p-2 px-3">
                 <div>
-                    <div class="text-muted small fw-semibold">Ready Blood Bags</div>
-                    <div class="fs-4 fw-bold text-success lh-sm my-1"><?= max(0, (int)($invSummary['total_available'] ?? 0) - $ffpAvailableCount) ?></div>
+                    <div class="d-flex align-items-center justify-content-between gap-1">
+                        <span class="text-muted small fw-semibold">Open Patients</span>
+                        <i class="bi bi-person-vcard text-primary"></i>
+                    </div>
+                    <div class="fs-4 fw-bold text-primary lh-sm my-1"><?= $dashOpenPatientsCount ?></div>
                 </div>
-                <div class="small text-muted">FFP Ready: <strong><?= $ffpAvailableCount ?></strong></div>
+                <div class="small text-muted">Patient List / Record &rarr;</div>
             </div>
         </a>
     </div>
@@ -648,7 +654,9 @@ foreach ($dashDailyExpenses as $deRow) {
 }
 $dashShiftHref = ($progScope === 'shift' && $openShiftNow)
     ? 'pages/shift_sheet.php?shift_id=' . (int)$openShiftNow['id']
-    : 'pages/shift_sheet.php?date=' . urlencode($progressDate);
+    : (($progScope === 'last_shift' && !empty($lastClosedShift))
+        ? 'pages/shift_sheet.php?shift_id=' . (int)$lastClosedShift['id']
+        : 'pages/shift_sheet.php?date=' . urlencode($progressDate));
 $dashLabHref = ($progScope === 'shift' && $openShiftNow)
     ? 'pages/lab_register.php?date=' . urlencode($progressDate) . '&scope=shift&shift_id=' . (int)$openShiftNow['id']
     : 'pages/lab_register.php?date=' . urlencode($progressDate) . '&scope=day';
@@ -659,7 +667,7 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
             <span><i class="bi bi-calendar2-check text-success me-2"></i>Daily Working &amp; Progress (<?= e(format_date($progressDate)) ?>)</span>
             <?php if ($openShiftNow): ?>
                 <div class="btn-group btn-group-sm bbms-no-print">
-                    <a href="<?= e(url('pages/dashboard.php?prog_scope=shift')) ?>" class="btn <?= $progScope === 'shift' ? 'btn-primary fw-semibold' : 'btn-outline-primary' ?> py-0 px-2">Active Shift (<?= e($openShiftNow['shift_code']) ?>)</a>
+                    <a href="<?= e(url('pages/dashboard.php?prog_scope=shift')) ?>" class="btn <?= $progScope === 'shift' ? 'btn-primary fw-semibold' : 'btn-outline-primary' ?> py-0 px-2" title="<?= e(($openShiftNow['shift_code'] ?? '') . ' — ' . format_date((string)($openShiftNow['shift_date'] ?? $progressDate))) ?>">Active Shift (<?= e($openShiftNow['staff_name']) ?>)</a>
                     <?php if ($lastClosedShift): ?>
                     <a href="<?= e(url('pages/dashboard.php?prog_scope=last_shift')) ?>" class="btn <?= $progScope === 'last_shift' ? 'btn-secondary fw-semibold' : 'btn-outline-secondary' ?> py-0 px-2">Last Shift</a>
                     <?php endif; ?>
@@ -679,9 +687,6 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                 <input type="text" name="progress_date" data-pk-date="1" class="form-control form-control-sm" style="width:115px;" value="<?= e(date('d/m/Y', strtotime($progressDate))) ?>" placeholder="DD/MM/YYYY">
                 <button type="submit" class="btn btn-sm btn-outline-dark py-0 px-2">View</button>
             </form>
-            <a href="<?= e(url($dashShiftHref)) ?>" class="btn btn-sm btn-dark fw-semibold">
-                <i class="bi bi-printer me-1"></i>Shift Register Sheet
-            </a>
         </div>
     </div>
     <div class="p-3">
@@ -804,9 +809,14 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
         </style>
         <?php $dashCanMutateRow = ($progScope !== 'last_shift' || is_admin()); ?>
         <div class="table-responsive bbms-scroll-table mb-3" id="dashActTableWrap">
-            <div id="dashActFsBar" class="justify-content-between align-items-center mb-2 pb-2 border-bottom">
+            <div id="dashActFsBar" class="justify-content-between align-items-center mb-2 pb-2 border-bottom flex-wrap gap-2">
                 <strong class="small text-dark"><i class="bi bi-table me-1"></i>Daily Working &amp; Progress — Full View (<?= e(format_date($progressDate)) ?>)</strong>
-                <button type="button" id="dashActExitFsBtn" class="btn btn-sm btn-dark fw-semibold py-0 px-3"><i class="bi bi-fullscreen-exit me-1"></i>Close Full View (Esc)</button>
+                <div class="d-flex align-items-center gap-2">
+                    <a href="<?= e(url($dashShiftHref)) ?>" class="btn btn-sm btn-danger fw-semibold py-0 px-3">
+                        <i class="bi bi-printer me-1"></i>Print / Shift Register Sheet
+                    </a>
+                    <button type="button" id="dashActExitFsBtn" class="btn btn-sm btn-dark fw-semibold py-0 px-3"><i class="bi bi-fullscreen-exit me-1"></i>Close Full View (Esc)</button>
+                </div>
             </div>
             <table id="dashActivityTable" class="table table-sm table-hover align-middle mb-0 small" data-sortable="1" data-init-sort-col="1" data-init-sort-dir="desc">
                 <thead class="table-light sticky-top">
@@ -1124,7 +1134,7 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
             </form>
         </div>
 
-        <?php if (has_perm('laboratory.view')): ?>
+        <?php if (false && has_perm('laboratory.view')): ?>
         <!-- Lab Sheet Summary Strip -->
         <div class="border rounded p-2 px-3 bg-light-subtle mb-3">
             <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
@@ -1149,7 +1159,7 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
         ?>
         <!-- Close & Handover Active Shift (Directly on Home) -->
         <div class="border border-dark border-2 rounded p-2 px-3 bg-secondary-subtle mb-2 bbms-no-print">
-            <div class="small fw-bold text-dark mb-1"><i class="bi bi-lock-fill text-danger me-1"></i>Lock, Close &amp; Handover Active Shift (<?= e($openShiftNow['shift_code']) ?> — <?= e($openShiftNow['staff_name']) ?>)</div>
+            <div class="small fw-bold text-dark mb-1"><i class="bi bi-lock-fill text-danger me-1"></i>Lock, Close &amp; Handover Active Shift (<?= e($openShiftNow['staff_name']) ?> — <?= e(format_date((string)($openShiftNow['shift_date'] ?? $progressDate))) ?>)</div>
             <form method="post" class="row g-2 align-items-end" onsubmit="return confirm('Lock & close this shift, save handover, and log out?');">
                 <?= csrf_field() ?>
                 <input type="hidden" name="action" value="close_shift">

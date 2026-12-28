@@ -224,7 +224,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $eType = in_array($eTypeRaw, ['none', 'receivable', 'payable'], true) ? $eTypeRaw : 'none';
             $amt = max(0, (float)($_POST['amount'] ?? 0));
             $desc = trim((string)($_POST['description'] ?? ''));
-            $res = bbms_add_manual_party_khata_entry($pName, $pPhone, $eType, $amt, $desc, $uid);
+            $eDate = trim((string)($_POST['entry_date'] ?? ''));
+            $res = bbms_add_manual_party_khata_entry($pName, $pPhone, $eType, $amt, $desc, $uid, $eDate !== '' ? $eDate : null);
             $msg = "Party '{$res['name']}' saved in Khata.";
             if ($amt > 0 && $eType === 'receivable') {
                 $msg = "Added Receivable (لینے ہیں) " . format_money($amt) . " for '{$res['name']}'.";
@@ -687,7 +688,11 @@ if (!$isDetailView):
             <label class="form-label small fw-semibold mb-1">Amount (PKR) *</label>
             <input type="number" step="0.01" min="0.01" name="amount" class="form-control form-control-sm" placeholder="e.g. 5000" required>
         </div>
-        <div class="col-md-5">
+        <div class="col-md-2">
+            <label class="form-label small fw-semibold mb-1">Date (DD/MM/YYYY)</label>
+            <input type="text" name="entry_date" data-pk-date="1" class="form-control form-control-sm" value="<?= e(date('d/m/Y')) ?>" required>
+        </div>
+        <div class="col-md-3">
             <label class="form-label small fw-semibold mb-1">Description / Note</label>
             <input type="text" name="description" class="form-control form-control-sm" placeholder="Reason / Opening balance / Reference">
         </div>
@@ -736,6 +741,83 @@ if (!$isDetailView):
                 <?php if (empty($partyActivity)): ?>
                 <tr><td colspan="6" class="text-center text-muted py-3">No activity recorded for this party yet.</td></tr>
                 <?php endif; ?>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<!-- COMBINED CHRONOLOGICAL STATEMENT (BOTH RECEIVABLE + PAYABLE, DATE-WISE NET RUNNING) -->
+<?php
+$combinedTimeline = [];
+foreach ($ledgerTimeline as $lr) {
+    $netDelta = round((float)$lr['debit'] - (float)$lr['credit'], 2);
+    $combinedTimeline[] = [
+        'sort_date' => (string)$lr['date'],
+        'sort_order' => 1,
+        'sort_id' => (int)($lr['sort_id'] ?? 0),
+        'date' => (string)$lr['date'],
+        'side' => !empty($lr['is_payment_row']) ? 'Recv Payment' : 'Receivable',
+        'badge_cls' => !empty($lr['is_payment_row']) ? 'bg-success-subtle text-success' : 'khata-rec-bg border',
+        'ref' => (string)$lr['ref'],
+        'desc' => (string)$lr['particulars'],
+        'rec_amt' => $netDelta > 0 ? $netDelta : 0.0,
+        'pay_amt' => $netDelta < 0 ? abs($netDelta) : 0.0,
+        'net_delta' => $netDelta,
+    ];
+}
+foreach ($payableTimeline as $pr) {
+    $payDelta = round((float)$pr['credit'] - (float)$pr['debit'], 2);
+    $combinedTimeline[] = [
+        'sort_date' => (string)$pr['date'],
+        'sort_order' => 2,
+        'sort_id' => (int)($pr['sort_id'] ?? 0),
+        'date' => (string)$pr['date'],
+        'side' => !empty($pr['is_voucher']) ? 'Pay Voucher' : 'Payable',
+        'badge_cls' => !empty($pr['is_voucher']) ? 'bg-success-subtle text-success' : 'khata-pay-bg border',
+        'ref' => (string)$pr['code'],
+        'desc' => (string)$pr['description'],
+        'rec_amt' => $payDelta > 0 ? $payDelta : 0.0,
+        'pay_amt' => $payDelta < 0 ? abs($payDelta) : 0.0,
+        'net_delta' => $payDelta,
+    ];
+}
+usort($combinedTimeline, static fn(array $a, array $b): int => strcmp($a['sort_date'], $b['sort_date']) ?: ($a['sort_order'] <=> $b['sort_order']) ?: ($a['sort_id'] <=> $b['sort_id']));
+?>
+<div class="bbms-card mb-3 border border-dark-subtle <?= ($activePane === 'all') ? '' : 'd-none' ?>" id="plPaneCombined">
+    <div class="bbms-card-header bg-dark text-white fw-bold">
+        <span><i class="bi bi-journal-bookmark-fill me-2"></i>Combined Khata Statement — لینے اور دینے کا مشترکہ حساب (<?= count($combinedTimeline) ?> Entries)</span>
+        <span class="badge bg-light text-dark">Net: <?= format_money(abs((float)$selectedUnified['net_balance'])) ?> <?= $selectedUnified['net_balance'] > 0.009 ? '(Recv)' : ($selectedUnified['net_balance'] < -0.009 ? '(Pay)' : '(Clear)') ?></span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-0 small">
+            <thead class="table-light">
+                <tr>
+                    <th>Date</th>
+                    <th>Type</th>
+                    <th>Code / Ref</th>
+                    <th>Description (تفصیل)</th>
+                    <th class="text-end khata-rec">Dr / لینے (+)</th>
+                    <th class="text-end khata-pay">Cr / دینے (-)</th>
+                    <th class="text-end">Net Balance</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php $cRun = 0.0; foreach ($combinedTimeline as $ct):
+                    $cRun = round($cRun + $ct['net_delta'], 2);
+                ?>
+                <tr>
+                    <td class="text-nowrap fw-semibold"><?= e(format_date($ct['date'])) ?></td>
+                    <td><span class="badge <?= e($ct['badge_cls']) ?>"><?= e($ct['side']) ?></span></td>
+                    <td><code><?= e($ct['ref']) ?></code></td>
+                    <td><?= e($ct['desc']) ?></td>
+                    <td class="text-end fw-semibold khata-rec"><?= $ct['rec_amt'] > 0 ? format_money($ct['rec_amt']) : '—' ?></td>
+                    <td class="text-end fw-semibold khata-pay"><?= $ct['pay_amt'] > 0 ? format_money($ct['pay_amt']) : '—' ?></td>
+                    <td class="text-end fw-bold <?= $cRun > 0.009 ? 'khata-rec' : ($cRun < -0.009 ? 'khata-pay' : 'text-success') ?>">
+                        <?= format_money(abs($cRun)) ?> <?= $cRun > 0.009 ? '<small>(لینے)</small>' : ($cRun < -0.009 ? '<small>(دینے)</small>' : '') ?>
+                    </td>
+                </tr>
+                <?php endforeach; ?>
+                <?php if (empty($combinedTimeline)): ?><tr><td colspan="7" class="text-center text-muted py-3">No combined entries yet.</td></tr><?php endif; ?>
             </tbody>
         </table>
     </div>
@@ -1659,7 +1741,7 @@ if (!$isDetailView):
                 <a href="<?= e(url('pages/quick_issue.php')) ?>" class="btn btn-sm btn-blood fw-semibold"><i class="bi bi-droplet-half me-1"></i>Issue Blood to Patient</a>
                 <div class="d-flex gap-2">
                     <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" class="btn btn-sm btn-outline-khata-rec flex-fill fw-semibold"><i class="bi bi-exclamation-circle me-1"></i>Due List</a>
-                    <a href="<?= e(url('pages/party_ledger.php?mode=party')) ?>" class="btn btn-sm btn-outline-dark flex-fill fw-semibold"><i class="bi bi-building me-1"></i>Party Khata</a>
+                    <a href="<?= e(url('pages/party_ledger.php?mode=hospital')) ?>" class="btn btn-sm btn-outline-dark flex-fill fw-semibold"><i class="bi bi-building me-1"></i>Party Khata</a>
                 </div>
             </div>
         </div>
@@ -1800,7 +1882,7 @@ if (!$isDetailView):
                             <a href="<?= e(url('pages/party_ledger.php?mode=' . urlencode($mode) . '&key=' . urlencode($k['key']))) ?>" class="btn btn-sm <?= $k['balance_amount'] > 0 ? 'btn-khata-rec' : 'btn-outline-dark' ?> py-1 px-2 text-nowrap">
                                 <?= $k['balance_amount'] > 0 ? 'Khata / Collect' : 'Open Khata' ?>
                             </a>
-                            <a href="<?= e(url('pages/bulk_sale.php?mode=existing&party=' . urlencode('H:' . (int)$k['hospital_id']))) ?>" class="btn btn-sm btn-outline-danger py-1 px-2 text-nowrap" title="Supply Blood"><i class="bi bi-truck"></i></a>
+                            <a href="<?= e(url('pages/bulk_sale.php?mode=existing&party=' . urlencode('H:' . (int)$k['hospital_id']))) ?>" class="btn btn-sm btn-outline-danger py-1 px-2 text-nowrap" title="Stock Out / Supply Blood to Party"><i class="bi bi-truck"></i></a>
                         </div>
                     </td>
                 </tr>
@@ -1967,6 +2049,7 @@ document.addEventListener("DOMContentLoaded", function(){
     }
     const paneRec = document.getElementById("plPaneRec");
     const panePay = document.getElementById("plPanePay");
+    const paneCombined = document.getElementById("plPaneCombined");
     const tabCards = document.querySelectorAll(".pl-pane-card[data-pane-target]");
     if (tabCards.length && paneRec && panePay) {
         function setPane(target) {
@@ -1975,6 +2058,7 @@ document.addEventListener("DOMContentLoaded", function(){
             });
             paneRec.classList.toggle("d-none", target === "pay");
             panePay.classList.toggle("d-none", target === "rec");
+            if (paneCombined) paneCombined.classList.toggle("d-none", target !== "all");
         }
         tabCards.forEach(function(c){
             c.addEventListener("click", function(){ setPane(c.getAttribute("data-pane-target")); });
