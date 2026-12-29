@@ -74,7 +74,7 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?= $navItem('patients.php', 'bi-person-vcard', 'Patients List', 'patients.view') ?>
             <?= $navItem('users.php', 'bi-person-gear', 'Staff & Users', 'users.view') ?>
             <?= $navItem('rates_settings.php', 'bi-sliders', 'Rates & Screening Setup', 'settings.view') ?>
-            <?= $navItem('daily_report.php', 'bi-archive', 'Shift Archive & Owner Khata', 'reports.view') ?>
+            <?= $navItem('daily_report.php', 'bi-cash-coin', 'Owner Khata (اونر کھاتہ & Archive)', 'reports.view') ?>
             <?php if (is_super_admin()): ?>
             <?= $navItem('system_update.php', 'bi-cloud-arrow-up', 'System Update', 'settings.edit') ?>
             <?php endif; ?>

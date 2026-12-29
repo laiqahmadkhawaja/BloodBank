@@ -8,6 +8,30 @@ bbms_daily_report_ensure();
 bbms_consumables_ensure();
 bbms_ensure_issue_donor_overrides_table();
 
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'close_shift') {
+    verify_csrf();
+    $uid = (int)current_user()['id'];
+    try {
+        $shiftId = (int)($_POST['shift_id'] ?? 0);
+        $handoverTo = trim((string)($_POST['handover_to'] ?? ''));
+        $notes = trim((string)($_POST['handover_notes'] ?? ''));
+        if ($handoverTo === '') {
+            throw new RuntimeException('Please select or enter the receiver name to hand over this shift to.');
+        }
+        $closed = bbms_close_daily_shift($shiftId, $uid, $handoverTo, $notes);
+        logout_user();
+        session_start();
+        set_flash(
+            'success',
+            "Shift {$closed['shift_code']} closed & handed over to {$handoverTo} (Closing Cash: " . format_money($closed['closing_cash']) . "). You have been signed out — next operator please sign in to start the new shift."
+        );
+        redirect('login.php');
+    } catch (Throwable $e) {
+        set_flash('danger', $e->getMessage());
+        redirect('pages/shift_sheet.php');
+    }
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'record_owner_cash_sheet') {
     verify_csrf();
     require_any_perm(['finance.create', 'reports.view']);
@@ -1224,5 +1248,39 @@ $sPendBatches = ((int)($totals['bags_in_pending_window'] ?? 0) > 0)
     <div class="text-center" style="width:220px;border-top:1px solid #333;padding-top:4px;">Prepared / Handed Over By</div>
     <div class="text-center" style="width:220px;border-top:1px solid #333;padding-top:4px;">Verified By</div>
 </div>
+
+<?php
+$ssOpenShift = bbms_get_open_daily_shift();
+if ($ssOpenShift):
+    $ssStaffUsers = db_fetch_all("SELECT id, username, full_name FROM users WHERE is_deleted = 0 AND status = 'active' ORDER BY full_name ASC");
+    $ssCurUid = (int)current_user()['id'];
+    $ssHandoverChoices = array_values(array_filter($ssStaffUsers, fn($su) => (int)$su['id'] !== $ssCurUid)) ?: $ssStaffUsers;
+?>
+<div class="border border-dark border-2 rounded p-3 bg-secondary-subtle mt-3 bbms-no-print">
+    <div class="small fw-bold text-dark mb-2">
+        <i class="bi bi-lock-fill text-danger me-1"></i>Lock, Close &amp; Handover Active Shift (<?= e($ssOpenShift['staff_name']) ?> &mdash; <?= e(format_date((string)($ssOpenShift['shift_date'] ?? date('Y-m-d')))) ?>)
+    </div>
+    <form method="post" class="row g-2 align-items-end" onsubmit="return confirm('Lock & close this shift, save handover, and sign out?');">
+        <?= csrf_field() ?>
+        <input type="hidden" name="action" value="close_shift">
+        <input type="hidden" name="shift_id" value="<?= (int)$ssOpenShift['id'] ?>">
+        <div class="col-12 col-md-4">
+            <input type="text" name="handover_to" list="ssHandoverList" class="form-control form-control-sm" placeholder="Type or select receiver name *" required>
+            <datalist id="ssHandoverList">
+                <?php foreach ($ssHandoverChoices as $su): ?>
+                <option value="<?= e($su['full_name']) ?>"></option>
+                <?php endforeach; ?>
+                <option value="Doctor Sahib (Owner)"></option>
+            </datalist>
+        </div>
+        <div class="col-12 col-md-5">
+            <input type="text" name="handover_notes" class="form-control form-control-sm" placeholder="Optional handover note...">
+        </div>
+        <div class="col-12 col-md-3">
+            <button type="submit" class="btn btn-sm btn-dark w-100 fw-semibold"><i class="bi bi-lock-fill me-1"></i>Lock Sheet &amp; Handover</button>
+        </div>
+    </form>
+</div>
+<?php endif; ?>
 
 <?php include __DIR__ . '/../includes/layout_end.php'; ?>

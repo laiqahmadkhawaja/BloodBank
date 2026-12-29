@@ -780,7 +780,8 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                 <button type="button" class="btn btn-outline-primary" data-act-filter="in">Stock In</button>
                 <button type="button" class="btn btn-outline-danger" data-act-filter="out">Stock Out</button>
                 <button type="button" class="btn btn-outline-warning text-dark" data-act-filter="sep">Separation (<?= (int)($progTotals['separation_count'] ?? 0) ?>)</button>
-                <button type="button" class="btn btn-outline-secondary" data-act-filter="fin">Exp / Due</button>
+                <button type="button" class="btn btn-outline-info text-dark" data-act-filter="due">Due</button>
+                <button type="button" class="btn btn-outline-secondary" data-act-filter="exp">Expense</button>
             </div>
             <div class="d-flex align-items-center gap-1">
                 <input type="text" id="dashActSearch" class="form-control form-control-sm" style="width:185px;" placeholder="Filter patient, bag, time...">
@@ -833,6 +834,9 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                             $bagsStr = bbms_format_bags_list($po['bags_list'] ?? '');
                             $donorStr = trim((string)($po['donor_names'] ?? ''));
                             $filterCat = $isDirectBleed ? 'direct' : ($act['is_sep'] ? 'sep out' : 'out');
+                            if ((float)($po['balance_amount'] ?? 0) > 0.009) {
+                                $filterCat .= ' due';
+                            }
                             $searchStr = strtolower($typeLabel . ' ' . $po['patient_name'] . ' ' . $po['hospital_name'] . ' ' . $donorStr . ' ' . $bagsStr . ' ' . ($po['sep_code'] ?? '') . ' ' . date('h:i A', $ts));
                             $issId = (int)$po['issue_id'];
                     ?>
@@ -959,7 +963,7 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                             $isDueExp = stripos((string)$ex['payment_method'], 'Due') !== false;
                             $searchStr = strtolower('expense ' . $ex['expense_code'] . ' ' . $ex['category'] . ' ' . ($ex['vendor_name'] ?? '') . ' ' . ($ex['description'] ?? '') . ' ' . date('h:i A', $ts));
                     ?>
-                    <tr class="dash-act-row" data-act-cat="fin" data-search="<?= e($searchStr) ?>">
+                    <tr class="dash-act-row" data-act-cat="<?= $isDueExp ? 'exp due' : 'exp' ?>" data-search="<?= e($searchStr) ?>">
                         <td class="text-muted fw-semibold dash-row-num"><?= $actSerial ?></td>
                         <td class="text-nowrap" data-sort-val="<?= $ts ?>"><?= e(date('h:i A', $ts)) ?></td>
                         <td data-sort-val="Expense">
@@ -997,7 +1001,7 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                             $pParty = (string)($py['patient_name'] ?: ($py['hospital_name'] ?: 'Party'));
                             $searchStr = strtolower('due receive receipt ' . $py['receipt_number'] . ' ' . $pParty . ' ' . ($py['notes'] ?? '') . ' ' . date('h:i A', $ts));
                     ?>
-                    <tr class="dash-act-row" data-act-cat="fin" data-search="<?= e($searchStr) ?>">
+                    <tr class="dash-act-row" data-act-cat="due" data-search="<?= e($searchStr) ?>">
                         <td class="text-muted fw-semibold dash-row-num"><?= $actSerial ?></td>
                         <td class="text-nowrap" data-sort-val="<?= $ts ?>"><?= e(date('h:i A', $ts)) ?></td>
                         <td data-sort-val="Due Receive">
@@ -1063,9 +1067,9 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
             </table>
         </div>
 
-        <!-- 4 Summary Totals Below Working Entries (Compact) -->
-        <div class="row g-2 mb-2">
-            <div class="col-6 col-md-3">
+        <!-- 5 Summary Totals Below Working Entries (Compact) -->
+        <div class="row row-cols-2 row-cols-md-5 g-2 mb-2">
+            <div class="col">
                 <div class="border border-primary-subtle rounded px-2 py-1 bg-light-subtle h-100 d-flex flex-column justify-content-between">
                     <div class="d-flex justify-content-between align-items-center gap-1">
                         <span class="badge bg-primary text-white fw-bold px-2 py-1" style="font-size:0.7rem;">Stock In</span>
@@ -1076,7 +1080,7 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                     <div class="text-muted mt-1" style="font-size:0.68rem;">Buy: <?= (int)($progTotals['bags_in_purchased'] ?? 0) ?> &bull; Donor: <?= max(0, (int)($progTotals['bags_in_donated'] ?? 0) - (int)($progTotals['bags_in_separation'] ?? 0)) ?> &bull; Sep: <?= (int)($progTotals['bags_in_separation'] ?? 0) ?></div>
                 </div>
             </div>
-            <div class="col-6 col-md-3">
+            <div class="col">
                 <div class="border border-danger-subtle rounded px-2 py-1 bg-light-subtle h-100 d-flex flex-column justify-content-between">
                     <div class="d-flex justify-content-between align-items-center gap-1">
                         <span class="badge bg-danger text-white fw-bold px-2 py-1" style="font-size:0.7rem;">Stock Out</span>
@@ -1087,7 +1091,7 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                     <div class="text-muted mt-1" style="font-size:0.68rem;"><?= (int)($progTotals['out_tx_count'] ?? 0) ?> Issue / Sale Bills</div>
                 </div>
             </div>
-            <div class="col-6 col-md-3">
+            <div class="col">
                 <div class="border border-success-subtle rounded px-2 py-1 bg-light-subtle h-100 d-flex flex-column justify-content-between">
                     <div class="d-flex justify-content-between align-items-center gap-1">
                         <span class="badge bg-success text-white fw-bold px-2 py-1" style="font-size:0.7rem;">Cash &amp; Bank In</span>
@@ -1098,7 +1102,7 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                     <div class="text-muted mt-1" style="font-size:0.68rem;">Cash: <?= format_money($progTotals['cash_in'] ?? 0) ?> &bull; Bank: <?= format_money($progTotals['bank_in'] ?? 0) ?> &bull; Exp: <?= format_money($progTotals['cash_out'] ?? 0) ?></div>
                 </div>
             </div>
-            <div class="col-6 col-md-3">
+            <div class="col">
                 <div class="border border-dark-subtle rounded px-2 py-1 bg-light-subtle h-100 d-flex flex-column justify-content-between">
                     <div class="d-flex justify-content-between align-items-center gap-1">
                         <span class="badge bg-dark text-white fw-bold px-2 py-1" style="font-size:0.7rem;">Net Cash</span>
@@ -1106,7 +1110,18 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                             <?= format_money($progTotals['net_cash_hand'] ?? 0) ?>
                         </a>
                     </div>
-                    <div class="text-muted mt-1" style="font-size:0.68rem;">Recv Due: <?= format_money($progTotals['receivable_due'] ?? 0) ?> &bull; Pay Due: <?= format_money($progTotals['payable_due'] ?? 0) ?></div>
+                    <div class="text-muted mt-1" style="font-size:0.68rem;">Cash in Hand (After Exp)</div>
+                </div>
+            </div>
+            <div class="col">
+                <div class="border border-info-subtle rounded px-2 py-1 bg-light-subtle h-100 d-flex flex-column justify-content-between">
+                    <div class="d-flex justify-content-between align-items-center gap-1">
+                        <span class="badge bg-info text-dark fw-bold px-2 py-1" style="font-size:0.7rem;">Due Amount</span>
+                        <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" class="btn btn-sm btn-outline-info text-dark fw-bold px-2 py-0" title="View Due Payments (Recv &amp; Pay)">
+                            <?= format_money((float)($progTotals['receivable_due'] ?? 0) + (float)($progTotals['payable_due'] ?? 0)) ?>
+                        </a>
+                    </div>
+                    <div class="text-muted mt-1" style="font-size:0.68rem;">Recv: <?= format_money($progTotals['receivable_due'] ?? 0) ?> &bull; Pay: <?= format_money($progTotals['payable_due'] ?? 0) ?></div>
                 </div>
             </div>
         </div>
@@ -1152,7 +1167,7 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
         </div>
         <?php endif; ?>
 
-        <?php if ($openShiftNow):
+        <?php if (false && $openShiftNow):
             $dashStaffUsers = db_fetch_all("SELECT id, username, full_name FROM users WHERE is_deleted = 0 AND status = 'active' ORDER BY full_name ASC");
             $dashCurUid = (int)current_user()['id'];
             $dashHandoverChoices = array_values(array_filter($dashStaffUsers, fn($su) => (int)$su['id'] !== $dashCurUid)) ?: $dashStaffUsers;
