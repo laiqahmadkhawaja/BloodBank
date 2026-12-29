@@ -79,12 +79,20 @@ $wbAvailCount = 0;
 $compAvailCount = 0;
 foreach ($availableUnits as $au) {
     $compCode = strtoupper(trim((string)($au['comp_code'] ?? 'WB')));
-    $isWb = in_array($compCode, ['WB', 'F.W.B', 'FWB'], true);
-    if ($isWb) {
+    $bgVal = strtoupper(trim((string)($au['_bg'] ?? '')));
+    $isPureWb = in_array($compCode, ['WB', 'F.W.B', 'FWB'], true);
+    $isPlasma = in_array($compCode, ['FFP', 'PLS'], true) || $bgVal === 'FFP';
+    $isBloodBag = !$isPlasma; // Matches Dashboard (WB + RBC/PRBC + PLT)
+    if ($isBloodBag) {
         $wbAvailCount++;
-    } else {
+    }
+    if (!$isPureWb) {
         $compAvailCount++;
     }
+    $srcInfo = is_array($au['_source'] ?? null) ? $au['_source'] : [];
+    $srcName = trim((string)($srcInfo['name'] ?? ''));
+    $srcPath = trim((string)($srcInfo['path'] ?? ''));
+    $srcLabel = $srcName . ($srcPath !== '' && strcasecmp($srcName, $srcPath) !== 0 ? ' (' . $srcPath . ')' : '');
     $unitsPayload[] = [
         'id' => (int)$au['id'],
         'bag_no' => (string)$au['_bag_no'],
@@ -92,12 +100,15 @@ foreach ($availableUnits as $au) {
         'bg' => (string)$au['_bg'],
         'comp' => $compCode,
         'comp_name' => (string)$au['comp_name'],
-        'is_wb' => $isWb,
+        'is_wb' => $isPureWb,
+        'is_blood' => $isBloodBag,
+        'is_comp' => !$isPureWb,
         'price' => (float)$au['_price'],
         'donor_name' => (string)$au['_donor_name'],
         'donor_age' => (string)($au['_donor_age'] ?? ''),
         'donor_sex' => (string)($au['_donor_sex'] ?? 'Male'),
-        'source' => (string)$au['_source'],
+        'source' => $srcLabel,
+        'source_name' => $srcName,
         'screening' => (string)($au['_method'] ?? 'Simple'),
         'vol_ml' => (int)($au['volume_ml'] ?? 0),
         'exp' => format_date((string)$au['expiry_date']),
@@ -375,7 +386,7 @@ include __DIR__ . '/../includes/layout_start.php';
                 <div class="fw-bold fs-5 text-primary mb-2"><i class="bi bi-box-seam me-2"></i>Issue From Stock (اسٹاک سے)</div>
                 <p class="small text-muted mb-3">Ready stock mein maujood bags mein se select karke issue karein:</p>
                 <div class="d-grid gap-2">
-                    <button type="button" class="btn btn-blood fw-semibold py-2" id="iwStockWb"><i class="bi bi-droplet-fill me-1"></i>Whole Blood (WB) — <?= (int)$wbAvailCount ?> Bags Available &rarr;</button>
+                    <button type="button" class="btn btn-blood fw-semibold py-2" id="iwStockWb"><i class="bi bi-droplet-fill me-1"></i>Whole Blood / Blood Bags (WB / PCV) — <?= (int)$wbAvailCount ?> Bags Available &rarr;</button>
                     <button type="button" class="btn btn-outline-primary fw-semibold py-2" id="iwStockComp"><i class="bi bi-layers-fill me-1"></i>Components (PCV / FFP / PLT) — <?= (int)$compAvailCount ?> Bags Available &rarr;</button>
                 </div>
             </div>
@@ -426,7 +437,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         <?php endforeach; ?>
                     </select>
                 </div>
-                <div id="iwBagList" class="d-flex flex-column gap-2" style="max-height:460px;overflow-y:auto;"></div>
+                <div id="iwBagList" class="d-flex flex-column gap-2"></div>
             </div>
         </div>
 
@@ -903,8 +914,8 @@ include __DIR__ . '/../includes/layout_start.php';
         list.innerHTML = '';
 
         const filtered = UNITS.filter((u) => {
-            if (state.compMode === 'wb' && !u.is_wb) return false;
-            if (state.compMode === 'comp' && u.is_wb) return false;
+            if (state.compMode === 'wb' && !u.is_blood) return false;
+            if (state.compMode === 'comp' && !u.is_comp) return false;
             if (bgF && u.bg !== bgF) return false;
             if (q && !(u.bag_no.toLowerCase().includes(q) || u.bg.toLowerCase().includes(q) || fmtBg(u.bg).toLowerCase().includes(q) || u.donor_name.toLowerCase().includes(q) || u.source.toLowerCase().includes(q) || u.comp.toLowerCase().includes(q))) return false;
             return true;
@@ -937,52 +948,72 @@ include __DIR__ . '/../includes/layout_start.php';
             const isOpen = forceOpen || expandedGroups.has(bk.key);
             const hdrBg = bk.isFfp ? 'bg-info-subtle border-info' : (bk.isNeg ? 'bg-primary-subtle border-primary' : 'bg-danger-subtle border-danger');
             const badgeCls = bk.isFfp ? 'bg-info text-dark' : (bk.isNeg ? 'bg-primary' : 'bg-danger');
+            const selInBk = bk.rows.filter((u) => state.selectedUnits.has(u.id)).length;
 
             const card = document.createElement('div');
-            card.className = 'border rounded overflow-hidden';
+            card.className = 'border rounded shadow-sm';
+            card.style.flexShrink = '0';
 
             const hdr = document.createElement('div');
-            hdr.className = hdrBg + ' px-2 py-2 d-flex justify-content-between align-items-center';
+            hdr.className = hdrBg + ' px-2 py-2 d-flex justify-content-between align-items-center rounded-top';
             hdr.style.cursor = 'pointer';
             hdr.innerHTML =
-                '<div class="d-flex align-items-center gap-2">'
+                '<div class="d-flex align-items-center gap-2 flex-wrap">'
                 + '<span class="badge ' + badgeCls + ' fs-6">' + bk.label + '</span>'
                 + '<span class="small fw-bold text-dark">' + bk.rows.length + ' Bag' + (bk.rows.length === 1 ? '' : 's') + '</span>'
+                + (selInBk > 0 ? '<span class="badge bg-success">' + selInBk + ' Selected</span>' : '')
                 + '</div>'
                 + '<span class="btn btn-sm btn-light py-0 px-2 fw-semibold">' + (isOpen ? 'Close ▲' : 'Open ▼') + '</span>';
             hdr.addEventListener('click', () => {
-                if (expandedGroups.has(bk.key)) expandedGroups.delete(bk.key);
-                else expandedGroups.add(bk.key);
+                if (allExpanded) {
+                    allExpanded = false;
+                    $('iwBtnExpandAll').innerHTML = '<i class="bi bi-arrows-expand me-1"></i>Expand All';
+                }
+                if (expandedGroups.has(bk.key)) {
+                    expandedGroups.delete(bk.key);
+                } else {
+                    expandedGroups.clear();
+                    expandedGroups.add(bk.key);
+                }
                 renderBagList();
             });
             card.appendChild(hdr);
 
             if (isOpen) {
                 const body = document.createElement('div');
-                body.className = 'p-2 d-flex flex-column gap-1 bg-white';
+                body.className = 'p-2 bg-white border-top rounded-bottom';
                 if (!bk.rows.length) {
                     body.innerHTML = '<div class="text-muted small text-center py-2">No bags available</div>';
                 } else {
+                    const grid = document.createElement('div');
+                    grid.className = 'row g-2';
                     bk.rows.forEach((u) => {
                         const checked = state.selectedUnits.has(u.id);
+                        const col = document.createElement('div');
+                        col.className = 'col-12 col-xl-6';
                         const div = document.createElement('div');
-                        div.className = 'iw-bag-row d-flex align-items-center justify-content-between gap-2' + (checked ? ' selected' : '');
+                        div.className = 'iw-bag-row h-100 d-flex align-items-start gap-2 py-2 px-2' + (checked ? ' selected' : '');
+                        div.style.overflow = 'hidden';
+                        const subText = (u.donor_name ? 'Donor: ' + u.donor_name : (u.source || 'Stock')) + ' • ' + u.screening + ' • Exp: ' + u.exp;
                         div.innerHTML =
-                            '<div class="d-flex align-items-center gap-2">'
-                            + '<input type="checkbox" class="form-check-input mt-0" ' + (checked ? 'checked' : '') + '>'
-                            + '<div>'
-                            + '<div class="fw-bold small text-dark">Bag #' + escHtml(u.bag_no || 'No Bag #') + ' <span class="badge bg-danger ms-1">' + escHtml(fmtBg(u.bg)) + '</span> <span class="badge bg-secondary-subtle text-dark">' + escHtml(u.comp) + (u.vol_ml > 0 ? ' ' + u.vol_ml + 'mL' : '') + '</span></div>'
-                            + '<div class="text-muted" style="font-size:0.75rem;">' + escHtml(u.donor_name ? 'Donor: ' + u.donor_name : (u.source || 'Stock')) + ' &bull; ' + escHtml(u.screening) + ' &bull; Exp: ' + escHtml(u.exp) + '</div>'
-                            + '</div></div>'
-                            + '<div class="fw-bold small text-success text-nowrap">PKR ' + u.price.toFixed(0) + '</div>';
+                            '<input type="checkbox" class="form-check-input mt-1 flex-shrink-0" ' + (checked ? 'checked' : '') + '>'
+                            + '<div style="min-width:0;flex:1 1 auto;">'
+                            + '<div class="d-flex justify-content-between align-items-center gap-1 flex-wrap">'
+                            + '<div class="fw-bold small text-dark text-truncate" style="max-width:100%;">Bag #' + escHtml(u.bag_no || 'No Bag #') + ' <span class="badge bg-danger ms-1">' + escHtml(fmtBg(u.bg)) + '</span> <span class="badge bg-secondary-subtle text-dark">' + escHtml(u.comp) + (u.vol_ml > 0 ? ' ' + u.vol_ml + 'mL' : '') + '</span></div>'
+                            + '<span class="fw-bold small text-success text-nowrap flex-shrink-0">PKR ' + u.price.toFixed(0) + '</span>'
+                            + '</div>'
+                            + '<div class="text-muted text-truncate mt-1" style="font-size:0.72rem;" title="' + escHtml(subText) + '">' + escHtml(subText) + '</div>'
+                            + '</div>';
                         div.addEventListener('click', () => {
                             if (state.selectedUnits.has(u.id)) state.selectedUnits.delete(u.id);
                             else state.selectedUnits.add(u.id);
                             renderBagList();
                             recalcBilling();
                         });
-                        body.appendChild(div);
+                        col.appendChild(div);
+                        grid.appendChild(col);
                     });
+                    body.appendChild(grid);
                 }
                 card.appendChild(body);
             }
