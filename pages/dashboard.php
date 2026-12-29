@@ -1067,61 +1067,61 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
             </table>
         </div>
 
-        <!-- 5 Summary Totals Below Working Entries (Compact) -->
-        <div class="row row-cols-2 row-cols-md-5 g-2 mb-2">
-            <div class="col">
-                <div class="border border-primary-subtle rounded px-2 py-1 bg-light-subtle h-100 d-flex flex-column justify-content-between">
-                    <div class="d-flex justify-content-between align-items-center gap-1">
+        <!-- 5 Summary Totals Below Working Entries (Symmetrical & Mobile-Safe) -->
+        <div class="row g-2 mb-2">
+            <div class="col-6 col-md">
+                <div class="border border-primary-subtle rounded p-2 bg-light-subtle h-100 d-flex flex-column justify-content-between">
+                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-1">
                         <span class="badge bg-primary text-white fw-bold px-2 py-1" style="font-size:0.7rem;">Stock In</span>
-                        <button type="button" class="btn btn-sm btn-outline-primary fw-bold px-2 py-0 dash-prog-filter-btn" id="dashCardStockInBtn" data-act-jump="in" title="Show Stock In bags above">
+                        <button type="button" class="btn btn-sm btn-outline-primary fw-bold px-2 py-0 text-nowrap dash-prog-filter-btn" id="dashCardStockInBtn" data-act-jump="in" style="font-size:0.78rem;" title="Show Stock In bags above">
                             <?= (int)($progTotals['bags_in'] ?? 0) ?> Bags
                         </button>
                     </div>
                     <div class="text-muted mt-1" style="font-size:0.68rem;">Buy: <?= (int)($progTotals['bags_in_purchased'] ?? 0) ?> &bull; Donor: <?= max(0, (int)($progTotals['bags_in_donated'] ?? 0) - (int)($progTotals['bags_in_separation'] ?? 0)) ?> &bull; Sep: <?= (int)($progTotals['bags_in_separation'] ?? 0) ?></div>
                 </div>
             </div>
-            <div class="col">
-                <div class="border border-danger-subtle rounded px-2 py-1 bg-light-subtle h-100 d-flex flex-column justify-content-between">
-                    <div class="d-flex justify-content-between align-items-center gap-1">
+            <div class="col-6 col-md">
+                <div class="border border-danger-subtle rounded p-2 bg-light-subtle h-100 d-flex flex-column justify-content-between">
+                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-1">
                         <span class="badge bg-danger text-white fw-bold px-2 py-1" style="font-size:0.7rem;">Stock Out</span>
-                        <button type="button" class="btn btn-sm btn-outline-danger fw-bold px-2 py-0 dash-prog-filter-btn" id="dashCardStockOutBtn" data-act-jump="out" title="Show Stock Out / Issued bags above">
+                        <button type="button" class="btn btn-sm btn-outline-danger fw-bold px-2 py-0 text-nowrap dash-prog-filter-btn" id="dashCardStockOutBtn" data-act-jump="out" style="font-size:0.78rem;" title="Show Stock Out / Issued bags above">
                             <?= (int)($progTotals['bags_out'] ?? 0) ?> Bags
                         </button>
                     </div>
                     <div class="text-muted mt-1" style="font-size:0.68rem;"><?= (int)($progTotals['out_tx_count'] ?? 0) ?> Issue / Sale Bills</div>
                 </div>
             </div>
-            <div class="col">
-                <div class="border border-success-subtle rounded px-2 py-1 bg-light-subtle h-100 d-flex flex-column justify-content-between">
-                    <div class="d-flex justify-content-between align-items-center gap-1">
-                        <span class="badge bg-success text-white fw-bold px-2 py-1" style="font-size:0.7rem;">Cash &amp; Bank In</span>
-                        <a href="<?= e(url('pages/simple_reports.php?tab=cash&from=' . urlencode($progressDate) . '&to=' . urlencode($progressDate))) ?>" id="dashCardCashInBtn" class="btn btn-sm btn-outline-success fw-bold px-2 py-0" title="View Cash &amp; Bank Receipts">
-                            <?= format_money((float)($progTotals['cash_in'] ?? 0) + (float)($progTotals['bank_in'] ?? 0)) ?>
+            <div class="col-6 col-md">
+                <div class="border border-info-subtle rounded p-2 bg-light-subtle h-100 d-flex flex-column justify-content-between">
+                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-1">
+                        <span class="badge bg-info text-dark fw-bold px-2 py-1" style="font-size:0.7rem;">Online / Bank</span>
+                        <a href="<?= e(url('pages/simple_reports.php?tab=cash&from=' . urlencode($progressDate) . '&to=' . urlencode($progressDate))) ?>" id="dashCardCashInBtn" class="btn btn-sm btn-outline-info text-dark fw-bold px-2 py-0 text-nowrap" style="font-size:0.78rem;" title="View Online / Bank Receipts">
+                            <?= format_money($progTotals['bank_in'] ?? 0) ?>
                         </a>
                     </div>
-                    <div class="text-muted mt-1" style="font-size:0.68rem;">Cash: <?= format_money($progTotals['cash_in'] ?? 0) ?> &bull; Bank: <?= format_money($progTotals['bank_in'] ?? 0) ?> &bull; Exp: <?= format_money($progTotals['cash_out'] ?? 0) ?></div>
+                    <div class="text-muted mt-1" style="font-size:0.68rem;">Bank / Online Received</div>
                 </div>
             </div>
-            <div class="col">
-                <div class="border border-dark-subtle rounded px-2 py-1 bg-light-subtle h-100 d-flex flex-column justify-content-between">
-                    <div class="d-flex justify-content-between align-items-center gap-1">
-                        <span class="badge bg-dark text-white fw-bold px-2 py-1" style="font-size:0.7rem;">Net Cash</span>
-                        <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" id="dashCardDueHandoverBtn" class="btn btn-sm btn-outline-dark fw-bold px-2 py-0" title="View Due &amp; Handover Details">
-                            <?= format_money($progTotals['net_cash_hand'] ?? 0) ?>
-                        </a>
-                    </div>
-                    <div class="text-muted mt-1" style="font-size:0.68rem;">Cash in Hand (After Exp)</div>
-                </div>
-            </div>
-            <div class="col">
-                <div class="border border-info-subtle rounded px-2 py-1 bg-light-subtle h-100 d-flex flex-column justify-content-between">
-                    <div class="d-flex justify-content-between align-items-center gap-1">
-                        <span class="badge bg-info text-dark fw-bold px-2 py-1" style="font-size:0.7rem;">Due Amount</span>
-                        <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" class="btn btn-sm btn-outline-info text-dark fw-bold px-2 py-0" title="View Due Payments (Recv &amp; Pay)">
+            <div class="col-6 col-md">
+                <div class="border border-warning-subtle rounded p-2 bg-light-subtle h-100 d-flex flex-column justify-content-between">
+                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-1">
+                        <span class="badge bg-warning text-dark fw-bold px-2 py-1" style="font-size:0.7rem;">Due Amount</span>
+                        <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" class="btn btn-sm btn-outline-warning text-dark fw-bold px-2 py-0 text-nowrap" style="font-size:0.78rem;" title="View Due Payments (Recv &amp; Pay)">
                             <?= format_money((float)($progTotals['receivable_due'] ?? 0) + (float)($progTotals['payable_due'] ?? 0)) ?>
                         </a>
                     </div>
                     <div class="text-muted mt-1" style="font-size:0.68rem;">Recv: <?= format_money($progTotals['receivable_due'] ?? 0) ?> &bull; Pay: <?= format_money($progTotals['payable_due'] ?? 0) ?></div>
+                </div>
+            </div>
+            <div class="col-12 col-md">
+                <div class="border border-success-subtle rounded p-2 bg-light-subtle h-100 d-flex flex-column justify-content-between">
+                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-1">
+                        <span class="badge bg-success text-white fw-bold px-2 py-1" style="font-size:0.7rem;">Cash in Hand</span>
+                        <a href="<?= e(url('pages/simple_reports.php?tab=cash&from=' . urlencode($progressDate) . '&to=' . urlencode($progressDate))) ?>" id="dashCardDueHandoverBtn" class="btn btn-sm btn-outline-success fw-bold px-2 py-0 text-nowrap" style="font-size:0.78rem;" title="Total Cash in Hand (After Expense)">
+                            <?= format_money($progTotals['net_cash_hand'] ?? 0) ?>
+                        </a>
+                    </div>
+                    <div class="text-muted mt-1" style="font-size:0.68rem;">Cash In: <?= format_money($progTotals['cash_in'] ?? 0) ?> &bull; Exp: <?= format_money($progTotals['cash_out'] ?? 0) ?></div>
                 </div>
             </div>
         </div>

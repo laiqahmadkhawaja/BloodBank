@@ -339,7 +339,10 @@ include __DIR__ . '/../includes/layout_start.php';
                         <span class="fw-bold text-dark"><i class="bi bi-droplet-fill text-danger me-1"></i>Select Bag(s)</span>
                         <span class="badge bg-primary ms-1" id="iwBagFilterLabel">WB</span>
                     </div>
-                    <button type="button" class="btn btn-sm btn-outline-secondary" onclick="iwGoStep(3)"><i class="bi bi-arrow-left me-1"></i>Change WB/Comp</button>
+                    <div class="d-flex gap-1">
+                        <button type="button" class="btn btn-sm btn-outline-primary" id="iwBtnExpandAll"><i class="bi bi-arrows-expand me-1"></i>Expand All</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" onclick="iwGoStep(3)"><i class="bi bi-arrow-left me-1"></i>Change WB/Comp</button>
+                    </div>
                 </div>
                 <div class="d-flex gap-2 mb-2 flex-wrap">
                     <input type="text" id="iwBagSearch" class="form-control form-control-sm flex-grow-1" placeholder="Search Bag #, Blood Group, Donor...">
@@ -367,6 +370,7 @@ include __DIR__ . '/../includes/layout_start.php';
                 <div id="iwRegPtSummary" class="border rounded p-2 bg-light-subtle mb-2 d-none"></div>
 
                 <div id="iwNewPtFields">
+                    <div class="small fw-bold text-danger border-bottom pb-1 mb-2"><i class="bi bi-person-fill me-1"></i>Patient Detail (مریض کی تفصیل)</div>
                     <div class="row g-2">
                         <div class="col-md-7">
                             <label class="form-label small fw-semibold mb-1">Patient Full Name *</label>
@@ -394,7 +398,7 @@ include __DIR__ . '/../includes/layout_start.php';
                             </select>
                         </div>
                         <div class="col-6 col-md-8" id="iwPtHospWrap">
-                            <label class="form-label small fw-semibold mb-1">Admitted Hospital</label>
+                            <label class="form-label small fw-semibold mb-1">Admitted Hospital (صرف رپورٹ کے لیے)</label>
                             <select name="hospital_id" id="iwPtHospital" class="form-select form-select-sm" data-searchable="1">
                                 <option value="0">Pvt / Walk-in</option>
                                 <?php foreach ($hospitals as $hp): ?>
@@ -404,22 +408,24 @@ include __DIR__ . '/../includes/layout_start.php';
                         </div>
                     </div>
                 </div>
+            </div>
 
-                <div class="row g-2 mt-1">
-                    <div class="col-6">
-                        <label class="form-label small fw-semibold mb-1">Received By</label>
-                        <input type="text" name="received_by" class="form-control form-control-sm" placeholder="Attendant / Self">
-                    </div>
-                    <div class="col-6">
-                        <label class="form-label small fw-semibold mb-1">Phone</label>
-                        <input type="text" name="receiver_phone" class="form-control form-control-sm" placeholder="0300-...">
+            <!-- Donor Detail Card -->
+            <div class="bbms-card p-3 mb-3">
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <span class="fw-bold text-dark"><i class="bi bi-heart-pulse text-danger me-1"></i>Donor Detail (ڈونر کی تفصیل)</span>
+                    <div style="width:190px;">
+                        <select name="crossmatch_mode" class="form-select form-select-sm fw-semibold">
+                            <option value="compatible">Cross Match Compatible</option>
+                            <option value="without">Without Cross Match</option>
+                        </select>
                     </div>
                 </div>
+                <div id="iwDonorRowsBox" class="small text-muted">Select bag(s) from the left to see / edit Donor &amp; Bag details.</div>
             </div>
 
             <div class="bbms-card p-3">
-                <div class="fw-bold text-dark mb-2"><i class="bi bi-cash-coin text-success me-1"></i>Billing, Cross Match &amp; Submit</div>
-                <div id="iwHiddenOverrides"></div>
+                <div class="fw-bold text-dark mb-2"><i class="bi bi-cash-coin text-success me-1"></i>Billing &amp; Payment (بلنگ)</div>
                 <div class="row g-2 mb-2">
                     <div class="col-6">
                         <label class="form-label small fw-semibold mb-1">Selected Bags</label>
@@ -445,22 +451,15 @@ include __DIR__ . '/../includes/layout_start.php';
                         <label class="form-label small fw-semibold mb-1">Paid Amount</label>
                         <input type="number" step="0.01" min="0" name="paid_amount" id="iwPaid" class="form-control form-control-sm fw-bold" value="0">
                     </div>
-                    <div class="col-6">
-                        <label class="form-label small fw-semibold mb-1">Cross Match</label>
-                        <select name="crossmatch_mode" class="form-select form-select-sm">
-                            <option value="compatible">Cross Match Compatible</option>
-                            <option value="without">Without Cross Match</option>
-                        </select>
-                    </div>
-                    <div class="col-6">
+                    <div class="col-4">
                         <label class="form-label small fw-semibold mb-1">Due / Balance</label>
                         <div class="form-control form-control-sm bg-light fw-bold text-danger text-end" id="iwDueDisplay">0.00</div>
                     </div>
-                    <div class="col-7">
+                    <div class="col-4">
                         <label class="form-label small fw-semibold mb-1">Ref By (Optional)</label>
                         <input type="text" name="ref_by" class="form-control form-control-sm" placeholder="Dr / Referral">
                     </div>
-                    <div class="col-5">
+                    <div class="col-4">
                         <label class="form-label small fw-semibold mb-1">Share (دینے ہیں)</label>
                         <input type="number" step="0.01" min="0" name="share_amount" class="form-control form-control-sm" value="0">
                     </div>
@@ -656,7 +655,7 @@ include __DIR__ . '/../includes/layout_start.php';
             $('iwPtName').required = true;
             $('iwRegPtSummary').classList.add('d-none');
             $('iwBillPartyBanner').classList.remove('d-none');
-            $('iwBillPartyBanner').innerHTML = '<i class="bi bi-journal-check me-1"></i>Bill &amp; Khata Party: <strong>' + (hp ? hp.name : '') + '</strong> (Report upar likhe Patient ke naam par banegi)';
+            $('iwBillPartyBanner').innerHTML = '<i class="bi bi-journal-check me-1"></i>Bill &amp; Khata Party: <strong>' + (hp ? hp.name : '') + '</strong> (رپورٹ نیچے لکھے مریض کے نام پر بنے گی)';
             $('iwPtHospital').value = String(state.partyId);
             $('iwContextBadge').textContent = 'Party Sale → New PT';
         } else {
@@ -674,6 +673,16 @@ include __DIR__ . '/../includes/layout_start.php';
         recalcBilling();
     }
 
+    const expandedGroups = new Set();
+    let allExpanded = false;
+    $('iwBtnExpandAll').addEventListener('click', () => {
+        allExpanded = !allExpanded;
+        $('iwBtnExpandAll').innerHTML = allExpanded
+            ? '<i class="bi bi-arrows-collapse me-1"></i>Collapse All'
+            : '<i class="bi bi-arrows-expand me-1"></i>Expand All';
+        renderBagList();
+    });
+
     function renderBagList() {
         const q = ($('iwBagSearch').value || '').trim().toLowerCase();
         const bgF = $('iwBagBgFilter').value || '';
@@ -688,49 +697,107 @@ include __DIR__ . '/../includes/layout_start.php';
             return true;
         });
 
-        if (!filtered.length) {
-            list.innerHTML = '<div class="text-center text-muted py-4 small">No matching bags available in stock.</div>';
-            return;
+        const groupOrder = ['A +ve', 'B +ve', 'O +ve', 'AB +ve', 'A -ve', 'B -ve', 'O -ve', 'AB -ve'];
+        const buckets = [];
+        groupOrder.forEach((bg) => {
+            const rows = filtered.filter((u) => u.bg === bg && (state.compMode === 'wb' || !['FFP', 'PLS'].includes(u.comp)));
+            if (!bgF || bgF === bg) {
+                buckets.push({ key: bg, label: bg, isNeg: bg.includes('-ve'), isFfp: false, rows });
+            }
+        });
+        if (state.compMode === 'comp') {
+            const ffpRows = filtered.filter((u) => ['FFP', 'PLS'].includes(u.comp));
+            buckets.push({ key: 'FFP', label: 'FFP (Fresh Frozen Plasma)', isNeg: false, isFfp: true, rows: ffpRows });
         }
 
-        filtered.forEach((u) => {
-            const checked = state.selectedUnits.has(u.id);
-            const div = document.createElement('div');
-            div.className = 'iw-bag-row d-flex align-items-center justify-content-between gap-2' + (checked ? ' selected' : '');
-            div.innerHTML =
+        const forceOpen = (q !== '' || bgF !== '' || allExpanded);
+        buckets.forEach((bk) => {
+            const isOpen = forceOpen || expandedGroups.has(bk.key);
+            const hdrBg = bk.isFfp ? 'bg-info-subtle border-info' : (bk.isNeg ? 'bg-primary-subtle border-primary' : 'bg-danger-subtle border-danger');
+            const badgeCls = bk.isFfp ? 'bg-info text-dark' : (bk.isNeg ? 'bg-primary' : 'bg-danger');
+
+            const card = document.createElement('div');
+            card.className = 'border rounded overflow-hidden';
+
+            const hdr = document.createElement('div');
+            hdr.className = hdrBg + ' px-2 py-2 d-flex justify-content-between align-items-center';
+            hdr.style.cursor = 'pointer';
+            hdr.innerHTML =
                 '<div class="d-flex align-items-center gap-2">'
-                + '<input type="checkbox" class="form-check-input mt-0" ' + (checked ? 'checked' : '') + '>'
-                + '<div>'
-                + '<div class="fw-bold small text-dark">Bag #' + u.bag_no + ' <span class="badge bg-danger ms-1">' + u.bg + '</span> <span class="badge bg-secondary-subtle text-dark">' + u.comp + '</span></div>'
-                + '<div class="text-muted" style="font-size:0.75rem;">' + (u.donor_name ? 'Donor: ' + u.donor_name + ' • ' : '') + 'Exp: ' + u.exp + '</div>'
-                + '</div></div>'
-                + '<div class="fw-bold small text-success text-nowrap">PKR ' + u.price.toFixed(0) + '</div>';
-            div.addEventListener('click', (e) => {
-                if (state.selectedUnits.has(u.id)) state.selectedUnits.delete(u.id);
-                else state.selectedUnits.add(u.id);
+                + '<span class="badge ' + badgeCls + ' fs-6">' + bk.label + '</span>'
+                + '<span class="small fw-bold text-dark">' + bk.rows.length + ' Bag' + (bk.rows.length === 1 ? '' : 's') + '</span>'
+                + '</div>'
+                + '<span class="btn btn-sm btn-light py-0 px-2 fw-semibold">' + (isOpen ? 'Close ▲' : 'Open ▼') + '</span>';
+            hdr.addEventListener('click', () => {
+                if (expandedGroups.has(bk.key)) expandedGroups.delete(bk.key);
+                else expandedGroups.add(bk.key);
                 renderBagList();
-                recalcBilling();
             });
-            list.appendChild(div);
+            card.appendChild(hdr);
+
+            if (isOpen) {
+                const body = document.createElement('div');
+                body.className = 'p-2 d-flex flex-column gap-1 bg-white';
+                if (!bk.rows.length) {
+                    body.innerHTML = '<div class="text-muted small text-center py-2">No bags available</div>';
+                } else {
+                    bk.rows.forEach((u) => {
+                        const checked = state.selectedUnits.has(u.id);
+                        const div = document.createElement('div');
+                        div.className = 'iw-bag-row d-flex align-items-center justify-content-between gap-2' + (checked ? ' selected' : '');
+                        div.innerHTML =
+                            '<div class="d-flex align-items-center gap-2">'
+                            + '<input type="checkbox" class="form-check-input mt-0" ' + (checked ? 'checked' : '') + '>'
+                            + '<div>'
+                            + '<div class="fw-bold small text-dark">Bag #' + u.bag_no + ' <span class="badge bg-danger ms-1">' + u.bg + '</span> <span class="badge bg-secondary-subtle text-dark">' + u.comp + '</span></div>'
+                            + '<div class="text-muted" style="font-size:0.75rem;">' + (u.donor_name ? 'Donor: ' + u.donor_name + ' • ' : '') + 'Exp: ' + u.exp + '</div>'
+                            + '</div></div>'
+                            + '<div class="fw-bold small text-success text-nowrap">PKR ' + u.price.toFixed(0) + '</div>';
+                        div.addEventListener('click', () => {
+                            if (state.selectedUnits.has(u.id)) state.selectedUnits.delete(u.id);
+                            else state.selectedUnits.add(u.id);
+                            renderBagList();
+                            recalcBilling();
+                        });
+                        body.appendChild(div);
+                    });
+                }
+                card.appendChild(body);
+            }
+            list.appendChild(card);
         });
     }
 
     function recalcBilling() {
-        const box = $('iwHiddenOverrides');
+        const box = $('iwDonorRowsBox');
         box.innerHTML = '';
         let total = 0;
         let count = 0;
+        if (state.selectedUnits.size === 0) {
+            box.innerHTML = '<div class="small text-muted">Select bag(s) from the left to see / edit Donor &amp; Bag details.</div>';
+        }
         state.selectedUnits.forEach((uid) => {
             const u = UNITS.find((x) => x.id === uid);
             if (!u) return;
             count++;
             total += u.price;
+            const dName = (u.donor_name || u.source || 'Blood Bank Stock').replace(/"/g, '&quot;');
+            const dBg = u.bg.replace(/"/g, '&quot;');
+            const dComp = u.comp.replace(/"/g, '&quot;');
+            const dBag = u.bag_no.replace(/"/g, '&quot;');
             box.insertAdjacentHTML('beforeend',
-                '<input type="hidden" name="unit_ids[]" value="' + u.id + '">'
-                + '<input type="hidden" name="donor_name_override[' + u.id + ']" value="' + (u.donor_name || u.source || 'Blood Bank Stock').replace(/"/g, '&quot;') + '">'
-                + '<input type="hidden" name="donor_bg_override[' + u.id + ']" value="' + u.bg.replace(/"/g, '&quot;') + '">'
-                + '<input type="hidden" name="component_override[' + u.id + ']" value="' + u.comp.replace(/"/g, '&quot;') + '">'
-                + '<input type="hidden" name="bag_no_override[' + u.id + ']" value="' + u.bag_no.replace(/"/g, '&quot;') + '">'
+                '<div class="border rounded p-2 mb-2 bg-light-subtle">'
+                + '<input type="hidden" name="unit_ids[]" value="' + u.id + '">'
+                + '<div class="row g-2">'
+                + '<div class="col-6"><label class="form-label mb-0" style="font-size:0.72rem;">Donor Name *</label>'
+                + '<input type="text" name="donor_name_override[' + u.id + ']" class="form-control form-control-sm" value="' + dName + '" required></div>'
+                + '<div class="col-3"><label class="form-label mb-0" style="font-size:0.72rem;">Blood Group *</label>'
+                + '<input type="text" name="donor_bg_override[' + u.id + ']" class="form-control form-control-sm" value="' + dBg + '" required></div>'
+                + '<div class="col-3"><label class="form-label mb-0" style="font-size:0.72rem;">Type *</label>'
+                + '<input type="text" name="component_override[' + u.id + ']" class="form-control form-control-sm" value="' + dComp + '" required></div>'
+                + '<div class="col-6"><label class="form-label mb-0" style="font-size:0.72rem;">Blood Bag # *</label>'
+                + '<input type="text" name="bag_no_override[' + u.id + ']" class="form-control form-control-sm" value="' + dBag + '" required></div>'
+                + '</div></div>'
             );
         });
         $('iwSelCount').textContent = String(count);
