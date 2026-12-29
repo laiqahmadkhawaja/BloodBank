@@ -41,6 +41,7 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <div class="bbms-nav-section">Main Menu</div>
             <?= $navItem('dashboard.php', 'bi-house-heart', 'Home (Main Working)', 'dashboard.view') ?>
             <?= $navItem('quick_issue.php', 'bi-file-earmark-medical', 'Patient Issue & Report', 'issues.view') ?>
+            <?= $navItem('issue_wizard.php', 'bi-signpost-split', 'Guided Issue (نیا آسان فلو)', 'issues.view') ?>
             <?= $navItem('direct_donor_issue.php', 'bi-droplet-half', 'Replacement Bleed & Issue', 'issues.view') ?>
             <?= $navItem('separation_only.php', 'bi-layers-half', 'Separation Only', 'inventory.create') ?>
             <?= $navItem('pending_stock.php', 'bi-hourglass-split', 'Pending Stock', 'inventory.view', $sidebarPendingCount) ?>
@@ -165,6 +166,7 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?= $navItem('crossmatch.php', 'bi-bezier2', 'Cross-Matching', 'crossmatch.view') ?>
             <?= $navItem('issues.php', 'bi-truck', 'Blood Issue / Dispatch', 'issues.view') ?>
             <?= $navItem('quick_issue.php', 'bi-file-earmark-medical', 'Patient Issue & Report', 'issues.view') ?>
+            <?= $navItem('issue_wizard.php', 'bi-signpost-split', 'Guided Issue (نیا آسان فلو)', 'issues.view') ?>
             <?= $navItem('direct_donor_issue.php', 'bi-droplet-half', 'Replacement Bleed & Issue', 'issues.view') ?>
             <?= $navItem('bulk_sale.php', 'bi-receipt', 'Bulk Stock Out (Party Sale)', 'issues.view') ?>
             <?php endif; ?>
