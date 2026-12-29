@@ -874,7 +874,12 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                             if ((float)($po['balance_amount'] ?? 0) > 0.009) {
                                 $filterCat .= ' due';
                             }
-                            $searchStr = strtolower($typeLabel . ' ' . $po['patient_name'] . ' ' . $po['hospital_name'] . ' ' . $donorStr . ' ' . $bagsStr . ' ' . ($po['sep_code'] ?? '') . ' ' . date('h:i A', $ts));
+                            $hospDisp = trim((string)($po['hospital_name'] ?? ''));
+                            $partyDisp = trim((string)($po['bill_party_name'] ?? ''));
+                            if ($partyDisp !== '' && strcasecmp($partyDisp, $hospDisp) !== 0) {
+                                $hospDisp = ($hospDisp !== '' ? ($hospDisp . ' • ') : '') . 'Party: ' . $partyDisp;
+                            }
+                            $searchStr = strtolower($typeLabel . ' ' . $po['patient_name'] . ' ' . $hospDisp . ' ' . $donorStr . ' ' . $bagsStr . ' ' . ($po['sep_code'] ?? '') . ' ' . date('h:i A', $ts));
                             $issId = (int)$po['issue_id'];
                     ?>
                     <tr class="dash-act-row" data-act-cat="<?= e($filterCat) ?>" data-search="<?= e($searchStr) ?>">
@@ -888,11 +893,12 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                             <?php if ($act['is_sep']): ?><span class="badge bg-warning text-dark ms-1 px-2 py-1">Separation</span><?php endif; ?>
                             <?php endif; ?>
                         </td>
-                        <td data-sort-val="<?= e(strtolower($po['patient_name'] ?: $po['hospital_name'])) ?>">
+                        <td data-sort-val="<?= e(strtolower($po['patient_name'] ?: $hospDisp)) ?>">
                             <div class="fw-semibold"><?= e($po['patient_name']) ?></div>
                             <small class="text-muted">
-                                <?= e($po['hospital_name']) ?>
-                                <?= $donorStr !== '' ? ' &bull; Donor: ' . e($donorStr) : '' ?>
+                                <?= $donorStr !== '' ? 'Donor: ' . e($donorStr) : '' ?>
+                                <?= ($donorStr !== '' && $hospDisp !== '') ? ' &bull; ' : '' ?>
+                                <?= e($hospDisp) ?>
                                 <?= !empty($po['sep_code']) ? ' &bull; ' . e($po['sep_code']) : '' ?>
                                 <?= !empty($po['ref_by']) ? ' &bull; Ref: ' . e($po['ref_by']) : '' ?>
                             </small>

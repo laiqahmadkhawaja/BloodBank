@@ -2580,8 +2580,8 @@ function bbms_load_issue_form_data(): array
     $recentIssues = db_fetch_all(
         "SELECT bi.id, bi.issue_code, bi.voucher_number, bi.issue_datetime, bi.received_by,
                 bi.ref_by, bi.share_amount, bi.share_paid,
-                p.full_name AS patient_name,
-                h.hospital_name,
+                COALESCE(NULLIF(bi.report_patient_name, ''), p.full_name) AS patient_name,
+                COALESCE(NULLIF(bi.report_hospital_name, ''), h.hospital_name) AS hospital_name,
                 (SELECT COUNT(*) FROM blood_issue_items bii WHERE bii.issue_id = bi.id) AS qty,
                 (SELECT total_amount FROM invoices inv WHERE inv.issue_id = bi.id AND inv.is_deleted = 0 LIMIT 1) AS total_amount,
                 (SELECT balance_amount FROM invoices inv WHERE inv.issue_id = bi.id AND inv.is_deleted = 0 LIMIT 1) AS balance_amount
@@ -3545,7 +3545,10 @@ function bbms_get_daily_working_summary(
     [$outWhere, $outParams] = $buildTimeWhere('bi.issue_datetime', 'bi.issue_datetime');
     $issueSelectSql = "SELECT bi.id AS issue_id, bi.issue_code, bi.voucher_number, bi.issue_datetime, bi.received_by, bi.notes,
                       bi.ref_by, bi.share_amount, bi.share_paid,
-                      p.full_name AS patient_name, p.contact_phone, h.hospital_name,
+                      COALESCE(NULLIF(bi.report_patient_name, ''), p.full_name) AS patient_name,
+                      p.contact_phone,
+                      COALESCE(NULLIF(bi.report_hospital_name, ''), h.hospital_name) AS hospital_name,
+                      h.hospital_name AS bill_party_name,
                       COALESCE(u.full_name, 'Staff') AS staff_name,
                       sol.sep_code,
                       COALESCE((SELECT GROUP_CONCAT(DISTINCT COALESCE(NULLIF(iudo.donor_name, ''), CASE WHEN d2.donor_type = 'External Purchase' THEN NULL ELSE d2.full_name END) SEPARATOR ', ')
@@ -4394,7 +4397,9 @@ function bbms_build_shift_chronological_log(array $summary): array
             'ref' => $so['voucher_number'] ?: $code,
             'sub_ref' => $code,
             'party' => $so['patient_name'],
-            'party_sub' => $so['hospital_name'] . ($so['received_by'] ? ' • Recv: ' . $so['received_by'] : ''),
+            'party_sub' => $so['hospital_name']
+                . (!empty($so['bill_party_name']) && strcasecmp((string)$so['bill_party_name'], (string)$so['hospital_name']) !== 0 ? ' • Party: ' . $so['bill_party_name'] : '')
+                . ($so['received_by'] ? ' • Recv: ' . $so['received_by'] : ''),
             'bag_detail' => bbms_format_bags_list($so['bags_list'] ?? ''),
             'group_display' => $parsedBags['group_display'],
             'bag_display' => $parsedBags['bag_display'],

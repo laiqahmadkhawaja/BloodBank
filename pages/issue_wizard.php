@@ -14,6 +14,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     require_perm('issues.issue');
     $uid = (int)current_user()['id'];
 
+    if (($_POST['action'] ?? '') === 'quick_add_hospital') {
+        header('Content-Type: application/json; charset=utf-8');
+        try {
+            $hName = trim((string)($_POST['hospital_name'] ?? ''));
+            $hPhone = trim((string)($_POST['hospital_phone'] ?? ''));
+            if ($hName === '') {
+                throw new RuntimeException('Please enter Party / Hospital Name.');
+            }
+            $hosp = bbms_create_or_update_quick_hospital($hName, $hPhone, $uid);
+            echo json_encode([
+                'ok' => true,
+                'id' => (int)$hosp['id'],
+                'hospital_name' => (string)$hosp['hospital_name'],
+                'hospital_code' => (string)$hosp['hospital_code'],
+                'phone' => (string)($hosp['contact_phone'] ?? $hPhone),
+                'due' => 0.0,
+            ]);
+        } catch (Throwable $e) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => $e->getMessage()]);
+        }
+        exit;
+    }
+
     $postUnitIds = array_values(array_unique(array_filter(array_map('intval', $_POST['unit_ids'] ?? []))));
     if (empty($postUnitIds)) {
         set_flash('danger', 'Please select at least one available blood bag to issue.');
@@ -46,13 +70,21 @@ $formData = bbms_load_issue_form_data();
 $availableUnits = $formData['availableUnits'];
 $patients = $formData['patients'];
 $hospitals = $formData['hospitals'];
+$consumables = bbms_get_consumables();
 
 $subToken = issue_submission_token('issue_wizard');
 
 $unitsPayload = [];
+$wbAvailCount = 0;
+$compAvailCount = 0;
 foreach ($availableUnits as $au) {
     $compCode = strtoupper(trim((string)($au['comp_code'] ?? 'WB')));
     $isWb = in_array($compCode, ['WB', 'F.W.B', 'FWB'], true);
+    if ($isWb) {
+        $wbAvailCount++;
+    } else {
+        $compAvailCount++;
+    }
     $unitsPayload[] = [
         'id' => (int)$au['id'],
         'bag_no' => (string)$au['_bag_no'],
@@ -66,6 +98,8 @@ foreach ($availableUnits as $au) {
         'donor_age' => (string)($au['_donor_age'] ?? ''),
         'donor_sex' => (string)($au['_donor_sex'] ?? 'Male'),
         'source' => (string)$au['_source'],
+        'screening' => (string)($au['_method'] ?? 'Simple'),
+        'vol_ml' => (int)($au['volume_ml'] ?? 0),
         'exp' => format_date((string)$au['expiry_date']),
         'coll' => format_date((string)$au['collection_datetime']),
     ];
@@ -267,15 +301,41 @@ include __DIR__ . '/../includes/layout_start.php';
         <button type="button" class="btn btn-sm btn-outline-secondary" onclick="iwGoStep(1)"><i class="bi bi-arrow-left me-1"></i>Back</button>
     </div>
     <div class="mb-4 iw-prominent-select">
-        <label class="form-label fw-bold text-dark">Select Hospital / Regular Party *</label>
-        <select id="iwPartySelect" class="form-select form-select-lg border-2 border-dark fw-semibold" data-searchable="1">
-            <option value="">-- Search &amp; Select Party / Hospital --</option>
-            <?php foreach ($hospitals as $hp): ?>
-            <option value="<?= (int)$hp['id'] ?>">
-                <?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= (float)$hp['due_balance'] > 0 ? ' — Due: ' . format_money($hp['due_balance']) : '' ?>
-            </option>
-            <?php endforeach; ?>
-        </select>
+        <div class="d-flex justify-content-between align-items-center mb-1 flex-wrap gap-2">
+            <label class="form-label fw-bold text-dark mb-0">Select Hospital / Regular Party *</label>
+            <button type="button" class="btn btn-sm btn-primary fw-semibold" id="iwToggleAddPartyBtn">
+                <i class="bi bi-plus-circle me-1"></i>+ Add Party (نئی پارٹی شامل کریں)
+            </button>
+        </div>
+        <div class="d-flex gap-2 align-items-stretch">
+            <div class="flex-grow-1">
+                <select id="iwPartySelect" class="form-select form-select-lg border-2 border-dark fw-semibold" data-searchable="1">
+                    <option value="">-- Search &amp; Select Party / Hospital --</option>
+                    <?php foreach ($hospitals as $hp): ?>
+                    <option value="<?= (int)$hp['id'] ?>">
+                        <?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= (float)$hp['due_balance'] > 0 ? ' — Due: ' . format_money($hp['due_balance']) : '' ?>
+                    </option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+        </div>
+        <div id="iwQuickAddPartyBox" class="mt-2 p-2 rounded border border-primary bg-primary-subtle bg-opacity-10 d-none">
+            <div class="row g-2 align-items-end">
+                <div class="col-md-5">
+                    <label class="form-label small fw-bold mb-1">New Party / Hospital Name *</label>
+                    <input type="text" id="iwNewPartyName" class="form-control form-control-sm" placeholder="e.g. City Hospital / Al-Shifa Lab">
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label small fw-semibold mb-1">Phone (Optional)</label>
+                    <input type="text" id="iwNewPartyPhone" class="form-control form-control-sm" placeholder="0300-...">
+                </div>
+                <div class="col-md-3 d-flex gap-1">
+                    <button type="button" class="btn btn-sm btn-primary fw-bold flex-grow-1" id="iwSaveNewPartyBtn"><i class="bi bi-check2 me-1"></i>Save &amp; Select</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" id="iwCancelNewPartyBtn" title="Cancel"><i class="bi bi-x-lg"></i></button>
+                </div>
+            </div>
+            <div id="iwQuickAddPartyErr" class="small text-danger fw-semibold mt-1 d-none"></div>
+        </div>
         <div id="iwPartyDueInfo" class="small text-muted mt-1"></div>
     </div>
     <div class="row g-3">
@@ -315,8 +375,8 @@ include __DIR__ . '/../includes/layout_start.php';
                 <div class="fw-bold fs-5 text-primary mb-2"><i class="bi bi-box-seam me-2"></i>Issue From Stock (اسٹاک سے)</div>
                 <p class="small text-muted mb-3">Ready stock mein maujood bags mein se select karke issue karein:</p>
                 <div class="d-grid gap-2">
-                    <button type="button" class="btn btn-blood fw-semibold py-2" id="iwStockWb"><i class="bi bi-droplet-fill me-1"></i>Whole Blood (WB) — Select Bag &rarr;</button>
-                    <button type="button" class="btn btn-outline-primary fw-semibold py-2" id="iwStockComp"><i class="bi bi-layers-fill me-1"></i>Components (PCV / FFP / PLT) — Select Bag &rarr;</button>
+                    <button type="button" class="btn btn-blood fw-semibold py-2" id="iwStockWb"><i class="bi bi-droplet-fill me-1"></i>Whole Blood (WB) — <?= (int)$wbAvailCount ?> Bags Available &rarr;</button>
+                    <button type="button" class="btn btn-outline-primary fw-semibold py-2" id="iwStockComp"><i class="bi bi-layers-fill me-1"></i>Components (PCV / FFP / PLT) — <?= (int)$compAvailCount ?> Bags Available &rarr;</button>
                 </div>
             </div>
         </div>
@@ -420,22 +480,85 @@ include __DIR__ . '/../includes/layout_start.php';
                             </select>
                         </div>
                     </div>
+                    <details class="mt-2">
+                        <summary class="small text-muted fw-semibold" style="cursor:pointer;">Optional Notes (Phone / Doctor / Diagnosis / Remarks)</summary>
+                        <div class="row g-2 mt-1">
+                            <div class="col-6 col-md-3">
+                                <label class="form-label small fw-semibold mb-0">Patient Phone</label>
+                                <input type="text" name="new_patient_phone" class="form-control form-control-sm" placeholder="0300-...">
+                            </div>
+                            <div class="col-6 col-md-3">
+                                <label class="form-label small fw-semibold mb-0">Doctor</label>
+                                <input type="text" name="doctor_name" class="form-control form-control-sm" placeholder="Physician">
+                            </div>
+                            <div class="col-6 col-md-3">
+                                <label class="form-label small fw-semibold mb-0">Diagnosis</label>
+                                <input type="text" name="new_diagnosis" class="form-control form-control-sm" placeholder="e.g. Surgery">
+                            </div>
+                            <div class="col-6 col-md-3">
+                                <label class="form-label small fw-semibold mb-0">Remarks</label>
+                                <input type="text" name="notes" class="form-control form-control-sm" placeholder="Optional note">
+                            </div>
+                        </div>
+                    </details>
                 </div>
             </div>
 
             <!-- Donor Detail Card -->
-            <div class="bbms-card p-3 mb-3">
-                <div class="d-flex justify-content-between align-items-center mb-2">
-                    <span class="fw-bold text-dark"><i class="bi bi-heart-pulse text-danger me-1"></i>Donor Detail (ڈونر کی تفصیل)</span>
-                    <div style="width:190px;">
-                        <select name="crossmatch_mode" class="form-select form-select-sm fw-semibold">
-                            <option value="compatible">Cross Match Compatible</option>
-                            <option value="without">Without Cross Match</option>
-                        </select>
+            <div class="bbms-card p-3 mb-3 border-primary-subtle">
+                <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                    <span class="fw-bold text-dark"><i class="bi bi-heart-pulse text-danger me-1"></i>Donor Detail (ڈونر اور بیگ کی تفصیل)</span>
+                    <div class="d-flex align-items-center gap-2">
+                        <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2 d-none" id="iwBtnCopyDonorAll" title="Copy Bag #1 Donor Name, Age &amp; Sex to remaining selected bags">
+                            <i class="bi bi-files me-1"></i>Copy #1 &rarr; All
+                        </button>
+                        <div style="width:190px;">
+                            <select name="crossmatch_mode" class="form-select form-select-sm fw-semibold" data-no-search="1">
+                                <option value="compatible">Cross Match Compatible</option>
+                                <option value="without">Without Cross Match</option>
+                            </select>
+                        </div>
                     </div>
                 </div>
                 <div id="iwDonorRowsBox" class="small text-muted">Select bag(s) from the left to see / edit Donor &amp; Bag details.</div>
+                <div class="row g-2 mt-2 pt-2 border-top">
+                    <div class="col-4">
+                        <label class="form-label small fw-semibold mb-0">Received By</label>
+                        <input type="text" name="received_by" class="form-control form-control-sm" placeholder="Blank = Patient">
+                    </div>
+                    <div class="col-4">
+                        <label class="form-label small fw-semibold mb-0">Relation</label>
+                        <input type="text" name="receiver_relation" class="form-control form-control-sm" placeholder="e.g. Son">
+                    </div>
+                    <div class="col-4">
+                        <label class="form-label small fw-semibold mb-0">Receiver Phone</label>
+                        <input type="text" name="receiver_phone" id="iwRecvPhone" class="form-control form-control-sm" placeholder="0300-...">
+                    </div>
+                </div>
+                <?php if (!empty($consumables)): ?>
+                <div class="mt-2 pt-2 border-top">
+                    <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 fw-semibold" id="iwToggleConsBtn">
+                        <i class="bi bi-box2-heart text-primary me-1"></i>Consumables Used (Optional)
+                        <span class="badge bg-primary d-none ms-1" id="iwConsBadge">0</span>
+                    </button>
+                    <div class="row g-2 mt-1 d-none" id="iwConsBox">
+                        <?php foreach ($consumables as $ci):
+                            $cId = (int)$ci['id'];
+                            $cQty = (int)$ci['quantity'];
+                        ?>
+                        <div class="col-6 col-sm-4">
+                            <div class="border rounded p-1 bg-light-subtle text-center">
+                                <div class="text-truncate fw-semibold" style="font-size:0.72rem;" title="<?= e($ci['item_name']) ?>"><?= e($ci['item_name']) ?> (<?= $cQty ?>)</div>
+                                <input type="number" name="consumable_qty[<?= $cId ?>]" class="form-control form-control-sm text-center py-0 iw-cons-in" value="0" min="0" max="<?= max(0, $cQty) ?>">
+                            </div>
+                        </div>
+                        <?php endforeach; ?>
+                    </div>
+                </div>
+                <?php endif; ?>
             </div>
+
+            <div class="alert alert-danger py-2 px-3 small fw-semibold d-none mb-2" id="iwCompatWarn"></div>
 
             <div class="bbms-card p-3">
                 <div class="fw-bold text-dark mb-2"><i class="bi bi-cash-coin text-success me-1"></i>Billing &amp; Payment (بلنگ)</div>
@@ -499,8 +622,15 @@ include __DIR__ . '/../includes/layout_start.php';
     const UNITS = <?= json_encode($unitsPayload, JSON_UNESCAPED_UNICODE) ?>;
     const PATIENTS = <?= json_encode($patientsPayload, JSON_UNESCAPED_UNICODE) ?>;
     const HOSPITALS = <?= json_encode($hospitalsPayload, JSON_UNESCAPED_UNICODE) ?>;
+    const BG_CHOICES = <?= json_encode(array_map(fn($bg) => ['val' => $bg, 'label' => format_blood_group($bg)], array_merge($bloodGroups, ['FFP'])), JSON_UNESCAPED_UNICODE) ?>;
+    const COMPAT_MAP = <?= json_encode(bbms_compatibility_map(), JSON_UNESCAPED_UNICODE) ?>;
+    const CSRF_TOKEN = <?= json_encode(csrf_token(), JSON_UNESCAPED_UNICODE) ?>;
     const DIRECT_BLEED_URL = <?= json_encode(url('pages/direct_donor_issue.php')) ?>;
     const BULK_SALE_URL = <?= json_encode(url('pages/bulk_sale.php')) ?>;
+    const BG_LABEL = {};
+    BG_CHOICES.forEach((b) => { BG_LABEL[b.val] = b.label; });
+    const fmtBg = (bg) => BG_LABEL[bg] || bg;
+    const escHtml = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
     const state = {
         step: 1,
@@ -599,6 +729,71 @@ include __DIR__ . '/../includes/layout_start.php';
         $('iwPartyDueInfo').textContent = hp ? ('Selected: ' + hp.name + (hp.due > 0 ? ' | Current Due: PKR ' + hp.due.toFixed(2) : '')) : '';
     });
 
+    if ($('iwToggleAddPartyBtn')) {
+        const addBox = $('iwQuickAddPartyBox');
+        const errBox = $('iwQuickAddPartyErr');
+        const showAddBox = (open) => {
+            addBox.classList.toggle('d-none', !open);
+            errBox.classList.add('d-none');
+            errBox.textContent = '';
+            if (open) {
+                $('iwNewPartyName').focus();
+            }
+        };
+        $('iwToggleAddPartyBtn').addEventListener('click', () => showAddBox(addBox.classList.contains('d-none')));
+        $('iwCancelNewPartyBtn').addEventListener('click', () => showAddBox(false));
+        $('iwSaveNewPartyBtn').addEventListener('click', async () => {
+            const name = ($('iwNewPartyName').value || '').trim();
+            const phone = ($('iwNewPartyPhone').value || '').trim();
+            if (!name) {
+                errBox.textContent = 'Party / Hospital Name likhein.';
+                errBox.classList.remove('d-none');
+                $('iwNewPartyName').focus();
+                return;
+            }
+            const btn = $('iwSaveNewPartyBtn');
+            btn.disabled = true;
+            errBox.classList.add('d-none');
+            try {
+                const fd = new FormData();
+                fd.append('csrf_token', CSRF_TOKEN);
+                fd.append('action', 'quick_add_hospital');
+                fd.append('hospital_name', name);
+                fd.append('hospital_phone', phone);
+                const resp = await fetch(window.location.pathname, { method: 'POST', body: fd });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok) {
+                    throw new Error(data.error || 'Could not add party.');
+                }
+                const newId = Number(data.id);
+                let hpObj = HOSPITALS.find((h) => h.id === newId);
+                if (!hpObj) {
+                    hpObj = { id: newId, code: data.hospital_code || '', name: data.hospital_name || name, phone: data.phone || '', due: 0 };
+                    HOSPITALS.push(hpObj);
+                    const opt1 = document.createElement('option');
+                    opt1.value = String(newId);
+                    opt1.textContent = hpObj.name + (hpObj.code ? ' [' + hpObj.code + ']' : '');
+                    $('iwPartySelect').appendChild(opt1);
+                    const opt2 = document.createElement('option');
+                    opt2.value = String(newId);
+                    opt2.textContent = hpObj.name;
+                    $('iwPtHospital').appendChild(opt2);
+                }
+                $('iwPartySelect').value = String(newId);
+                $('iwPartySelect').dispatchEvent(new Event('change', { bubbles: true }));
+                $('iwPartySelect').dispatchEvent(new Event('bbms:sync'));
+                $('iwNewPartyName').value = '';
+                $('iwNewPartyPhone').value = '';
+                showAddBox(false);
+            } catch (ex) {
+                errBox.textContent = ex.message || 'Error saving party.';
+                errBox.classList.remove('d-none');
+            } finally {
+                btn.disabled = false;
+            }
+        });
+    }
+
     $('iwPartyNewPt').addEventListener('click', () => {
         const hid = parseInt($('iwPartySelect').value || '0', 10);
         if (!hid) {
@@ -672,7 +867,9 @@ include __DIR__ . '/../includes/layout_start.php';
             $('iwRegPtSummary').classList.add('d-none');
             $('iwBillPartyBanner').classList.remove('d-none');
             $('iwBillPartyBanner').innerHTML = '<i class="bi bi-journal-check me-1"></i>Bill &amp; Khata Party: <strong>' + (hp ? hp.name : '') + '</strong> (رپورٹ نیچے لکھے مریض کے نام پر بنے گی)';
-            $('iwPtHospital').value = String(state.partyId);
+            $('iwPtHospital').value = '0';
+            $('iwPtHospital').dispatchEvent(new Event('change', { bubbles: true }));
+            $('iwPtHospital').dispatchEvent(new Event('bbms:sync'));
             $('iwContextBadge').textContent = 'Party Sale → New PT';
         } else {
             $('iwPostPatientMode').value = 'new';
@@ -709,20 +906,29 @@ include __DIR__ . '/../includes/layout_start.php';
             if (state.compMode === 'wb' && !u.is_wb) return false;
             if (state.compMode === 'comp' && u.is_wb) return false;
             if (bgF && u.bg !== bgF) return false;
-            if (q && !(u.bag_no.toLowerCase().includes(q) || u.bg.toLowerCase().includes(q) || u.donor_name.toLowerCase().includes(q) || u.comp.toLowerCase().includes(q))) return false;
+            if (q && !(u.bag_no.toLowerCase().includes(q) || u.bg.toLowerCase().includes(q) || fmtBg(u.bg).toLowerCase().includes(q) || u.donor_name.toLowerCase().includes(q) || u.source.toLowerCase().includes(q) || u.comp.toLowerCase().includes(q))) return false;
             return true;
         });
 
-        const groupOrder = ['A +ve', 'B +ve', 'O +ve', 'AB +ve', 'A -ve', 'B -ve', 'O -ve', 'AB -ve'];
+        const groupOrder = [
+            { key: 'A+', label: 'A +ve', isNeg: false },
+            { key: 'B+', label: 'B +ve', isNeg: false },
+            { key: 'O+', label: 'O +ve', isNeg: false },
+            { key: 'AB+', label: 'AB +ve', isNeg: false },
+            { key: 'A-', label: 'A -ve', isNeg: true },
+            { key: 'B-', label: 'B -ve', isNeg: true },
+            { key: 'O-', label: 'O -ve', isNeg: true },
+            { key: 'AB-', label: 'AB -ve', isNeg: true },
+        ];
         const buckets = [];
-        groupOrder.forEach((bg) => {
-            const rows = filtered.filter((u) => u.bg === bg && (state.compMode === 'wb' || !['FFP', 'PLS'].includes(u.comp)));
-            if (!bgF || bgF === bg) {
-                buckets.push({ key: bg, label: bg, isNeg: bg.includes('-ve'), isFfp: false, rows });
+        groupOrder.forEach((g) => {
+            const rows = filtered.filter((u) => u.bg === g.key && (state.compMode === 'wb' || !['FFP', 'PLS'].includes(u.comp)));
+            if (!bgF || bgF === g.key) {
+                buckets.push({ key: g.key, label: g.label, isNeg: g.isNeg, isFfp: false, rows });
             }
         });
         if (state.compMode === 'comp') {
-            const ffpRows = filtered.filter((u) => ['FFP', 'PLS'].includes(u.comp));
+            const ffpRows = filtered.filter((u) => ['FFP', 'PLS'].includes(u.comp) || u.bg === 'FFP');
             buckets.push({ key: 'FFP', label: 'FFP (Fresh Frozen Plasma)', isNeg: false, isFfp: true, rows: ffpRows });
         }
 
@@ -765,8 +971,8 @@ include __DIR__ . '/../includes/layout_start.php';
                             '<div class="d-flex align-items-center gap-2">'
                             + '<input type="checkbox" class="form-check-input mt-0" ' + (checked ? 'checked' : '') + '>'
                             + '<div>'
-                            + '<div class="fw-bold small text-dark">Bag #' + u.bag_no + ' <span class="badge bg-danger ms-1">' + u.bg + '</span> <span class="badge bg-secondary-subtle text-dark">' + u.comp + '</span></div>'
-                            + '<div class="text-muted" style="font-size:0.75rem;">' + (u.donor_name ? 'Donor: ' + u.donor_name + ' • ' : '') + 'Exp: ' + u.exp + '</div>'
+                            + '<div class="fw-bold small text-dark">Bag #' + escHtml(u.bag_no || 'No Bag #') + ' <span class="badge bg-danger ms-1">' + escHtml(fmtBg(u.bg)) + '</span> <span class="badge bg-secondary-subtle text-dark">' + escHtml(u.comp) + (u.vol_ml > 0 ? ' ' + u.vol_ml + 'mL' : '') + '</span></div>'
+                            + '<div class="text-muted" style="font-size:0.75rem;">' + escHtml(u.donor_name ? 'Donor: ' + u.donor_name : (u.source || 'Stock')) + ' &bull; ' + escHtml(u.screening) + ' &bull; Exp: ' + escHtml(u.exp) + '</div>'
                             + '</div></div>'
                             + '<div class="fw-bold small text-success text-nowrap">PKR ' + u.price.toFixed(0) + '</div>';
                         div.addEventListener('click', () => {
@@ -784,55 +990,185 @@ include __DIR__ . '/../includes/layout_start.php';
         });
     }
 
+    const COMP_CHOICES = [
+        { val: 'F.W.B', label: 'Whole Blood (F.W.B)' },
+        { val: 'PCV', label: 'PCV (Packed Cell)' },
+        { val: 'FFP', label: 'FFP (Plasma)' },
+        { val: 'PLT', label: 'Platelets (PLT)' },
+        { val: 'Other', label: 'Other' },
+    ];
+    const donorDrafts = {};
+    function saveDonorDrafts() {
+        const box = $('iwDonorRowsBox');
+        if (!box) return;
+        box.querySelectorAll('[data-iw-unit-card]').forEach((card) => {
+            const uid = card.getAttribute('data-iw-unit-card');
+            donorDrafts[uid] = {
+                donor_name: (card.querySelector('.iw-ov-name') || {}).value || '',
+                donor_age: (card.querySelector('.iw-ov-age') || {}).value || '',
+                donor_sex: (card.querySelector('.iw-ov-sex') || {}).value || 'Male',
+                donor_bg: (card.querySelector('.iw-ov-bg') || {}).value || '',
+                comp: (card.querySelector('.iw-ov-comp') || {}).value || 'F.W.B',
+                vol_ml: (card.querySelector('.iw-ov-vol') || {}).value || '',
+                bag_no: (card.querySelector('.iw-ov-bag') || {}).value || '',
+            };
+        });
+    }
+
+    function checkCompat() {
+        const warn = $('iwCompatWarn');
+        if (!warn) return true;
+        let pBg = '';
+        if (state.flow === 'open' && state.subFlow === 'reg_pt') {
+            const pt = PATIENTS.find((p) => p.id === state.patientId);
+            pBg = pt ? (pt.bg || '') : '';
+        } else {
+            pBg = ($('iwPtBg').value || '').toUpperCase().trim();
+        }
+        if (!pBg || pBg === 'FFP' || !COMPAT_MAP[pBg]) {
+            warn.classList.add('d-none');
+            warn.textContent = '';
+            return true;
+        }
+        const allowed = COMPAT_MAP[pBg].map((x) => x.toUpperCase());
+        const bad = [];
+        $('iwDonorRowsBox').querySelectorAll('[data-iw-unit-card]').forEach((card, idx) => {
+            const dBg = ((card.querySelector('.iw-ov-bg') || {}).value || '').toUpperCase().trim();
+            if (dBg && dBg !== 'FFP' && !allowed.includes(dBg)) {
+                bad.push('Bag #' + (idx + 1) + ' (' + fmtBg(dBg) + ')');
+            }
+        });
+        if (bad.length > 0) {
+            warn.textContent = 'Incompatible Blood Group! Patient (' + fmtBg(pBg) + ') cannot receive: ' + bad.join(', ') + '. Allowed: ' + allowed.map(fmtBg).join(', ');
+            warn.classList.remove('d-none');
+            return false;
+        }
+        warn.classList.add('d-none');
+        warn.textContent = '';
+        return true;
+    }
+
     function recalcBilling() {
+        saveDonorDrafts();
         const box = $('iwDonorRowsBox');
         box.innerHTML = '';
         let total = 0;
         let count = 0;
+        if ($('iwBtnCopyDonorAll')) {
+            $('iwBtnCopyDonorAll').classList.toggle('d-none', state.selectedUnits.size < 2);
+        }
         if (state.selectedUnits.size === 0) {
-            box.innerHTML = '<div class="small text-muted">Select bag(s) from the left to see / edit Donor &amp; Bag details.</div>';
+            box.innerHTML =
+                '<div class="small text-primary fw-semibold mb-2"><i class="bi bi-arrow-left-circle me-1"></i>Left side se bag(s) select karein — Donor, Age, Gender, Blood Group, Type aur Bag # khud fill aur editable ho jayenge:</div>'
+                + '<div class="row g-2 opacity-75">'
+                + '<div class="col-12 col-sm-5"><label class="form-label mb-0 text-muted" style="font-size:0.72rem;">Donor Name *</label><input type="text" class="form-control form-control-sm" placeholder="Select bag to fill" disabled></div>'
+                + '<div class="col-4 col-sm-2"><label class="form-label mb-0 text-muted" style="font-size:0.72rem;">Age (Y)</label><input type="text" class="form-control form-control-sm" placeholder="--" disabled></div>'
+                + '<div class="col-4 col-sm-2"><label class="form-label mb-0 text-muted" style="font-size:0.72rem;">Sex</label><select class="form-select form-select-sm" disabled><option>Male / Female</option></select></div>'
+                + '<div class="col-4 col-sm-3"><label class="form-label mb-0 text-muted" style="font-size:0.72rem;">Blood Group *</label><select class="form-select form-select-sm" disabled><option>Group</option></select></div>'
+                + '<div class="col-12 col-sm-5"><label class="form-label mb-0 text-muted" style="font-size:0.72rem;">Type / Component *</label><select class="form-select form-select-sm" disabled><option>F.W.B / PCV / FFP / PLT</option></select></div>'
+                + '<div class="col-6 col-sm-3"><label class="form-label mb-0 text-muted" style="font-size:0.72rem;">Issue Qty (mL)</label><input type="text" class="form-control form-control-sm" placeholder="Blank = 1 Pint" disabled></div>'
+                + '<div class="col-6 col-sm-4"><label class="form-label mb-0 text-muted" style="font-size:0.72rem;">Blood Bag # *</label><input type="text" class="form-control form-control-sm" placeholder="Bag #" disabled></div>'
+                + '</div>';
         }
         state.selectedUnits.forEach((uid) => {
             const u = UNITS.find((x) => x.id === uid);
             if (!u) return;
             count++;
             total += u.price;
-            const dName = (u.donor_name || u.source || 'Blood Bank Stock').replace(/"/g, '&quot;');
-            const dAge = (u.donor_age || '').replace(/"/g, '&quot;');
-            const dSex = u.donor_sex || 'Male';
-            const dBg = u.bg.replace(/"/g, '&quot;');
-            const dComp = u.comp.replace(/"/g, '&quot;');
-            const dBag = u.bag_no.replace(/"/g, '&quot;');
-            box.insertAdjacentHTML('beforeend',
-                '<div class="border rounded p-2 mb-2 bg-light-subtle">'
-                + '<input type="hidden" name="unit_ids[]" value="' + u.id + '">'
+            const dr = donorDrafts[String(u.id)] || {};
+            const defaultComp = (u.comp === 'RBC' || u.comp === 'PRBC') ? 'PCV' : ((u.comp === 'FFP' || u.comp === 'PLS') ? 'FFP' : (u.comp === 'PLT' ? 'PLT' : 'F.W.B'));
+            const dName = dr.donor_name !== undefined ? dr.donor_name : (u.donor_name || '');
+            const dAge = dr.donor_age !== undefined ? dr.donor_age : (u.donor_age || '');
+            const dSex = (dr.donor_sex !== undefined && dr.donor_sex !== '') ? dr.donor_sex : (u.donor_sex || 'Male');
+            const dBg = (dr.donor_bg !== undefined && dr.donor_bg !== '') ? dr.donor_bg : u.bg;
+            const dComp = (dr.comp !== undefined && dr.comp !== '') ? dr.comp : defaultComp;
+            const dVol = dr.vol_ml !== undefined ? dr.vol_ml : '';
+            const dBag = dr.bag_no !== undefined ? dr.bag_no : (u.bag_no || '');
+
+            const bgOpts = BG_CHOICES.map((o) => '<option value="' + escHtml(o.val) + '"' + (o.val === dBg ? ' selected' : '') + '>' + escHtml(o.label) + '</option>').join('');
+            const compOpts = COMP_CHOICES.map((o) => '<option value="' + escHtml(o.val) + '"' + (o.val === dComp ? ' selected' : '') + '>' + escHtml(o.label) + '</option>').join('');
+
+            const card = document.createElement('div');
+            card.className = 'border rounded p-2 mb-2 bg-light-subtle';
+            card.setAttribute('data-iw-unit-card', String(u.id));
+            card.innerHTML =
+                '<input type="hidden" name="unit_ids[]" value="' + u.id + '">'
+                + '<div class="d-flex justify-content-between align-items-center mb-1">'
+                + '<span class="badge bg-dark">Donor / Bag #' + count + ' (' + escHtml(u.comp) + ')</span>'
+                + '<button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 iw-rm-unit" data-uid="' + u.id + '"><i class="bi bi-x-lg"></i> Remove</button>'
+                + '</div>'
                 + '<div class="row g-2">'
-                + '<div class="col-6"><label class="form-label mb-0" style="font-size:0.72rem;">Donor Name *</label>'
-                + '<input type="text" name="donor_name_override[' + u.id + ']" class="form-control form-control-sm" value="' + dName + '" required></div>'
-                + '<div class="col-3"><label class="form-label mb-0" style="font-size:0.72rem;">Age</label>'
-                + '<input type="number" name="donor_age_override[' + u.id + ']" class="form-control form-control-sm" value="' + dAge + '" min="16" max="80"></div>'
-                + '<div class="col-3"><label class="form-label mb-0" style="font-size:0.72rem;">Sex</label>'
-                + '<select name="donor_sex_override[' + u.id + ']" class="form-select form-select-sm">'
+                + '<div class="col-12 col-sm-5"><label class="form-label mb-0 text-muted" style="font-size:0.72rem;">Donor Name <span class="text-danger">*</span></label>'
+                + '<input type="text" name="donor_name_override[' + u.id + ']" class="form-control form-control-sm iw-ov-name" value="' + escHtml(dName) + '" placeholder="Enter donor name" required></div>'
+                + '<div class="col-4 col-sm-2"><label class="form-label mb-0 text-muted" style="font-size:0.72rem;">Age (Y)</label>'
+                + '<input type="number" name="donor_age_override[' + u.id + ']" class="form-control form-control-sm iw-ov-age" value="' + escHtml(dAge) + '" min="16" max="80" placeholder="28"></div>'
+                + '<div class="col-4 col-sm-2"><label class="form-label mb-0 text-muted" style="font-size:0.72rem;">Sex</label>'
+                + '<select name="donor_sex_override[' + u.id + ']" class="form-select form-select-sm iw-ov-sex" data-no-search="1">'
                 + '<option value="Male"' + (dSex === 'Male' ? ' selected' : '') + '>Male</option>'
                 + '<option value="Female"' + (dSex === 'Female' ? ' selected' : '') + '>Female</option>'
                 + '<option value="Other"' + (dSex === 'Other' ? ' selected' : '') + '>Other</option>'
                 + '</select></div>'
-                + '<div class="col-4"><label class="form-label mb-0" style="font-size:0.72rem;">Blood Group *</label>'
-                + '<input type="text" name="donor_bg_override[' + u.id + ']" class="form-control form-control-sm" value="' + dBg + '" required></div>'
-                + '<div class="col-4"><label class="form-label mb-0" style="font-size:0.72rem;">Type *</label>'
-                + '<input type="text" name="component_override[' + u.id + ']" class="form-control form-control-sm" value="' + dComp + '" required></div>'
-                + '<div class="col-4"><label class="form-label mb-0" style="font-size:0.72rem;">Blood Bag # *</label>'
-                + '<input type="text" name="bag_no_override[' + u.id + ']" class="form-control form-control-sm" value="' + dBag + '" required></div>'
-                + '</div></div>'
-            );
+                + '<div class="col-4 col-sm-3"><label class="form-label mb-0 text-muted" style="font-size:0.72rem;">Blood Group <span class="text-danger">*</span></label>'
+                + '<select name="donor_bg_override[' + u.id + ']" class="form-select form-select-sm iw-ov-bg" data-no-search="1" required>' + bgOpts + '</select></div>'
+                + '<div class="col-12 col-sm-5"><label class="form-label mb-0 text-muted" style="font-size:0.72rem;">Type / Component <span class="text-danger">*</span></label>'
+                + '<select name="component_override[' + u.id + ']" class="form-select form-select-sm iw-ov-comp" data-no-search="1" required>' + compOpts + '</select></div>'
+                + '<div class="col-6 col-sm-3"><label class="form-label mb-0 text-muted" style="font-size:0.72rem;">Issue Qty (mL)</label>'
+                + '<input type="number" name="volume_ml_override[' + u.id + ']" class="form-control form-control-sm iw-ov-vol" value="' + escHtml(dVol) + '" min="0" max="1000" placeholder="Blank = 1 Pint"></div>'
+                + '<div class="col-6 col-sm-4"><label class="form-label mb-0 text-muted" style="font-size:0.72rem;">Blood Bag # <span class="text-danger">*</span></label>'
+                + '<input type="text" name="bag_no_override[' + u.id + ']" class="form-control form-control-sm iw-ov-bag" value="' + escHtml(dBag) + '" placeholder="Enter bag #" required></div>'
+                + '</div>';
+            card.querySelector('.iw-rm-unit').addEventListener('click', () => {
+                state.selectedUnits.delete(u.id);
+                renderBagList();
+                recalcBilling();
+            });
+            card.querySelector('.iw-ov-bg').addEventListener('change', checkCompat);
+            box.appendChild(card);
         });
         $('iwSelCount').textContent = String(count);
         $('iwBillTotal').value = total.toFixed(2);
-        if (!state.paidEdited) {
+        const payMethod = ($('iwPayMethod') ? $('iwPayMethod').value : 'Cash').toLowerCase();
+        if (payMethod.includes('due')) {
+            $('iwPaid').value = '0.00';
+        } else if (!state.paidEdited) {
             const disc = parseFloat($('iwDiscount').value || '0') || 0;
             $('iwPaid').value = Math.max(0, total - disc).toFixed(2);
         }
         updateDue();
+        checkCompat();
+    }
+
+    if ($('iwBtnCopyDonorAll')) {
+        $('iwBtnCopyDonorAll').addEventListener('click', () => {
+            const cards = $('iwDonorRowsBox').querySelectorAll('[data-iw-unit-card]');
+            if (cards.length < 2) return;
+            const first = cards[0];
+            const dName = (first.querySelector('.iw-ov-name') || {}).value || '';
+            const dAge = (first.querySelector('.iw-ov-age') || {}).value || '';
+            const dSex = (first.querySelector('.iw-ov-sex') || {}).value || 'Male';
+            for (let i = 1; i < cards.length; i++) {
+                const nIn = cards[i].querySelector('.iw-ov-name');
+                const aIn = cards[i].querySelector('.iw-ov-age');
+                const sIn = cards[i].querySelector('.iw-ov-sex');
+                if (nIn && !nIn.value.trim()) nIn.value = dName;
+                if (aIn && !aIn.value.trim()) aIn.value = dAge;
+                if (sIn) sIn.value = dSex;
+            }
+        });
+    }
+    if ($('iwToggleConsBtn') && $('iwConsBox')) {
+        $('iwToggleConsBtn').addEventListener('click', () => $('iwConsBox').classList.toggle('d-none'));
+        document.querySelectorAll('.iw-cons-in').forEach((inp) => {
+            inp.addEventListener('input', () => {
+                let sum = 0;
+                document.querySelectorAll('.iw-cons-in').forEach((x) => { sum += Math.max(0, parseInt(x.value || '0', 10) || 0); });
+                $('iwConsBadge').textContent = String(sum);
+                $('iwConsBadge').classList.toggle('d-none', sum <= 0);
+            });
+        });
+    }
+    if ($('iwPtBg')) {
+        $('iwPtBg').addEventListener('change', checkCompat);
     }
 
     function updateDue() {
@@ -846,14 +1182,39 @@ include __DIR__ . '/../includes/layout_start.php';
     $('iwBagSearch').addEventListener('input', renderBagList);
     $('iwBagBgFilter').addEventListener('change', renderBagList);
     $('iwBillTotal').addEventListener('input', () => {
-        if (!state.paidEdited) {
+        const pm = ($('iwPayMethod') ? $('iwPayMethod').value : 'Cash').toLowerCase();
+        if (pm.includes('due')) {
+            $('iwPaid').value = '0.00';
+        } else if (!state.paidEdited) {
             const total = parseFloat($('iwBillTotal').value || '0') || 0;
             const disc = parseFloat($('iwDiscount').value || '0') || 0;
             $('iwPaid').value = Math.max(0, total - disc).toFixed(2);
         }
         updateDue();
     });
-    $('iwDiscount').addEventListener('input', updateDue);
+    if ($('iwPayMethod')) {
+        $('iwPayMethod').addEventListener('change', () => {
+            const pm = ($('iwPayMethod').value || '').toLowerCase();
+            if (pm.includes('due')) {
+                state.paidEdited = false;
+                $('iwPaid').value = '0.00';
+            } else if (!state.paidEdited) {
+                const total = parseFloat($('iwBillTotal').value || '0') || 0;
+                const disc = parseFloat($('iwDiscount').value || '0') || 0;
+                $('iwPaid').value = Math.max(0, total - disc).toFixed(2);
+            }
+            updateDue();
+        });
+    }
+    $('iwDiscount').addEventListener('input', () => {
+        const pm = ($('iwPayMethod') ? $('iwPayMethod').value : 'Cash').toLowerCase();
+        if (!pm.includes('due') && !state.paidEdited) {
+            const total = parseFloat($('iwBillTotal').value || '0') || 0;
+            const disc = parseFloat($('iwDiscount').value || '0') || 0;
+            $('iwPaid').value = Math.max(0, total - disc).toFixed(2);
+        }
+        updateDue();
+    });
     $('iwPaid').addEventListener('input', () => { state.paidEdited = true; updateDue(); });
 
     $('iwStep4Form').addEventListener('submit', (e) => {
@@ -866,6 +1227,11 @@ include __DIR__ . '/../includes/layout_start.php';
             e.preventDefault();
             alert('Patient Full Name zaroori hai.');
             $('iwPtName').focus();
+            return;
+        }
+        if (!checkCompat()) {
+            e.preventDefault();
+            alert($('iwCompatWarn').textContent || 'Incompatible Blood Group selected!');
         }
     });
 })();
