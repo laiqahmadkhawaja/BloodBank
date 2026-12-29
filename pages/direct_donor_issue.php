@@ -138,49 +138,57 @@ include __DIR__ . '/../includes/layout_start.php';
         <div class="col-12">
             <!-- 1. PATIENT DETAILS -->
             <div class="bbms-card p-3 mb-3">
-                <label class="form-label fw-bold small">1. Patient Details (مریض کی تفصیل)</label>
-                <div class="btn-group w-100 mb-3" role="group">
-                    <input type="radio" class="btn-check" name="patient_mode" id="dbPmNew" value="new" checked>
-                    <label class="btn btn-sm btn-outline-danger" for="dbPmNew">New Patient</label>
-                    <input type="radio" class="btn-check" name="patient_mode" id="dbPmExisting" value="existing">
-                    <label class="btn btn-sm btn-outline-primary" for="dbPmExisting">Existing Patient (مریض کھاتہ)</label>
-                </div>
-
-                <div id="dbExistingPatFields" class="d-none mb-2">
-                    <input type="text" class="form-control form-control-sm mb-2" placeholder="Search registered patient by name or phone..." data-filter-select="dbExistingPat">
-                    <select name="existing_patient_id" id="dbExistingPat" class="form-select form-select-sm">
-                        <option value="">-- Select Registered Patient (مریض منتخب کریں) --</option>
-                        <?php foreach ($patients as $pt):
-                            $ptDue = (float)($pt['due_balance'] ?? 0);
-                            $ptAgeStr = (!empty($pt['age_years']) && (int)$pt['age_years'] > 0) ? ((int)$pt['age_years'] . ' Y / ' . $pt['gender']) : (string)$pt['gender'];
-                        ?>
-                        <option value="<?= e('P:' . (int)$pt['id']) ?>"
-                                data-name="<?= e($pt['full_name']) ?>"
-                                data-code="<?= e($pt['patient_code']) ?>"
-                                data-age="<?= e((!empty($pt['age_years']) && (int)$pt['age_years'] > 0) ? (string)(int)$pt['age_years'] : '') ?>"
-                                data-gender="<?= e($pt['gender']) ?>"
-                                data-bg="<?= e($pt['blood_group']) ?>"
-                                data-bg-label="<?= e(format_blood_group($pt['blood_group'])) ?>"
-                                data-hosp="<?= (int)($pt['hospital_id'] ?? 0) ?>"
-                                data-hosp-name="<?= e($pt['hospital_name'] ?: 'Pvt Hospital') ?>"
-                                data-doctor="<?= e($pt['consultant_name'] ?? '') ?>"
-                                data-diag="<?= e($pt['diagnosis'] ?? '') ?>"
-                                data-phone="<?= e($pt['contact_phone'] ?? '') ?>"
-                                data-due="<?= e(number_format($ptDue, 0)) ?>">
-                            <?= e($pt['full_name']) ?> [<?= e($pt['patient_code']) ?>] &bull; <?= e(format_blood_group($pt['blood_group'])) ?> (<?= e($ptAgeStr) ?>)<?= $pt['hospital_name'] ? ' &bull; ' . e($pt['hospital_name']) : '' ?><?= $pt['contact_phone'] ? ' &bull; ' . e($pt['contact_phone']) : '' ?><?= $ptDue > 0 ? ' &bull; Due: PKR ' . number_format($ptDue, 0) : '' ?>
-                        </option>
-                        <?php endforeach; ?>
-                    </select>
-                    <div id="dbExistingPatPreview" class="mt-2 p-2 rounded border border-success-subtle bg-success-subtle bg-opacity-10 small d-none"></div>
-                </div>
-
                 <?php
+                $ddiPreMode = trim((string)($_GET['mode'] ?? ''));
+                $ddiPrePatientId = (int)($_GET['patient_id'] ?? 0);
+                $ddiPreBillPartyId = (int)($_GET['bill_party_hospital_id'] ?? 0);
+                $ddiPreBleedMode = strtolower(trim((string)($_GET['bleed_mode'] ?? '')));
+                $ddiStartExisting = ($ddiPreMode === 'existing' || $ddiPrePatientId > 0);
+                $ddiFromWizard = (!empty($_GET['from_wizard']) || $ddiPreBleedMode !== '' || $ddiPrePatientId > 0 || $ddiPreBillPartyId > 0);
                 $ddiPreName = trim((string)($_GET['pt_name'] ?? ''));
                 $ddiPreAge = trim((string)($_GET['pt_age'] ?? ''));
                 $ddiPreGender = trim((string)($_GET['pt_gender'] ?? 'Male'));
                 $ddiPreBg = trim((string)($_GET['pt_bg'] ?? ''));
                 $ddiPreHospId = (int)($_GET['hospital_id'] ?? 0);
                 ?>
+                <label class="form-label fw-bold small">1. Patient Details (مریض کی تفصیل)</label>
+                <div id="dbPatModeToggleWrap" class="btn-group w-100 mb-3<?= $ddiFromWizard ? ' d-none' : '' ?>" role="group">
+                    <input type="radio" class="btn-check" name="patient_mode" id="dbPmNew" value="new" <?= !$ddiStartExisting ? 'checked' : '' ?>>
+                    <label class="btn btn-sm btn-outline-danger" for="dbPmNew">New Patient</label>
+                    <input type="radio" class="btn-check" name="patient_mode" id="dbPmExisting" value="existing" <?= $ddiStartExisting ? 'checked' : '' ?>>
+                    <label class="btn btn-sm btn-outline-primary" for="dbPmExisting">Existing Patient (مریض کھاتہ)</label>
+                </div>
+
+                <div id="dbExistingPatFields" class="<?= $ddiStartExisting ? '' : 'd-none ' ?>mb-2">
+                    <div id="dbExistingPatSelectWrap" class="<?= ($ddiPrePatientId > 0) ? 'd-none' : '' ?>">
+                        <input type="text" class="form-control form-control-sm mb-2" placeholder="Search registered patient by name or phone..." data-filter-select="dbExistingPat">
+                        <select name="existing_patient_id" id="dbExistingPat" class="form-select form-select-sm">
+                            <option value="">-- Select Registered Patient (مریض منتخب کریں) --</option>
+                            <?php foreach ($patients as $pt):
+                                $ptDue = (float)($pt['due_balance'] ?? 0);
+                                $ptAgeStr = (!empty($pt['age_years']) && (int)$pt['age_years'] > 0) ? ((int)$pt['age_years'] . ' Y / ' . $pt['gender']) : (string)$pt['gender'];
+                            ?>
+                            <option value="<?= e('P:' . (int)$pt['id']) ?>"
+                                    <?= ($ddiPrePatientId > 0 && (int)$pt['id'] === $ddiPrePatientId) ? 'selected' : '' ?>
+                                    data-name="<?= e($pt['full_name']) ?>"
+                                    data-code="<?= e($pt['patient_code']) ?>"
+                                    data-age="<?= e((!empty($pt['age_years']) && (int)$pt['age_years'] > 0) ? (string)(int)$pt['age_years'] : '') ?>"
+                                    data-gender="<?= e($pt['gender']) ?>"
+                                    data-bg="<?= e($pt['blood_group']) ?>"
+                                    data-bg-label="<?= e(format_blood_group($pt['blood_group'])) ?>"
+                                    data-hosp="<?= (int)($pt['hospital_id'] ?? 0) ?>"
+                                    data-hosp-name="<?= e($pt['hospital_name'] ?: 'Pvt Hospital') ?>"
+                                    data-doctor="<?= e($pt['consultant_name'] ?? '') ?>"
+                                    data-diag="<?= e($pt['diagnosis'] ?? '') ?>"
+                                    data-phone="<?= e($pt['contact_phone'] ?? '') ?>"
+                                    data-due="<?= e(number_format($ptDue, 0)) ?>">
+                                <?= e($pt['full_name']) ?> [<?= e($pt['patient_code']) ?>] &bull; <?= e(format_blood_group($pt['blood_group'])) ?> (<?= e($ptAgeStr) ?>)<?= $pt['hospital_name'] ? ' &bull; ' . e($pt['hospital_name']) : '' ?><?= $pt['contact_phone'] ? ' &bull; ' . e($pt['contact_phone']) : '' ?><?= $ptDue > 0 ? ' &bull; Due: PKR ' . number_format($ptDue, 0) : '' ?>
+                            </option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div id="dbExistingPatPreview" class="mt-2 p-2 rounded border border-success-subtle bg-success-subtle bg-opacity-10 small d-none"></div>
+                </div>
                 <div id="dbNewPatFields" class="row g-2">
                     <div class="col-12">
                         <label class="form-label small fw-semibold">Patient Full Name *</label>
@@ -305,10 +313,10 @@ include __DIR__ . '/../includes/layout_start.php';
                             <div class="col-6 col-md-4">
                                 <label class="form-label small fw-semibold mb-1">Component Issued *</label>
                                 <select name="donors[0][issued_component]" class="form-select form-select-sm d-comp-sel" data-no-search="1" required>
-                                    <option value="WB" data-price="<?= (float)($compRates['WB'] ?? 0) ?>">Whole Blood</option>
+                                    <option value="WB" data-price="<?= (float)($compRates['WB'] ?? 0) ?>" <?= $ddiPreBleedMode === 'wb' ? 'selected' : '' ?>>Whole Blood</option>
                                     <option value="PCV" data-price="<?= (float)($compRates['PRBC'] ?? 0) ?>">PCV</option>
                                     <option value="FFP" data-price="<?= (float)($compRates['FFP'] ?? 0) ?>">FFP</option>
-                                    <option value="PLT" data-price="<?= (float)($compRates['PLT'] ?? 0) ?>" selected>Platelet (PLT)</option>
+                                    <option value="PLT" data-price="<?= (float)($compRates['PLT'] ?? 0) ?>" <?= $ddiPreBleedMode !== 'wb' ? 'selected' : '' ?>>Platelet (PLT)</option>
                                 </select>
                             </div>
                             <div class="col-8 col-md-3">
@@ -447,7 +455,7 @@ include __DIR__ . '/../includes/layout_start.php';
                             if (strcasecmp(trim((string)$hp['hospital_name']), 'Pvt Hospital') === 0 || strcasecmp(trim((string)$hp['hospital_name']), 'Walk-In / Direct Patient Sale') === 0) continue;
                             $hpDueB = (float)($hp['due_balance'] ?? 0);
                         ?>
-                        <option value="<?= (int)$hp['id'] ?>"><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= $hpDueB > 0 ? ' (Due: PKR ' . number_format($hpDueB, 0) . ')' : '' ?></option>
+                        <option value="<?= (int)$hp['id'] ?>" <?= $ddiPreBillPartyId === (int)$hp['id'] ? 'selected' : '' ?>><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= $hpDueB > 0 ? ' (Due: PKR ' . number_format($hpDueB, 0) . ')' : '' ?></option>
                         <?php endforeach; ?>
                     </select>
                     <input type="text" name="custom_bill_party_name" id="dbCustomBillParty" class="form-control form-control-sm mt-1 d-none" placeholder="Enter Party Khata name (e.g. Jinnah B.B)">
@@ -581,9 +589,16 @@ document.addEventListener("DOMContentLoaded", function(){
         exPatPreview.innerHTML = ""
             + "<div class=\"d-flex justify-content-between align-items-center flex-wrap gap-2\">"
             + "<div><i class=\"bi bi-person-check-fill text-success me-1\"></i>Loaded from Patient Khata: <strong>" + escH(name) + "</strong> <small class=\"text-muted\">[" + escH(code) + "]</small> &bull; <span class=\"badge bg-danger\">" + escH(bgLbl) + "</span> <span class=\"text-muted\">(" + escH(ageSex) + ")</span></div>"
-            + "<div>" + (phone ? "<span class=\"text-muted me-2\"><i class=\"bi bi-telephone me-1\"></i>" + escH(phone) + "</span>" : "") + (due !== "0" ? "<span class=\"badge bg-danger-subtle text-danger border border-danger-subtle\">Due: PKR " + escH(due) + "</span>" : "") + "</div>"
+            + "<div class=\"d-flex align-items-center gap-2\">" + (phone ? "<span class=\"text-muted\"><i class=\"bi bi-telephone me-1\"></i>" + escH(phone) + "</span>" : "") + (due !== "0" ? "<span class=\"badge bg-danger-subtle text-danger border border-danger-subtle\">Due: PKR " + escH(due) + "</span>" : "") + "<button type=\"button\" class=\"btn btn-link btn-sm p-0 text-decoration-none\" id=\"dbBtnChangeExistingPat\">Change</button></div>"
             + "</div>";
         exPatPreview.classList.remove("d-none");
+        const chgBtn = document.getElementById("dbBtnChangeExistingPat");
+        const selWrap = document.getElementById("dbExistingPatSelectWrap");
+        if (chgBtn && selWrap) {
+            chgBtn.addEventListener("click", function(){
+                selWrap.classList.toggle("d-none");
+            });
+        }
     }
 
     function syncMode() {
@@ -613,6 +628,11 @@ document.addEventListener("DOMContentLoaded", function(){
     [pmNew, pmEx].forEach(el => el && el.addEventListener("change", syncMode));
     if (exPatSel) exPatSel.addEventListener("change", fillExistingPatientPreview);
     syncMode();
+    if (exPatSel && exPatSel.value) exPatSel.dispatchEvent(new Event("bbms:sync"));
+    const billPartyPreEl = document.getElementById("dbBillParty");
+    if (billPartyPreEl && billPartyPreEl.value && billPartyPreEl.value !== "0") {
+        billPartyPreEl.dispatchEvent(new Event("bbms:sync"));
+    }
 
     if (btnQuickPat) {
         btnQuickPat.addEventListener("click", async function(){

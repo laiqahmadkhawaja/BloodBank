@@ -2563,7 +2563,24 @@ function bbms_load_issue_form_data(): array
         "SELECT p.id, p.patient_code, p.full_name, p.blood_group, p.contact_phone, p.age_years, p.gender,
                 p.hospital_id, COALESCE(h.hospital_name, '') AS hospital_name,
                 COALESCE(p.consultant_name, '') AS consultant_name, COALESCE(p.diagnosis, '') AS diagnosis,
-                COALESCE((SELECT SUM(inv.balance_amount) FROM invoices inv WHERE inv.patient_id = p.id AND inv.is_deleted = 0 AND inv.status IN ('Unpaid','Partially Paid')), 0) AS due_balance
+                COALESCE((SELECT SUM(inv.balance_amount) FROM invoices inv WHERE inv.patient_id = p.id AND inv.is_deleted = 0 AND inv.status IN ('Unpaid','Partially Paid')), 0) AS due_balance,
+                (SELECT COUNT(*) FROM blood_issues bi WHERE (bi.patient_id = p.id OR (p.full_name != '' AND bi.report_patient_name = p.full_name)) AND bi.status != 'Voided') AS tx_count,
+                (SELECT CONCAT(
+                    COALESCE((SELECT GROUP_CONCAT(DISTINCT bc.short_code SEPARATOR '/') FROM blood_issue_items bii INNER JOIN blood_components bc ON bc.id = bii.component_id WHERE bii.issue_id = bi.id), 'WB'),
+                    '|',
+                    IF(COALESCE(bi.transport_details, '') = 'Direct Replacement Bleed', 'Direct Bleed', 'Stock Issue'),
+                    '|',
+                    DATE_FORMAT(bi.issue_datetime, '%d/%m/%Y'),
+                    '|',
+                    COALESCE((SELECT ROUND(inv.total_amount, 0) FROM invoices inv WHERE inv.issue_id = bi.id AND inv.is_deleted = 0 ORDER BY inv.id DESC LIMIT 1), 0),
+                    '|',
+                    COALESCE(NULLIF(bi.report_hospital_name, ''), NULLIF(h2.hospital_name, ''), '')
+                )
+                 FROM blood_issues bi
+                 LEFT JOIN hospitals h2 ON h2.id = bi.hospital_id
+                 WHERE (bi.patient_id = p.id OR (p.full_name != '' AND bi.report_patient_name = p.full_name))
+                   AND bi.status != 'Voided'
+                 ORDER BY bi.issue_datetime DESC, bi.id DESC LIMIT 1) AS last_tx
          FROM patients p
          LEFT JOIN hospitals h ON h.id = p.hospital_id
          WHERE p.is_deleted = 0 AND COALESCE(p.diagnosis, '') != 'Hospital Account'

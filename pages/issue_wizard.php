@@ -118,6 +118,20 @@ foreach ($availableUnits as $au) {
 
 $patientsPayload = [];
 foreach ($patients as $pt) {
+    $ltComp = '';
+    $ltMode = '';
+    $ltDate = '';
+    $ltAmt = 0;
+    $ltHosp = '';
+    if (!empty($pt['last_tx'])) {
+        $parts = explode('|', (string)$pt['last_tx']);
+        $ltComp = (string)($parts[0] ?? '');
+        $ltMode = (string)($parts[1] ?? '');
+        $ltDate = (string)($parts[2] ?? '');
+        $ltAmt = (int)($parts[3] ?? 0);
+        $ltHosp = (string)($parts[4] ?? '');
+    }
+    $effHosp = $ltHosp !== '' ? $ltHosp : (string)($pt['hospital_name'] ?? '');
     $patientsPayload[] = [
         'id' => (int)$pt['id'],
         'code' => (string)$pt['patient_code'],
@@ -127,7 +141,13 @@ foreach ($patients as $pt) {
         'age' => (int)($pt['age_years'] ?? 0),
         'gender' => (string)($pt['gender'] ?? 'Male'),
         'hospital_id' => (int)($pt['hospital_id'] ?? 0),
-        'hospital_name' => (string)($pt['hospital_name'] ?? ''),
+        'hospital_name' => $effHosp,
+        'diagnosis' => (string)($pt['diagnosis'] ?? ''),
+        'tx_count' => (int)($pt['tx_count'] ?? 0),
+        'last_comp' => $ltComp,
+        'last_mode' => $ltMode,
+        'last_date' => $ltDate,
+        'last_amt' => $ltAmt,
         'due' => (float)($pt['due_balance'] ?? 0),
     ];
 }
@@ -291,17 +311,25 @@ include __DIR__ . '/../includes/layout_start.php';
             <div class="col-md-8 iw-prominent-select">
                 <select id="iwRegPtSelect" class="form-select form-select-lg border-2 border-dark fw-semibold" data-searchable="1">
                     <option value="">-- Search &amp; Select Regular Patient --</option>
-                    <?php foreach ($patients as $pt): ?>
+                    <?php foreach ($patientsPayload as $pt):
+                        $hospTxt = ($pt['hospital_name'] !== '' && strcasecmp($pt['hospital_name'], 'PVT Hospital') !== 0 && strcasecmp($pt['hospital_name'], 'Walk-In / Direct Patient Sale') !== 0)
+                            ? $pt['hospital_name'] : ($pt['hospital_name'] ?: '');
+                        $lastTxt = '';
+                        if ($pt['last_date'] !== '') {
+                            $lastTxt = 'Last: ' . ($pt['last_comp'] ?: 'WB') . ' (' . $pt['last_mode'] . ') PKR ' . number_format($pt['last_amt'], 0) . ' [' . $pt['last_date'] . ']';
+                        }
+                    ?>
                     <option value="<?= (int)$pt['id'] ?>">
-                        <?= e($pt['full_name']) ?> (<?= e(format_blood_group($pt['blood_group'])) ?>)<?= !empty($pt['contact_phone']) ? ' — ' . e($pt['contact_phone']) : '' ?><?= (float)$pt['due_balance'] > 0 ? ' [Due: ' . format_money($pt['due_balance']) . ']' : '' ?>
+                        <?= e($pt['name']) ?> (<?= e(format_blood_group($pt['bg'])) ?>)<?= $pt['age'] > 0 ? ' • ' . (int)$pt['age'] . 'Y/' . e($pt['gender']) : '' ?><?= $hospTxt !== '' ? ' — ' . e($hospTxt) : '' ?><?= $lastTxt !== '' ? ' • ' . e($lastTxt) : '' ?><?= $pt['phone'] !== '' ? ' • ' . e($pt['phone']) : '' ?><?= $pt['due'] > 0 ? ' [Due: ' . format_money($pt['due']) . ']' : '' ?>
                     </option>
                     <?php endforeach; ?>
                 </select>
             </div>
             <div class="col-md-4">
-                <button type="button" class="btn btn-blood w-100 fw-semibold" id="iwConfirmRegPt">Continue with Selected Patient &rarr;</button>
+                <button type="button" class="btn btn-blood w-100 fw-semibold" id="iwConfirmRegPt" onclick="if(window.iwProceedRegPt) window.iwProceedRegPt();">Continue with Selected Patient &rarr;</button>
             </div>
         </div>
+        <div id="iwRegPtPreviewCard" class="mt-3 p-3 rounded border border-warning bg-warning-subtle bg-opacity-25 d-none"></div>
     </div>
 </div>
 
@@ -312,22 +340,23 @@ include __DIR__ . '/../includes/layout_start.php';
         <button type="button" class="btn btn-sm btn-outline-secondary" onclick="iwGoStep(1)"><i class="bi bi-arrow-left me-1"></i>Back</button>
     </div>
     <div class="mb-4 iw-prominent-select">
-        <div class="d-flex justify-content-between align-items-center mb-1 flex-wrap gap-2">
-            <label class="form-label fw-bold text-dark mb-0">Select Hospital / Regular Party *</label>
-            <button type="button" class="btn btn-sm btn-primary fw-semibold" id="iwToggleAddPartyBtn">
-                <i class="bi bi-plus-circle me-1"></i>+ Add Party (نئی پارٹی شامل کریں)
-            </button>
-        </div>
-        <div class="d-flex gap-2 align-items-stretch">
-            <div class="flex-grow-1">
+        <label class="form-label fw-bold text-dark mb-1">Select Hospital / Regular Party *</label>
+        <div class="row g-2 align-items-stretch">
+            <div class="col-12 col-md-9">
                 <select id="iwPartySelect" class="form-select form-select-lg border-2 border-dark fw-semibold" data-searchable="1">
                     <option value="">-- Search &amp; Select Party / Hospital --</option>
+                    <option value="__custom__">+ Add New Party (نئی پارٹی شامل کریں)</option>
                     <?php foreach ($hospitals as $hp): ?>
                     <option value="<?= (int)$hp['id'] ?>">
                         <?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= (float)$hp['due_balance'] > 0 ? ' — Due: ' . format_money($hp['due_balance']) : '' ?>
                     </option>
                     <?php endforeach; ?>
                 </select>
+            </div>
+            <div class="col-12 col-md-3">
+                <button type="button" class="btn btn-primary fw-bold w-100 h-100" style="min-height:48px;" id="iwToggleAddPartyBtn">
+                    <i class="bi bi-plus-circle me-1"></i>+ Add Party
+                </button>
             </div>
         </div>
         <div id="iwQuickAddPartyBox" class="mt-2 p-2 rounded border border-primary bg-primary-subtle bg-opacity-10 d-none">
@@ -376,7 +405,7 @@ include __DIR__ . '/../includes/layout_start.php';
     <div class="d-flex justify-content-between align-items-center mb-3">
         <div>
             <h2 class="h5 fw-bold mb-0">Step 3: Issue Mode &amp; Product Type</h2>
-            <div class="small text-muted" id="iwStep3Context"></div>
+            <div class="small text-muted mt-1" id="iwStep3Context"></div>
         </div>
         <button type="button" class="btn btn-sm btn-outline-secondary" id="iwStep3Back"><i class="bi bi-arrow-left me-1"></i>Back</button>
     </div>
@@ -481,14 +510,28 @@ include __DIR__ . '/../includes/layout_start.php';
                                 <?php endforeach; ?>
                             </select>
                         </div>
-                        <div class="col-6 col-md-8" id="iwPtHospWrap">
-                            <label class="form-label small fw-semibold mb-1">Hospital Name (ہسپتال کا نام)</label>
-                            <select name="hospital_id" id="iwPtHospital" class="form-select form-select-sm" data-searchable="1">
-                                <option value="0">Pvt / Walk-in</option>
-                                <?php foreach ($hospitals as $hp): ?>
-                                <option value="<?= (int)$hp['id'] ?>"><?= e($hp['hospital_name']) ?></option>
-                                <?php endforeach; ?>
-                            </select>
+                        <div class="col-12 col-md-8" id="iwPtHospWrap">
+                            <label class="form-label small fw-semibold mb-1">Attending Hospital <span class="text-muted fw-normal">(صرف رپورٹ کے لیے — Just for Report)</span></label>
+                            <div class="d-flex gap-1 align-items-stretch" id="iwPtHospSelectRow">
+                                <div class="flex-grow-1">
+                                    <select name="hospital_id" id="iwPtHospital" class="form-select form-select-sm" data-searchable="1">
+                                        <option value="0">Pvt / Walk-in</option>
+                                        <option value="__custom__">+ Add New Hospital (نیا ہسپتال شامل کریں)</option>
+                                        <?php foreach ($hospitals as $hp): ?>
+                                        <option value="<?= (int)$hp['id'] ?>"><?= e($hp['hospital_name']) ?></option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </div>
+                                <button type="button" class="btn btn-sm btn-outline-primary text-nowrap fw-semibold" id="iwToggleAddHospBtn" title="Add New Hospital">+ Add</button>
+                            </div>
+                            <div id="iwCustomHospWrap" class="mt-1 d-none">
+                                <div class="input-group input-group-sm">
+                                    <input type="text" name="custom_hospital_name" id="iwCustomHospName" class="form-control form-control-sm border-primary" placeholder="Type Hospital Name (e.g. Cheema Hospital)">
+                                    <button type="button" id="iwSaveCustomHospBtn" class="btn btn-primary fw-semibold">+ Save</button>
+                                    <button type="button" id="iwCancelCustomHospBtn" class="btn btn-outline-secondary" title="Cancel"><i class="bi bi-x-lg"></i></button>
+                                </div>
+                                <div id="iwCustomHospErr" class="small text-danger fw-semibold mt-1 d-none"></div>
+                            </div>
                         </div>
                     </div>
                     <details class="mt-2">
@@ -519,17 +562,9 @@ include __DIR__ . '/../includes/layout_start.php';
             <div class="bbms-card p-3 mb-3 border-primary-subtle">
                 <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
                     <span class="fw-bold text-dark"><i class="bi bi-heart-pulse text-danger me-1"></i>Donor Detail (ڈونر اور بیگ کی تفصیل)</span>
-                    <div class="d-flex align-items-center gap-2">
-                        <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2 d-none" id="iwBtnCopyDonorAll" title="Copy Bag #1 Donor Name, Age &amp; Sex to remaining selected bags">
-                            <i class="bi bi-files me-1"></i>Copy #1 &rarr; All
-                        </button>
-                        <div style="width:190px;">
-                            <select name="crossmatch_mode" class="form-select form-select-sm fw-semibold" data-no-search="1">
-                                <option value="compatible">Cross Match Compatible</option>
-                                <option value="without">Without Cross Match</option>
-                            </select>
-                        </div>
-                    </div>
+                    <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2 d-none" id="iwBtnCopyDonorAll" title="Copy Bag #1 Donor Name, Age &amp; Sex to remaining selected bags">
+                        <i class="bi bi-files me-1"></i>Copy #1 &rarr; All
+                    </button>
                 </div>
                 <div id="iwDonorRowsBox" class="small text-muted">Select bag(s) from the left to see / edit Donor &amp; Bag details.</div>
                 <div class="row g-2 mt-2 pt-2 border-top">
@@ -546,13 +581,29 @@ include __DIR__ . '/../includes/layout_start.php';
                         <input type="text" name="receiver_phone" id="iwRecvPhone" class="form-control form-control-sm" placeholder="0300-...">
                     </div>
                 </div>
-                <?php if (!empty($consumables)): ?>
                 <div class="mt-2 pt-2 border-top">
-                    <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 fw-semibold" id="iwToggleConsBtn">
-                        <i class="bi bi-box2-heart text-primary me-1"></i>Consumables Used (Optional)
-                        <span class="badge bg-primary d-none ms-1" id="iwConsBadge">0</span>
-                    </button>
-                    <div class="row g-2 mt-1 d-none" id="iwConsBox">
+                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+                        <div>
+                            <?php if (!empty($consumables)): ?>
+                            <button type="button" class="btn btn-sm btn-outline-secondary py-1 px-2 fw-semibold" id="iwToggleConsBtn">
+                                <i class="bi bi-box2-heart text-primary me-1"></i>Consumables Used (Optional)
+                                <span class="badge bg-primary d-none ms-1" id="iwConsBadge">0</span>
+                            </button>
+                            <?php endif; ?>
+                        </div>
+                        <div class="btn-group btn-group-sm" role="group">
+                            <input type="radio" class="btn-check" name="crossmatch_mode" id="iwXmCompat" value="compatible" checked>
+                            <label class="btn btn-sm btn-outline-success fw-semibold" for="iwXmCompat">
+                                <i class="bi bi-check2-circle me-1"></i>Cross Match Compatible
+                            </label>
+                            <input type="radio" class="btn-check" name="crossmatch_mode" id="iwXmWithout" value="without">
+                            <label class="btn btn-sm btn-outline-warning fw-semibold text-dark" for="iwXmWithout">
+                                <i class="bi bi-exclamation-circle me-1"></i>Without Cross Match
+                            </label>
+                        </div>
+                    </div>
+                    <?php if (!empty($consumables)): ?>
+                    <div class="row g-2 mt-2 d-none" id="iwConsBox">
                         <?php foreach ($consumables as $ci):
                             $cId = (int)$ci['id'];
                             $cQty = (int)$ci['quantity'];
@@ -565,8 +616,8 @@ include __DIR__ . '/../includes/layout_start.php';
                         </div>
                         <?php endforeach; ?>
                     </div>
+                    <?php endif; ?>
                 </div>
-                <?php endif; ?>
             </div>
 
             <div class="alert alert-danger py-2 px-3 small fw-semibold d-none mb-2" id="iwCompatWarn"></div>
@@ -579,8 +630,8 @@ include __DIR__ . '/../includes/layout_start.php';
                         <div class="fw-bold fs-5 text-primary" id="iwSelCount">0</div>
                     </div>
                     <div class="col-6">
-                        <label class="form-label small fw-semibold mb-1">Net / Bill Total (PKR)</label>
-                        <input type="number" step="0.01" min="0" name="custom_total_amount" id="iwBillTotal" class="form-control form-control-sm fw-bold text-end" value="0.00">
+                        <label class="form-label small fw-semibold mb-1">Net / Bill Total (PKR) *</label>
+                        <input type="number" step="0.01" min="0" name="custom_total_amount" id="iwBillTotal" class="form-control form-control-sm fw-bold text-end" value="" placeholder="Enter Amount" required>
                     </div>
                     <div class="col-4">
                         <label class="form-label small fw-semibold mb-1">Discount</label>
@@ -599,7 +650,7 @@ include __DIR__ . '/../includes/layout_start.php';
                     </div>
                     <div class="col-4">
                         <label class="form-label small fw-semibold mb-1">Paid Amount</label>
-                        <input type="number" step="0.01" min="0" name="paid_amount" id="iwPaid" class="form-control form-control-sm fw-bold" value="0">
+                        <input type="number" step="0.01" min="0" name="paid_amount" id="iwPaid" class="form-control form-control-sm fw-bold" value="" placeholder="0">
                     </div>
                     <div class="col-4">
                         <label class="form-label small fw-semibold mb-1">Due / Balance</label>
@@ -651,7 +702,8 @@ include __DIR__ . '/../includes/layout_start.php';
         partyId: 0,
         compMode: 'wb', // 'wb' | 'comp'
         selectedUnits: new Set(),
-        paidEdited: false
+        paidEdited: false,
+        totalEdited: false
     };
 
     const $ = (id) => document.getElementById(id);
@@ -683,17 +735,34 @@ include __DIR__ . '/../includes/layout_start.php';
             setupStep4();
             $('iwStep4Form').classList.remove('d-none');
         }
+        try {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        } catch (err) {
+            window.scrollTo(0, 0);
+        }
     };
 
+    document.querySelectorAll('.iw-step-pill').forEach((el) => {
+        el.style.cursor = 'pointer';
+        el.addEventListener('click', () => {
+            const g = parseInt(el.dataset.goto || '0', 10);
+            if (g > 0 && g < state.step) window.iwGoStep(g);
+        });
+    });
+
     function updateStep3Context() {
+        const ctxEl = $('iwStep3Context');
+        if (!ctxEl) return;
         if (state.flow === 'open' && state.subFlow === 'new_pt') {
-            $('iwStep3Context').textContent = 'Open PT → New PT';
+            ctxEl.innerHTML = '<span class="badge bg-danger me-1">Open PT</span> <strong>New Patient</strong>';
         } else if (state.flow === 'open' && state.subFlow === 'reg_pt') {
             const pt = PATIENTS.find((p) => p.id === state.patientId);
-            $('iwStep3Context').textContent = 'Open PT → Regular PT: ' + (pt ? pt.name : '');
+            ctxEl.innerHTML = pt
+                ? ('<span class="badge bg-warning text-dark me-1">Regular PT</span> <strong>' + escHtml(pt.name) + '</strong> <span class="badge bg-danger">' + escHtml(fmtBg(pt.bg)) + '</span>' + (pt.hospital_name ? ' &bull; ' + escHtml(pt.hospital_name) : ''))
+                : 'Open PT → Regular PT';
         } else if (state.flow === 'party') {
             const hp = HOSPITALS.find((h) => h.id === state.partyId);
-            $('iwStep3Context').textContent = 'Party Sale (' + (hp ? hp.name : '') + ') → New PT';
+            ctxEl.innerHTML = '<span class="badge bg-primary me-1">Party Sale</span> <strong>' + escHtml(hp ? hp.name : '') + '</strong> → New PT';
         }
     }
 
@@ -719,40 +788,110 @@ include __DIR__ . '/../includes/layout_start.php';
     });
 
     $('iwOpenRegPt').addEventListener('click', () => {
-        $('iwRegPtPickerBox').classList.remove('d-none');
+        const box = $('iwRegPtPickerBox');
+        box.classList.remove('d-none');
+        try {
+            box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        } catch (err) {}
     });
 
-    $('iwConfirmRegPt').addEventListener('click', () => {
+    function buildPtInfoHtml(pt, includeProceedBtn) {
+        if (!pt) return '';
+        const ageSex = (pt.age > 0 ? pt.age + 'Y / ' : '') + (pt.gender || '');
+        const lastLine = pt.last_date
+            ? '<span class="badge bg-info-subtle text-dark border ms-1">Last: ' + escHtml(pt.last_comp || 'WB') + ' &bull; ' + escHtml(pt.last_mode) + ' &bull; PKR ' + Number(pt.last_amt || 0).toLocaleString() + ' (' + escHtml(pt.last_date) + ')</span>'
+            : '<span class="text-muted ms-1">No previous issue record</span>';
+        const btnHtml = includeProceedBtn
+            ? '<div class="mt-2 pt-2 border-top border-warning-subtle"><button type="button" class="btn btn-blood btn-sm w-100 fw-semibold" onclick="if(window.iwProceedRegPt) window.iwProceedRegPt();">Proceed with ' + escHtml(pt.name) + ' &rarr;</button></div>'
+            : '';
+        return '<div class="d-flex justify-content-between align-items-start flex-wrap gap-2">'
+            + '<div>'
+            + '<div class="fw-bold text-dark fs-6">' + escHtml(pt.name)
+            + ' <span class="badge bg-danger ms-1">' + escHtml(fmtBg(pt.bg)) + '</span>'
+            + (ageSex ? ' <span class="badge bg-light text-dark border ms-1">' + escHtml(ageSex) + '</span>' : '')
+            + (pt.tx_count > 0 ? ' <span class="badge bg-secondary ms-1">' + pt.tx_count + ' Visit(s)</span>' : '')
+            + '</div>'
+            + '<div class="small text-dark mt-1">'
+            + (pt.hospital_name ? '<i class="bi bi-hospital me-1 text-primary"></i><strong>Hospital:</strong> ' + escHtml(pt.hospital_name) : '')
+            + (pt.phone ? ' &bull; <i class="bi bi-telephone me-1"></i>' + escHtml(pt.phone) : '')
+            + (pt.diagnosis && pt.diagnosis !== 'Blood Transfusion' ? ' &bull; <strong>Note:</strong> ' + escHtml(pt.diagnosis) : '')
+            + '</div>'
+            + '<div class="small mt-1">' + lastLine + '</div>'
+            + '</div>'
+            + (pt.due > 0 ? '<div class="text-end"><span class="badge bg-danger">Due: PKR ' + pt.due.toFixed(2) + '</span></div>' : '')
+            + '</div>'
+            + btnHtml;
+    }
+
+    $('iwRegPtSelect').addEventListener('change', () => {
         const pid = parseInt($('iwRegPtSelect').value || '0', 10);
+        const pt = PATIENTS.find((p) => p.id === pid);
+        const card = $('iwRegPtPreviewCard');
+        if (card) {
+            if (pt) {
+                card.innerHTML = buildPtInfoHtml(pt, true);
+                card.classList.remove('d-none');
+            } else {
+                card.innerHTML = '';
+                card.classList.add('d-none');
+            }
+        }
+    });
+
+    window.iwProceedRegPt = function () {
+        const pid = parseInt(($('iwRegPtSelect') ? $('iwRegPtSelect').value : '') || '0', 10);
         if (!pid) {
             alert('Please select a Regular Patient first.');
             return;
         }
+        state.flow = 'open';
         state.subFlow = 'reg_pt';
         state.patientId = pid;
         iwGoStep(3);
+    };
+
+    $('iwConfirmRegPt').addEventListener('click', () => {
+        window.iwProceedRegPt();
     });
 
+    const addBox = $('iwQuickAddPartyBox');
+    const errBox = $('iwQuickAddPartyErr');
+    const showAddBox = (open) => {
+        if (!addBox) return;
+        addBox.classList.toggle('d-none', !open);
+        if (errBox) {
+            errBox.classList.add('d-none');
+            errBox.textContent = '';
+        }
+        if (open && $('iwNewPartyName')) {
+            $('iwNewPartyName').focus();
+        }
+    };
+
     $('iwPartySelect').addEventListener('change', () => {
-        const hid = parseInt($('iwPartySelect').value || '0', 10);
+        const rawVal = $('iwPartySelect').value || '';
+        if (rawVal === '__custom__') {
+            state.partyId = 0;
+            $('iwPartyDueInfo').textContent = '';
+            showAddBox(true);
+            return;
+        }
+        showAddBox(false);
+        const hid = parseInt(rawVal || '0', 10);
         state.partyId = hid;
         const hp = HOSPITALS.find((h) => h.id === hid);
         $('iwPartyDueInfo').textContent = hp ? ('Selected: ' + hp.name + (hp.due > 0 ? ' | Current Due: PKR ' + hp.due.toFixed(2) : '')) : '';
     });
 
     if ($('iwToggleAddPartyBtn')) {
-        const addBox = $('iwQuickAddPartyBox');
-        const errBox = $('iwQuickAddPartyErr');
-        const showAddBox = (open) => {
-            addBox.classList.toggle('d-none', !open);
-            errBox.classList.add('d-none');
-            errBox.textContent = '';
-            if (open) {
-                $('iwNewPartyName').focus();
-            }
-        };
         $('iwToggleAddPartyBtn').addEventListener('click', () => showAddBox(addBox.classList.contains('d-none')));
-        $('iwCancelNewPartyBtn').addEventListener('click', () => showAddBox(false));
+        $('iwCancelNewPartyBtn').addEventListener('click', () => {
+            if ($('iwPartySelect').value === '__custom__') {
+                $('iwPartySelect').value = '';
+                $('iwPartySelect').dispatchEvent(new Event('bbms:sync'));
+            }
+            showAddBox(false);
+        });
         $('iwSaveNewPartyBtn').addEventListener('click', async () => {
             const name = ($('iwNewPartyName').value || '').trim();
             const phone = ($('iwNewPartyPhone').value || '').trim();
@@ -831,10 +970,16 @@ include __DIR__ . '/../includes/layout_start.php';
     $('iwStockWb').addEventListener('click', () => { state.compMode = 'wb'; iwGoStep(4); });
     $('iwStockComp').addEventListener('click', () => { state.compMode = 'comp'; iwGoStep(4); });
 
-    function goDirectBleed() {
+    function goDirectBleed(bleedMode) {
         const params = new URLSearchParams();
-        if (state.flow === 'party' && state.partyId > 0) params.set('hospital_id', String(state.partyId));
+        params.set('from_wizard', '1');
+        if (bleedMode) params.set('bleed_mode', bleedMode);
+        if (state.flow === 'party' && state.partyId > 0) {
+            params.set('bill_party_hospital_id', String(state.partyId));
+        }
         if (state.flow === 'open' && state.subFlow === 'reg_pt' && state.patientId > 0) {
+            params.set('mode', 'existing');
+            params.set('patient_id', String(state.patientId));
             const pt = PATIENTS.find((p) => p.id === state.patientId);
             if (pt) {
                 params.set('pt_name', pt.name);
@@ -846,13 +991,16 @@ include __DIR__ . '/../includes/layout_start.php';
         }
         window.location.href = DIRECT_BLEED_URL + (params.toString() ? ('?' + params.toString()) : '');
     }
-    $('iwBleedWb').addEventListener('click', goDirectBleed);
-    $('iwBleedComp').addEventListener('click', goDirectBleed);
+    $('iwBleedWb').addEventListener('click', () => goDirectBleed('wb'));
+    $('iwBleedComp').addEventListener('click', () => goDirectBleed('comp'));
 
     function setupStep4() {
         state.selectedUnits.clear();
         state.paidEdited = false;
-        $('iwBagFilterLabel').textContent = state.compMode === 'wb' ? 'Whole Blood (WB)' : 'Components (PCV/FFP/PLT)';
+        state.totalEdited = false;
+        $('iwBillTotal').value = '';
+        $('iwPaid').value = '';
+        $('iwBagFilterLabel').textContent = state.compMode === 'wb' ? 'Whole Blood (WB / PCV)' : 'Components (PCV/FFP/PLT)';
 
         if (state.flow === 'open' && state.subFlow === 'reg_pt') {
             const pt = PATIENTS.find((p) => p.id === state.patientId);
@@ -862,10 +1010,7 @@ include __DIR__ . '/../includes/layout_start.php';
             $('iwNewPtFields').classList.add('d-none');
             $('iwPtName').required = false;
             $('iwRegPtSummary').classList.remove('d-none');
-            $('iwRegPtSummary').innerHTML = pt
-                ? '<div class="fw-bold text-dark">' + pt.name + ' <span class="badge bg-danger ms-1">' + pt.bg + '</span></div>'
-                  + '<div class="small text-muted">' + (pt.phone || '') + (pt.due > 0 ? ' • Current Due: <strong class="text-danger">PKR ' + pt.due.toFixed(2) + '</strong>' : '') + '</div>'
-                : '';
+            $('iwRegPtSummary').innerHTML = buildPtInfoHtml(pt);
             $('iwBillPartyBanner').classList.add('d-none');
             $('iwContextBadge').textContent = 'Regular PT (Patient Khata)';
         } else if (state.flow === 'party') {
@@ -1157,13 +1302,9 @@ include __DIR__ . '/../includes/layout_start.php';
             box.appendChild(card);
         });
         $('iwSelCount').textContent = String(count);
-        $('iwBillTotal').value = total.toFixed(2);
         const payMethod = ($('iwPayMethod') ? $('iwPayMethod').value : 'Cash').toLowerCase();
         if (payMethod.includes('due')) {
-            $('iwPaid').value = '0.00';
-        } else if (!state.paidEdited) {
-            const disc = parseFloat($('iwDiscount').value || '0') || 0;
-            $('iwPaid').value = Math.max(0, total - disc).toFixed(2);
+            $('iwPaid').value = '0';
         }
         updateDue();
         checkCompat();
@@ -1202,6 +1343,83 @@ include __DIR__ . '/../includes/layout_start.php';
         $('iwPtBg').addEventListener('change', checkCompat);
     }
 
+    if ($('iwPtHospital') && $('iwCustomHospWrap')) {
+        const chWrap = $('iwCustomHospWrap');
+        const chErr = $('iwCustomHospErr');
+        const showCh = (open) => {
+            chWrap.classList.toggle('d-none', !open);
+            if (chErr) { chErr.classList.add('d-none'); chErr.textContent = ''; }
+            if (open && $('iwCustomHospName')) $('iwCustomHospName').focus();
+        };
+        $('iwPtHospital').addEventListener('change', () => {
+            if ($('iwPtHospital').value === '__custom__') {
+                showCh(true);
+            } else {
+                if ($('iwCustomHospName')) $('iwCustomHospName').value = '';
+                showCh(false);
+            }
+        });
+        if ($('iwToggleAddHospBtn')) {
+            $('iwToggleAddHospBtn').addEventListener('click', () => showCh(chWrap.classList.contains('d-none')));
+        }
+        if ($('iwCancelCustomHospBtn')) {
+            $('iwCancelCustomHospBtn').addEventListener('click', () => {
+                if ($('iwCustomHospName')) $('iwCustomHospName').value = '';
+                if ($('iwPtHospital').value === '__custom__') {
+                    $('iwPtHospital').value = '0';
+                    $('iwPtHospital').dispatchEvent(new Event('bbms:sync'));
+                }
+                showCh(false);
+            });
+        }
+        if ($('iwSaveCustomHospBtn')) {
+            $('iwSaveCustomHospBtn').addEventListener('click', async () => {
+                const name = ($('iwCustomHospName').value || '').trim();
+                if (!name) {
+                    if (chErr) { chErr.textContent = 'Hospital Name likhein.'; chErr.classList.remove('d-none'); }
+                    $('iwCustomHospName').focus();
+                    return;
+                }
+                const btn = $('iwSaveCustomHospBtn');
+                btn.disabled = true;
+                if (chErr) chErr.classList.add('d-none');
+                try {
+                    const fd = new FormData();
+                    fd.append('csrf_token', CSRF_TOKEN);
+                    fd.append('action', 'quick_add_hospital');
+                    fd.append('hospital_name', name);
+                    const resp = await fetch(window.location.pathname, { method: 'POST', body: fd });
+                    const data = await resp.json();
+                    if (!resp.ok || !data.ok) {
+                        throw new Error(data.error || 'Could not add hospital.');
+                    }
+                    const newId = Number(data.id);
+                    if (!HOSPITALS.find((h) => h.id === newId)) {
+                        const hpObj = { id: newId, code: data.hospital_code || '', name: data.hospital_name || name, phone: data.phone || '', due: 0 };
+                        HOSPITALS.push(hpObj);
+                        const o1 = document.createElement('option');
+                        o1.value = String(newId);
+                        o1.textContent = hpObj.name + (hpObj.code ? ' [' + hpObj.code + ']' : '');
+                        $('iwPartySelect').appendChild(o1);
+                        const o2 = document.createElement('option');
+                        o2.value = String(newId);
+                        o2.textContent = hpObj.name;
+                        $('iwPtHospital').appendChild(o2);
+                    }
+                    $('iwCustomHospName').value = '';
+                    $('iwPtHospital').value = String(newId);
+                    $('iwPtHospital').dispatchEvent(new Event('change', { bubbles: true }));
+                    $('iwPtHospital').dispatchEvent(new Event('bbms:sync'));
+                    showCh(false);
+                } catch (ex) {
+                    if (chErr) { chErr.textContent = ex.message || 'Error saving hospital.'; chErr.classList.remove('d-none'); }
+                } finally {
+                    btn.disabled = false;
+                }
+            });
+        }
+    }
+
     function updateDue() {
         const total = parseFloat($('iwBillTotal').value || '0') || 0;
         const disc = parseFloat($('iwDiscount').value || '0') || 0;
@@ -1213,13 +1431,19 @@ include __DIR__ . '/../includes/layout_start.php';
     $('iwBagSearch').addEventListener('input', renderBagList);
     $('iwBagBgFilter').addEventListener('change', renderBagList);
     $('iwBillTotal').addEventListener('input', () => {
+        state.totalEdited = true;
         const pm = ($('iwPayMethod') ? $('iwPayMethod').value : 'Cash').toLowerCase();
         if (pm.includes('due')) {
-            $('iwPaid').value = '0.00';
+            $('iwPaid').value = '0';
         } else if (!state.paidEdited) {
-            const total = parseFloat($('iwBillTotal').value || '0') || 0;
-            const disc = parseFloat($('iwDiscount').value || '0') || 0;
-            $('iwPaid').value = Math.max(0, total - disc).toFixed(2);
+            const rawT = $('iwBillTotal').value;
+            if (rawT === '') {
+                $('iwPaid').value = '';
+            } else {
+                const total = parseFloat(rawT || '0') || 0;
+                const disc = parseFloat($('iwDiscount').value || '0') || 0;
+                $('iwPaid').value = String(Math.max(0, total - disc));
+            }
         }
         updateDue();
     });
@@ -1228,11 +1452,14 @@ include __DIR__ . '/../includes/layout_start.php';
             const pm = ($('iwPayMethod').value || '').toLowerCase();
             if (pm.includes('due')) {
                 state.paidEdited = false;
-                $('iwPaid').value = '0.00';
+                $('iwPaid').value = '0';
             } else if (!state.paidEdited) {
-                const total = parseFloat($('iwBillTotal').value || '0') || 0;
-                const disc = parseFloat($('iwDiscount').value || '0') || 0;
-                $('iwPaid').value = Math.max(0, total - disc).toFixed(2);
+                const rawT = $('iwBillTotal').value;
+                if (rawT !== '') {
+                    const total = parseFloat(rawT || '0') || 0;
+                    const disc = parseFloat($('iwDiscount').value || '0') || 0;
+                    $('iwPaid').value = String(Math.max(0, total - disc));
+                }
             }
             updateDue();
         });
