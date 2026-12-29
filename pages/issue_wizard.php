@@ -63,6 +63,8 @@ foreach ($availableUnits as $au) {
         'is_wb' => $isWb,
         'price' => (float)$au['_price'],
         'donor_name' => (string)$au['_donor_name'],
+        'donor_age' => (string)($au['_donor_age'] ?? ''),
+        'donor_sex' => (string)($au['_donor_sex'] ?? 'Male'),
         'source' => (string)$au['_source'],
         'exp' => format_date((string)$au['expiry_date']),
         'coll' => format_date((string)$au['collection_datetime']),
@@ -158,6 +160,17 @@ include __DIR__ . '/../includes/layout_start.php';
     border-color: #b91c1c;
     background: #fef2f2;
 }
+.iw-prominent-select .form-select,
+.iw-prominent-select .form-control,
+.iw-prominent-select .ss-btn,
+.iw-prominent-select .bbms-ss-btn {
+    border: 2px solid #1e293b !important;
+    font-size: 1.05rem !important;
+    font-weight: 600 !important;
+    min-height: 48px !important;
+    background-color: #fff !important;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08) !important;
+}
 </style>
 
 <!-- Guided Breadcrumb Bar -->
@@ -230,8 +243,8 @@ include __DIR__ . '/../includes/layout_start.php';
     <div id="iwRegPtPickerBox" class="mt-4 pt-3 border-top d-none">
         <label class="form-label fw-bold text-dark">Select Regular Patient (مریض کھاتہ سے منتخب کریں) *</label>
         <div class="row g-2 align-items-center">
-            <div class="col-md-8">
-                <select id="iwRegPtSelect" class="form-select" data-searchable="1">
+            <div class="col-md-8 iw-prominent-select">
+                <select id="iwRegPtSelect" class="form-select form-select-lg border-2 border-dark fw-semibold" data-searchable="1">
                     <option value="">-- Search &amp; Select Regular Patient --</option>
                     <?php foreach ($patients as $pt): ?>
                     <option value="<?= (int)$pt['id'] ?>">
@@ -253,9 +266,9 @@ include __DIR__ . '/../includes/layout_start.php';
         <h2 class="h5 fw-bold mb-0">Step 2: Party Sale — Select Party (پارٹی منتخب کریں)</h2>
         <button type="button" class="btn btn-sm btn-outline-secondary" onclick="iwGoStep(1)"><i class="bi bi-arrow-left me-1"></i>Back</button>
     </div>
-    <div class="mb-4">
+    <div class="mb-4 iw-prominent-select">
         <label class="form-label fw-bold text-dark">Select Hospital / Regular Party *</label>
-        <select id="iwPartySelect" class="form-select" data-searchable="1">
+        <select id="iwPartySelect" class="form-select form-select-lg border-2 border-dark fw-semibold" data-searchable="1">
             <option value="">-- Search &amp; Select Party / Hospital --</option>
             <?php foreach ($hospitals as $hp): ?>
             <option value="<?= (int)$hp['id'] ?>">
@@ -398,7 +411,7 @@ include __DIR__ . '/../includes/layout_start.php';
                             </select>
                         </div>
                         <div class="col-6 col-md-8" id="iwPtHospWrap">
-                            <label class="form-label small fw-semibold mb-1">Admitted Hospital (صرف رپورٹ کے لیے)</label>
+                            <label class="form-label small fw-semibold mb-1">Hospital Name (ہسپتال کا نام)</label>
                             <select name="hospital_id" id="iwPtHospital" class="form-select form-select-sm" data-searchable="1">
                                 <option value="0">Pvt / Walk-in</option>
                                 <?php foreach ($hospitals as $hp): ?>
@@ -441,9 +454,12 @@ include __DIR__ . '/../includes/layout_start.php';
                     </div>
                     <div class="col-4">
                         <label class="form-label small fw-semibold mb-1">Payment Method</label>
-                        <select name="payment_method" class="form-select form-select-sm">
-                            <?php foreach ($paymentMethods as $pm): ?>
-                            <option value="<?= e($pm) ?>"><?= e($pm) ?></option>
+                        <select name="payment_method" id="iwPayMethod" class="form-select form-select-sm">
+                            <?php foreach ($paymentMethods as $pm):
+                                $pmLabel = is_array($pm) ? (string)($pm['item_label'] ?? '') : (string)$pm;
+                                $pmText = (strcasecmp($pmLabel, 'Due') === 0) ? 'Due — Receivable' : $pmLabel;
+                            ?>
+                            <option value="<?= e($pmLabel) ?>"><?= e($pmText) ?></option>
                             <?php endforeach; ?>
                         </select>
                     </div>
@@ -782,6 +798,8 @@ include __DIR__ . '/../includes/layout_start.php';
             count++;
             total += u.price;
             const dName = (u.donor_name || u.source || 'Blood Bank Stock').replace(/"/g, '&quot;');
+            const dAge = (u.donor_age || '').replace(/"/g, '&quot;');
+            const dSex = u.donor_sex || 'Male';
             const dBg = u.bg.replace(/"/g, '&quot;');
             const dComp = u.comp.replace(/"/g, '&quot;');
             const dBag = u.bag_no.replace(/"/g, '&quot;');
@@ -791,11 +809,19 @@ include __DIR__ . '/../includes/layout_start.php';
                 + '<div class="row g-2">'
                 + '<div class="col-6"><label class="form-label mb-0" style="font-size:0.72rem;">Donor Name *</label>'
                 + '<input type="text" name="donor_name_override[' + u.id + ']" class="form-control form-control-sm" value="' + dName + '" required></div>'
-                + '<div class="col-3"><label class="form-label mb-0" style="font-size:0.72rem;">Blood Group *</label>'
+                + '<div class="col-3"><label class="form-label mb-0" style="font-size:0.72rem;">Age</label>'
+                + '<input type="number" name="donor_age_override[' + u.id + ']" class="form-control form-control-sm" value="' + dAge + '" min="16" max="80"></div>'
+                + '<div class="col-3"><label class="form-label mb-0" style="font-size:0.72rem;">Sex</label>'
+                + '<select name="donor_sex_override[' + u.id + ']" class="form-select form-select-sm">'
+                + '<option value="Male"' + (dSex === 'Male' ? ' selected' : '') + '>Male</option>'
+                + '<option value="Female"' + (dSex === 'Female' ? ' selected' : '') + '>Female</option>'
+                + '<option value="Other"' + (dSex === 'Other' ? ' selected' : '') + '>Other</option>'
+                + '</select></div>'
+                + '<div class="col-4"><label class="form-label mb-0" style="font-size:0.72rem;">Blood Group *</label>'
                 + '<input type="text" name="donor_bg_override[' + u.id + ']" class="form-control form-control-sm" value="' + dBg + '" required></div>'
-                + '<div class="col-3"><label class="form-label mb-0" style="font-size:0.72rem;">Type *</label>'
+                + '<div class="col-4"><label class="form-label mb-0" style="font-size:0.72rem;">Type *</label>'
                 + '<input type="text" name="component_override[' + u.id + ']" class="form-control form-control-sm" value="' + dComp + '" required></div>'
-                + '<div class="col-6"><label class="form-label mb-0" style="font-size:0.72rem;">Blood Bag # *</label>'
+                + '<div class="col-4"><label class="form-label mb-0" style="font-size:0.72rem;">Blood Bag # *</label>'
                 + '<input type="text" name="bag_no_override[' + u.id + ']" class="form-control form-control-sm" value="' + dBag + '" required></div>'
                 + '</div></div>'
             );

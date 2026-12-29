@@ -64,6 +64,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             set_flash('danger', $e->getMessage());
         }
         redirect($dashBack);
+    } elseif ($postAction === 'reverse_consumable_movement') {
+        require_any_perm(['inventory.create', 'inventory.view', 'dashboard.view']);
+        $movId = (int)($_POST['movement_id'] ?? 0);
+        if ($movId > 0) {
+            db_begin();
+            try {
+                $mv = db_fetch_one("SELECT * FROM consumable_movements WHERE id = ? FOR UPDATE", [$movId], 'i');
+                if (!$mv) {
+                    throw new RuntimeException('Consumable movement not found or already reversed.');
+                }
+                $cid = (int)$mv['consumable_id'];
+                $delta = (int)$mv['qty_change'];
+                $ci = db_fetch_one("SELECT id, item_name, quantity FROM consumable_items WHERE id = ? FOR UPDATE", [$cid], 'i');
+                if ($ci) {
+                    $restoredQty = max(0, (int)$ci['quantity'] - $delta);
+                    db_exec("UPDATE consumable_items SET quantity = ? WHERE id = ?", [$restoredQty, $cid], 'ii');
+                }
+                db_exec("DELETE FROM consumable_movements WHERE id = ?", [$movId], 'i');
+                audit_log('CONSUMABLE_MOVEMENT_REVERSED', 'inventory', $cid, (string)($ci['item_name'] ?? 'Consumable'), ['qty_change' => $delta], ['reversed_movement_id' => $movId]);
+                db_commit();
+                set_flash('success', 'Consumable entry reversed & deleted; stock quantity restored.');
+            } catch (Throwable $e) {
+                db_rollback();
+                set_flash('danger', $e->getMessage());
+            }
+        }
+        redirect($dashBack);
     } elseif ($postAction === 'add_daily_expense') {
         require_any_perm(['reports.view', 'finance.create', 'issues.view']);
         try {
@@ -769,6 +796,16 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                 'row' => $pyRow,
             ];
         }
+        foreach (($dailyProgress['consumable_movements'] ?? []) as $cmRow) {
+            $ts = (int)strtotime((string)$cmRow['created_at']);
+            $activityTimeline[] = [
+                'sort_ts' => $ts,
+                'sort_seq' => 600000 + (int)$cmRow['id'],
+                'kind' => 'consumable',
+                'is_sep' => false,
+                'row' => $cmRow,
+            ];
+        }
         usort($activityTimeline, static function (array $a, array $b): int {
             $c = $a['sort_ts'] <=> $b['sort_ts'];
             return $c !== 0 ? $c : ($a['sort_seq'] <=> $b['sort_seq']);
@@ -1017,7 +1054,7 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                         <td class="text-center border-start text-muted small bbms-no-print">—</td>
                         <td class="small text-muted text-nowrap"><?= e($py['staff_name'] ?? '—') ?></td>
                     </tr>
-                    <?php else:
+                    <?php elseif ($act['kind'] === 'sep_order'):
                             $sp = $act['row'];
                             $spIssId = (int)($sp['issue_id'] ?? 0);
                             $spMeta = $spIssId > 0 ? ($dashSepIssueMeta[$spIssId] ?? null) : null;
@@ -1058,6 +1095,43 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                         </td>
                         <td class="text-center border-start text-muted small bbms-no-print">—</td>
                         <td class="small text-muted text-nowrap"><?= e($sp['operator_name'] ?? $sp['staff_name'] ?? '—') ?></td>
+                    </tr>
+                    <?php elseif ($act['kind'] === 'consumable'):
+                            $cm = $act['row'];
+                            $cmQty = (int)($cm['qty_change'] ?? 0);
+                            $cmSign = $cmQty > 0 ? '+' : '';
+                            $cmUnit = trim((string)($cm['unit_label'] ?? 'Bags')) ?: 'Bags';
+                            $cmCat = ($cmQty > 0) ? 'in' : 'out';
+                            $searchStr = strtolower('consumable ' . ($cm['item_name'] ?? '') . ' ' . ($cm['movement_type'] ?? '') . ' ' . ($cm['notes'] ?? '') . ' ' . date('h:i A', $ts));
+                    ?>
+                    <tr class="dash-act-row" data-act-cat="<?= e($cmCat) ?>" data-search="<?= e($searchStr) ?>">
+                        <td class="text-muted fw-semibold dash-row-num"><?= $actSerial ?></td>
+                        <td class="text-nowrap" data-sort-val="<?= $ts ?>"><?= e(date('h:i A', $ts)) ?></td>
+                        <td data-sort-val="Consumable"><span class="badge bg-secondary text-white fw-bold px-2 py-2" style="font-size:0.82rem;">Consumable</span></td>
+                        <td data-sort-val="<?= e(strtolower((string)($cm['item_name'] ?? ''))) ?>">
+                            <div class="fw-semibold"><?= e($cm['item_name'] ?? 'Consumable') ?></div>
+                            <?php if (!empty($cm['notes'])): ?><small class="text-muted"><?= e($cm['notes']) ?></small><?php endif; ?>
+                        </td>
+                        <td><?= $cmSign . $cmQty ?> <?= e($cmUnit) ?> <small class="text-muted">(After: <?= (int)($cm['qty_after'] ?? 0) ?>)</small></td>
+                        <td class="text-center bbms-no-print">
+                            <a href="<?= e(url('pages/consumables.php')) ?>" class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:0.72rem;"><i class="bi bi-box2-heart me-1"></i>Items</a>
+                        </td>
+                        <td class="text-end fw-semibold text-muted"><?= e($cm['movement_type'] ?? 'Used') ?></td>
+                        <td class="text-center border-start bbms-no-print">
+                            <?php if ($dashCanMutateRow && has_any_perm(['inventory.create', 'inventory.view', 'dashboard.view'])): ?>
+                            <form method="post" class="d-inline" onsubmit="return confirm('Reverse &amp; delete this consumable entry? Stock quantity will be restored.');">
+                                <?= csrf_field() ?>
+                                <input type="hidden" name="action" value="reverse_consumable_movement">
+                                <input type="hidden" name="movement_id" value="<?= (int)$cm['id'] ?>">
+                                <input type="hidden" name="progress_date" value="<?= e($progressDate) ?>">
+                                <input type="hidden" name="prog_scope" value="<?= e($progScope) ?>">
+                                <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-1 text-nowrap" style="font-size:0.72rem;"><i class="bi bi-arrow-counterclockwise me-1"></i>Reverse</button>
+                            </form>
+                            <?php else: ?>
+                            <span class="text-muted small">—</span>
+                            <?php endif; ?>
+                        </td>
+                        <td class="small text-muted text-nowrap"><?= e($cm['staff_name'] ?? '—') ?></td>
                     </tr>
                     <?php endif; endforeach;
                     if (empty($activityTimeline)): ?>

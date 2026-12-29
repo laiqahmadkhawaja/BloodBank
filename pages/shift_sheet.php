@@ -16,7 +16,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'close
         $handoverTo = trim((string)($_POST['handover_to'] ?? ''));
         $notes = trim((string)($_POST['handover_notes'] ?? ''));
         if ($handoverTo === '') {
-            throw new RuntimeException('Please select or enter the receiver name to hand over this shift to.');
+            $handoverTo = 'Next Shift / Owner';
         }
         $closed = bbms_close_daily_shift($shiftId, $uid, $handoverTo, $notes);
         logout_user();
@@ -1251,21 +1251,22 @@ $sPendBatches = ((int)($totals['bags_in_pending_window'] ?? 0) > 0)
 
 <?php
 $ssOpenShift = bbms_get_open_daily_shift();
-if ($ssOpenShift):
+$ssViewingOpenShift = $ssOpenShift && ($explicitShiftId === 0 || $explicitShiftId === (int)$ssOpenShift['id']) && $viewDate === (string)($ssOpenShift['shift_date'] ?? $todayStr);
+if ($ssViewingOpenShift):
     $ssStaffUsers = db_fetch_all("SELECT id, username, full_name FROM users WHERE is_deleted = 0 AND status = 'active' ORDER BY full_name ASC");
     $ssCurUid = (int)current_user()['id'];
     $ssHandoverChoices = array_values(array_filter($ssStaffUsers, fn($su) => (int)$su['id'] !== $ssCurUid)) ?: $ssStaffUsers;
 ?>
 <div class="border border-dark border-2 rounded p-3 bg-secondary-subtle mt-3 bbms-no-print">
     <div class="small fw-bold text-dark mb-2">
-        <i class="bi bi-lock-fill text-danger me-1"></i>Lock, Close &amp; Handover Active Shift (<?= e($ssOpenShift['staff_name']) ?> &mdash; <?= e(format_date((string)($ssOpenShift['shift_date'] ?? date('Y-m-d')))) ?>)
+        <i class="bi bi-lock-fill text-danger me-1"></i>Lock Active Shift (<?= e($ssOpenShift['staff_name']) ?> &mdash; <?= e(format_date((string)($ssOpenShift['shift_date'] ?? date('Y-m-d')))) ?>)
     </div>
-    <form method="post" class="row g-2 align-items-end" onsubmit="return confirm('Lock & close this shift, save handover, and sign out?');">
+    <form method="post" class="row g-2 align-items-end" onsubmit="return confirm('Lock & close this shift and sign out?');">
         <?= csrf_field() ?>
         <input type="hidden" name="action" value="close_shift">
         <input type="hidden" name="shift_id" value="<?= (int)$ssOpenShift['id'] ?>">
         <div class="col-12 col-md-4">
-            <input type="text" name="handover_to" list="ssHandoverList" class="form-control form-control-sm" placeholder="Type or select receiver name *" required>
+            <input type="text" name="handover_to" list="ssHandoverList" class="form-control form-control-sm" placeholder="Handover to (Optional)">
             <datalist id="ssHandoverList">
                 <?php foreach ($ssHandoverChoices as $su): ?>
                 <option value="<?= e($su['full_name']) ?>"></option>
@@ -1274,10 +1275,10 @@ if ($ssOpenShift):
             </datalist>
         </div>
         <div class="col-12 col-md-5">
-            <input type="text" name="handover_notes" class="form-control form-control-sm" placeholder="Optional handover note...">
+            <input type="text" name="handover_notes" class="form-control form-control-sm" placeholder="Optional note...">
         </div>
         <div class="col-12 col-md-3">
-            <button type="submit" class="btn btn-sm btn-dark w-100 fw-semibold"><i class="bi bi-lock-fill me-1"></i>Lock Sheet &amp; Handover</button>
+            <button type="submit" class="btn btn-sm btn-dark w-100 fw-semibold"><i class="bi bi-lock-fill me-1"></i>Lock Shift (شفٹ لاک کریں)</button>
         </div>
     </form>
 </div>
