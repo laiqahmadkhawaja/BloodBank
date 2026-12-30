@@ -35,16 +35,28 @@ if (preg_match('/Purchased\s+\d+\s+blood bag\(s\):\s*(.+)$/i', $desc, $bm)) {
     }
 }
 $bagTokens = array_values(array_unique($bagTokens));
+$matchConds = [];
+$matchParams = [];
 if (!empty($bagTokens)) {
     $ph = implode(',', array_fill(0, count($bagTokens), '?'));
+    $matchConds[] = "(bu.barcode IN ({$ph}) OR bu.unit_code IN ({$ph}))";
+    $matchParams = array_merge($matchParams, $bagTokens, $bagTokens);
+}
+if ($vendorName !== '' && ($exp['category'] ?? '') === 'Blood Bags Purchase' && !empty($exp['created_at'])) {
+    $matchConds[] = "(d.donor_type = 'External Purchase' AND LOWER(TRIM(d.full_name)) = LOWER(?) AND ABS(TIMESTAMPDIFF(SECOND, bu.created_at, ?)) <= 15)";
+    $matchParams[] = $vendorName;
+    $matchParams[] = (string)$exp['created_at'];
+}
+if (!empty($matchConds)) {
     $matchedUnits = db_fetch_all(
         "SELECT bu.*, bc.short_code AS comp_code, bc.name AS comp_name, don.donation_date AS bleeding_date
          FROM blood_units bu
+         LEFT JOIN donors d ON d.id = bu.donor_id
          INNER JOIN blood_components bc ON bc.id = bu.component_id
          LEFT JOIN donations don ON don.id = bu.donation_id
-         WHERE bu.is_deleted = 0 AND (bu.barcode IN ({$ph}) OR bu.unit_code IN ({$ph}))
+         WHERE bu.is_deleted = 0 AND (" . implode(' OR ', $matchConds) . ")
          ORDER BY bu.id ASC",
-        array_merge($bagTokens, $bagTokens)
+        $matchParams
     );
 }
 if (empty($matchedUnits) && $vendorName !== '' && ($exp['category'] ?? '') === 'Blood Bags Purchase') {

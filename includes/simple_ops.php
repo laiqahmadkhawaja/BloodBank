@@ -2915,6 +2915,7 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
             }
 
             $ovBagNo = trim((string)($bagNoOv[$uidKey] ?? ''));
+            $issuedUnitBarcode = ($ovBagNo !== '') ? $ovBagNo : (string)$u['barcode'];
             if ($ovBagNo !== '' && $ovBagNo !== bbms_display_bag_no($u['barcode'])) {
                 $dupBag = db_fetch_val(
                     "SELECT id FROM blood_units WHERE (barcode = ? OR unit_code = ?) AND id != ? AND is_deleted = 0",
@@ -2924,8 +2925,6 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
                 if ($dupBag) {
                     throw new RuntimeException("Bag Number '{$ovBagNo}' already exists in stock.");
                 }
-                db_exec("UPDATE blood_units SET barcode = ?, unit_code = ? WHERE id = ?", [$ovBagNo, $ovBagNo, $uidKey], 'ssi');
-                $u['barcode'] = $ovBagNo;
             }
 
             $ovName = trim((string)($donorNameOv[$uidKey] ?? ''));
@@ -2967,7 +2966,7 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
             db_insert(
                 "INSERT INTO blood_issue_items (issue_id, blood_unit_id, crossmatch_id, component_id, blood_group, unit_barcode, quantity, expiry_date)
                  VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
-                [$issueId, $uidKey, $xmId, (int)$u['component_id'], $uBg, $u['barcode'], $u['expiry_date']]
+                [$issueId, $uidKey, $xmId, (int)$u['component_id'], $uBg, $issuedUnitBarcode, $u['expiry_date']]
             );
             db_exec("UPDATE blood_units SET inventory_status = 'Issued', is_reserved = 0, reserved_for_request_id = NULL WHERE id = ?", [$uidKey], 'i');
             record_inventory_movement([
