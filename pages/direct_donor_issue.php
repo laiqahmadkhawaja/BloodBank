@@ -317,9 +317,13 @@ include __DIR__ . '/../includes/layout_start.php';
                                     <option value="PCV" data-price="<?= (float)($compRates['PRBC'] ?? 0) ?>">PCV</option>
                                     <option value="FFP" data-price="<?= (float)($compRates['FFP'] ?? 0) ?>">FFP</option>
                                     <option value="PLT" data-price="<?= (float)($compRates['PLT'] ?? 0) ?>" <?= $ddiPreBleedMode !== 'wb' ? 'selected' : '' ?>>Platelet (PLT)</option>
+                                    <option value="PCV+FFP" data-price="<?= (float)($compRates['PRBC'] ?? 0) + (float)($compRates['FFP'] ?? 0) ?>">PCV + FFP</option>
+                                    <option value="PCV+PLT" data-price="<?= (float)($compRates['PRBC'] ?? 0) + (float)($compRates['PLT'] ?? 0) ?>">PCV + Platelet (PLT)</option>
+                                    <option value="FFP+PLT" data-price="<?= (float)($compRates['FFP'] ?? 0) + (float)($compRates['PLT'] ?? 0) ?>">FFP + Platelet (PLT)</option>
+                                    <option value="PCV+FFP+PLT" data-price="<?= (float)($compRates['PRBC'] ?? 0) + (float)($compRates['FFP'] ?? 0) + (float)($compRates['PLT'] ?? 0) ?>">PCV + FFP + Platelet (PLT)</option>
                                 </select>
                             </div>
-                            <div class="col-8 col-md-3">
+                            <div class="col-8 col-md-3 d-single-bag-wrap">
                                 <label class="form-label small fw-semibold mb-1">Blood Bag # *</label>
                                 <input type="text" name="donors[0][bag_number]" class="form-control form-control-sm d-bag-in" placeholder="Bag #" required>
                             </div>
@@ -327,6 +331,7 @@ include __DIR__ . '/../includes/layout_start.php';
                                 <label class="form-label small fw-semibold mb-1">Qty</label>
                                 <input type="number" name="donors[0][bags_qty]" class="form-control form-control-sm d-qty-in" value="1" min="1" max="10">
                             </div>
+                            <div class="col-12 d-none d-combo-bags-wrap"></div>
 
                             <div class="col-6 col-md-3">
                                 <label class="form-label small fw-semibold mb-1">Volume (mL)</label>
@@ -444,23 +449,6 @@ include __DIR__ . '/../includes/layout_start.php';
                     <span class="fw-bold">Net / Bill Total (<?= e(setting('currency_symbol', 'PKR')) ?>):</span>
                     <input type="number" step="0.01" min="0" name="custom_total_amount" id="dbNet" class="form-control form-control-sm fw-bold text-end" style="width:130px;font-size:1.05rem;" value="0.00">
                 </div>
-                <div class="mb-2 p-2 rounded border border-primary-subtle bg-primary-subtle bg-opacity-10">
-                    <label class="form-label small fw-semibold text-primary mb-1" for="dbBillParty">
-                        <i class="bi bi-journal-text me-1"></i>Bill To / Party Khata (ادائیگی کس پارٹی کے کھاتے میں لکھنی ہے)
-                    </label>
-                    <select name="bill_party_hospital_id" id="dbBillParty" class="form-select form-select-sm" data-searchable="1">
-                        <option value="0">Same as Patient / Hospital Above (Default)</option>
-                        <option value="__custom__">+ Add New Party Khata (نئی پارٹی)</option>
-                        <?php foreach ($hospitals as $hp):
-                            if (strcasecmp(trim((string)$hp['hospital_name']), 'Pvt Hospital') === 0 || strcasecmp(trim((string)$hp['hospital_name']), 'Walk-In / Direct Patient Sale') === 0) continue;
-                            $hpDueB = (float)($hp['due_balance'] ?? 0);
-                        ?>
-                        <option value="<?= (int)$hp['id'] ?>" <?= $ddiPreBillPartyId === (int)$hp['id'] ? 'selected' : '' ?>><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= $hpDueB > 0 ? ' (Due: PKR ' . number_format($hpDueB, 0) . ')' : '' ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                    <input type="text" name="custom_bill_party_name" id="dbCustomBillParty" class="form-control form-control-sm mt-1 d-none" placeholder="Enter Party Khata name (e.g. Jinnah B.B)">
-                    <div class="text-muted mt-1" style="font-size:0.68rem;">Report par Patient &amp; Admitted Hospital show honge; Bill / Due select ki hui Party Khata mein jayega.</div>
-                </div>
                 <div class="row g-2 mb-2">
                     <div class="col-6">
                         <label class="form-label small mb-0">Discount</label>
@@ -476,7 +464,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         </select>
                     </div>
                 </div>
-                <div class="row g-2 mb-3">
+                <div class="row g-2 mb-2">
                     <div class="col-6">
                         <label class="form-label small fw-semibold mb-1">Paid Amount</label>
                         <input type="number" step="0.01" min="0" name="paid_amount" id="dbPaid" class="form-control form-control-sm fw-bold" value="0">
@@ -485,6 +473,23 @@ include __DIR__ . '/../includes/layout_start.php';
                         <label class="form-label small fw-semibold mb-1 text-danger">Due / Balance</label>
                         <input type="text" id="dbDue" class="form-control form-control-sm fw-bold text-danger bg-light" value="0.00" readonly>
                     </div>
+                </div>
+                <div class="mb-3 p-2 rounded border border-primary-subtle bg-primary-subtle bg-opacity-10">
+                    <label class="form-label small fw-semibold text-primary mb-1" for="dbBillParty">
+                        <i class="bi bi-journal-text me-1"></i>Bill To / Party Khata (ادائیگی کس پارٹی کے کھاتے میں لکھنی ہے)
+                    </label>
+                    <select name="bill_party_hospital_id" id="dbBillParty" class="form-select form-select-sm" data-searchable="1">
+                        <option value="0">Same as Patient / Hospital Above (Default)</option>
+                        <option value="__custom__">+ Add New Party Khata (نئی پارٹی)</option>
+                        <?php foreach ($hospitals as $hp):
+                            if (strcasecmp(trim((string)$hp['hospital_name']), 'Pvt Hospital') === 0 || strcasecmp(trim((string)$hp['hospital_name']), 'Walk-In / Direct Patient Sale') === 0) continue;
+                            $hpDueB = (float)($hp['due_balance'] ?? 0);
+                        ?>
+                        <option value="<?= (int)$hp['id'] ?>" <?= $ddiPreBillPartyId === (int)$hp['id'] ? 'selected' : '' ?>><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= $hpDueB > 0 ? ' (Due: PKR ' . number_format($hpDueB, 0) . ')' : '' ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                    <input type="text" name="custom_bill_party_name" id="dbCustomBillParty" class="form-control form-control-sm mt-1 d-none" placeholder="Enter Party Khata name (e.g. Jinnah B.B)">
+                    <div class="text-muted mt-1" style="font-size:0.68rem;">Report par Patient &amp; Admitted Hospital show honge; Bill / Due select ki hui Party Khata mein jayega.</div>
                 </div>
                 <div class="alert alert-danger py-2 px-3 small fw-semibold d-none mb-2" id="dbCompatWarn"></div>
                 <div class="d-grid gap-2">
@@ -784,12 +789,28 @@ document.addEventListener("DOMContentLoaded", function(){
     const btnAddDonor = document.getElementById("btnAddDonorRow");
     let nextDonorIdx = 1;
 
-    patBg.addEventListener("change", function(){
-        if (!this.value) return;
+    function syncDonorBgFromPatient(bgVal) {
+        if (!bgVal) return;
         donorContainer.querySelectorAll(".d-bg-sel").forEach(sel => {
-            if (!sel.value) sel.value = this.value;
+            if (sel.dataset.userEdited !== "1") {
+                sel.value = bgVal;
+            }
         });
+    }
+
+    patBg.addEventListener("change", function(){
+        syncDonorBgFromPatient(this.value);
     });
+    if (exPatSel) {
+        exPatSel.addEventListener("change", function(){
+            const opt = this.options[this.selectedIndex];
+            const bg = opt ? (opt.getAttribute("data-bg") || "") : "";
+            syncDonorBgFromPatient(bg);
+        });
+    }
+    if (patBg.value) {
+        syncDonorBgFromPatient(patBg.value);
+    }
 
     const sepBoxes = document.getElementById("sepAllocBoxes");
     const wbNote = document.getElementById("sepWholeBloodNote");
@@ -811,16 +832,68 @@ document.addEventListener("DOMContentLoaded", function(){
         const paid = Math.max(0, Math.min(net, parseFloat(paidEl.value || "0")));
         dueEl.value = Math.max(0, net - paid).toFixed(2);
     }
+    function syncComboBagsForCard(card) {
+        const compSel = card.querySelector(".d-comp-sel");
+        const singleWrap = card.querySelector(".d-single-bag-wrap");
+        const singleInp = card.querySelector(".d-bag-in");
+        const comboWrap = card.querySelector(".d-combo-bags-wrap");
+        const idx = card.getAttribute("data-donor-idx") || "0";
+        if (!compSel || !comboWrap) return;
+
+        const val = (compSel.value || "").trim();
+        if (val.indexOf("+") === -1) {
+            comboWrap.classList.add("d-none");
+            comboWrap.innerHTML = "";
+            if (singleWrap) singleWrap.classList.remove("d-none");
+            if (singleInp) singleInp.required = true;
+            return;
+        }
+
+        const parts = val.split("+").map(s => s.trim()).filter(Boolean);
+        if (singleWrap) singleWrap.classList.add("d-none");
+        if (singleInp) singleInp.required = false;
+        comboWrap.classList.remove("d-none");
+
+        const existingVals = {};
+        comboWrap.querySelectorAll("input[data-comp-part]").forEach(inp => {
+            existingVals[inp.getAttribute("data-comp-part")] = inp.value;
+        });
+
+        let html = "<div class=\"row g-2 p-2 rounded border border-primary-subtle bg-primary-subtle bg-opacity-10\">";
+        parts.forEach((p, i) => {
+            const pLabel = p === "PLT" ? "Platelet (PLT)" : p;
+            const prev = (existingVals[p] !== undefined ? existingVals[p] : (i === 0 && singleInp ? singleInp.value : "")).replace(/"/g, "&quot;");
+            html += "<div class=\"col-6 col-md-4\">"
+                + "<label class=\"form-label small fw-semibold mb-1\">" + pLabel + " Bag # *</label>"
+                + "<input type=\"text\" name=\"donors[" + idx + "][combo_bag_numbers][" + p + "]\" data-comp-part=\"" + p + "\" class=\"form-control form-control-sm d-combo-bag-in\" value=\"" + prev + "\" placeholder=\"" + p + " Bag #\" required>"
+                + "</div>";
+        });
+        html += "</div>";
+        comboWrap.innerHTML = html;
+
+        comboWrap.querySelectorAll(".d-combo-bag-in").forEach((inp, i) => {
+            if (i === 0 && singleInp) {
+                inp.addEventListener("input", () => { singleInp.value = inp.value; });
+                singleInp.value = inp.value;
+            }
+        });
+    }
+
     function recalc() {
         const cards = Array.from(donorContainer.querySelectorAll(".donor-entry-card"));
         const compVals = cards.map(c => (c.querySelector(".d-comp-sel") || {}).value || "PLT");
+        const issuedParts = new Set();
+        compVals.forEach(v => v.split("+").forEach(p => { if (p.trim()) issuedParts.add(p.trim()); }));
         const allWb = compVals.length > 0 && compVals.every(v => v === "WB");
         sepBoxes.classList.toggle("d-none", allWb);
         wbNote.classList.toggle("d-none", !allWb);
         document.querySelectorAll(".sep-keep-chk").forEach(cb => {
-            const allSameAs = compVals.length > 0 && compVals.every(v => v === cb.value);
-            cb.disabled = (allWb || allSameAs);
-            if (allWb || allSameAs) cb.checked = false;
+            const alreadyIssuedEverywhere = cards.length > 0 && cards.every(c => {
+                const v = (c.querySelector(".d-comp-sel") || {}).value || "";
+                return v.split("+").map(s => s.trim()).includes(cb.value);
+            });
+            cb.disabled = (allWb || alreadyIssuedEverywhere);
+            if (allWb || alreadyIssuedEverywhere) cb.checked = false;
             const active = !cb.disabled && cb.checked;
             const targetId = cb.getAttribute("data-bag-target");
             const qtyTargetId = cb.getAttribute("data-qty-target");
@@ -870,10 +943,13 @@ document.addEventListener("DOMContentLoaded", function(){
 
     function wireDonorCard(card) {
         const compSel = card.querySelector(".d-comp-sel");
+        const bgSel = card.querySelector(".d-bg-sel");
         const qInp = card.querySelector(".d-qty-in");
         const rmBtn = card.querySelector(".btn-remove-donor");
-        if (compSel) compSel.addEventListener("change", () => { netEdited = false; recalc(); });
+        if (bgSel) bgSel.addEventListener("change", () => { bgSel.dataset.userEdited = "1"; });
+        if (compSel) compSel.addEventListener("change", () => { syncComboBagsForCard(card); netEdited = false; recalc(); });
         if (qInp) qInp.addEventListener("input", () => { netEdited = false; recalc(); });
+        syncComboBagsForCard(card);
         card.querySelectorAll(".scr-radio").forEach(el => el.addEventListener("change", () => { netEdited = false; recalc(); }));
         if (rmBtn) {
             rmBtn.addEventListener("click", function(){

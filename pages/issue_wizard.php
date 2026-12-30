@@ -1038,6 +1038,17 @@ include __DIR__ . '/../includes/layout_start.php';
             $('iwContextBadge').textContent = 'Open PT → New PT';
         }
 
+        expandedGroups.clear();
+        if (state.compMode === 'comp') {
+            ['A +ve', 'B +ve', 'O +ve', 'AB +ve', 'A -ve', 'B -ve', 'O -ve', 'AB -ve'].forEach((bg) => {
+                if (UNITS.some((u) => !u.is_wb && !['FFP', 'PLS'].includes(u.comp) && u.bg === bg)) {
+                    expandedGroups.add(bg);
+                }
+            });
+            if (UNITS.some((u) => !u.is_wb && (['FFP', 'PLS'].includes(u.comp) || u.bg === 'FFP'))) {
+                expandedGroups.add('FFP');
+            }
+        }
         renderBagList();
         recalcBilling();
     }
@@ -1098,6 +1109,7 @@ include __DIR__ . '/../includes/layout_start.php';
             const card = document.createElement('div');
             card.className = 'border rounded shadow-sm';
             card.style.flexShrink = '0';
+            if (bk.rows.length === 0) card.style.opacity = '0.55';
 
             const hdr = document.createElement('div');
             hdr.className = hdrBg + ' px-2 py-2 d-flex justify-content-between align-items-center rounded-top';
@@ -1286,11 +1298,13 @@ include __DIR__ . '/../includes/layout_start.php';
                 + '</select></div>'
                 + '<div class="col-4 col-sm-3"><label class="form-label mb-0 text-muted" style="font-size:0.72rem;">Blood Group <span class="text-danger">*</span></label>'
                 + '<select name="donor_bg_override[' + u.id + ']" class="form-select form-select-sm iw-ov-bg" data-no-search="1" required>' + bgOpts + '</select></div>'
-                + '<div class="col-12 col-sm-5"><label class="form-label mb-0 text-muted" style="font-size:0.72rem;">Type / Component <span class="text-danger">*</span></label>'
+                + '<div class="col-12 col-sm-4"><label class="form-label mb-0 text-muted" style="font-size:0.72rem;">Type / Component <span class="text-danger">*</span></label>'
                 + '<select name="component_override[' + u.id + ']" class="form-select form-select-sm iw-ov-comp" data-no-search="1" required>' + compOpts + '</select></div>'
-                + '<div class="col-6 col-sm-3"><label class="form-label mb-0 text-muted" style="font-size:0.72rem;">Issue Qty (mL)</label>'
+                + '<div class="col-6 col-sm-2"><label class="form-label mb-0 text-muted" style="font-size:0.72rem;">Issue Qty (mL)</label>'
                 + '<input type="number" name="volume_ml_override[' + u.id + ']" class="form-control form-control-sm iw-ov-vol" value="' + escHtml(dVol) + '" min="0" max="1000" placeholder="Blank = 1 Pint"></div>'
-                + '<div class="col-6 col-sm-4"><label class="form-label mb-0 text-muted" style="font-size:0.72rem;">Blood Bag # <span class="text-danger">*</span></label>'
+                + '<div class="col-6 col-sm-3"><label class="form-label mb-0 text-muted" style="font-size:0.72rem;">Stock Bag # (Fixed)</label>'
+                + '<input type="text" class="form-control form-control-sm bg-light fw-semibold text-muted" value="' + escHtml(u.bag_no) + '" readonly tabindex="-1"></div>'
+                + '<div class="col-12 col-sm-3"><label class="form-label mb-0 text-muted" style="font-size:0.72rem;">Issued / Report Bag # <span class="text-danger">*</span></label>'
                 + '<input type="text" name="bag_no_override[' + u.id + ']" class="form-control form-control-sm iw-ov-bag" value="' + escHtml(dBag) + '" placeholder="Enter bag #" required></div>'
                 + '</div>';
             card.querySelector('.iw-rm-unit').addEventListener('click', () => {

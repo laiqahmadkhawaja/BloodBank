@@ -625,23 +625,6 @@ include __DIR__ . '/../includes/layout_start.php';
                     <span class="fw-bold">Net / Bill Total (<?= e(setting('currency_symbol', 'PKR')) ?>):</span>
                     <input type="number" step="0.01" min="0" name="custom_total_amount" id="sumNet" class="form-control form-control-sm fw-bold text-end" style="width:140px;font-size:1.05rem;" value="0.00">
                 </div>
-                <div class="mb-2 p-2 rounded border border-primary-subtle bg-primary-subtle bg-opacity-10">
-                    <label class="form-label small fw-semibold text-primary mb-1" for="qiBillParty">
-                        <i class="bi bi-journal-text me-1"></i>Bill To / Party Khata (ادائیگی کس پارٹی کے کھاتے میں لکھنی ہے)
-                    </label>
-                    <select name="bill_party_hospital_id" id="qiBillParty" class="form-select form-select-sm" data-searchable="1">
-                        <option value="0">Same as Patient / Hospital Above (Default)</option>
-                        <option value="__custom__">+ Add New Party Khata (نئی پارٹی)</option>
-                        <?php foreach ($hospitals as $hp):
-                            if (strcasecmp(trim((string)$hp['hospital_name']), 'Pvt Hospital') === 0 || strcasecmp(trim((string)$hp['hospital_name']), 'Walk-In / Direct Patient Sale') === 0) continue;
-                            $hpDueQ = (float)($hp['due_balance'] ?? 0);
-                        ?>
-                        <option value="<?= (int)$hp['id'] ?>"><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= $hpDueQ > 0 ? ' (Due: PKR ' . number_format($hpDueQ, 0) . ')' : '' ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                    <input type="text" name="custom_bill_party_name" id="qiCustomBillParty" class="form-control form-control-sm mt-1 d-none" placeholder="Enter Party Khata name (e.g. Jinnah B.B)">
-                    <div class="text-muted mt-1" style="font-size:0.68rem;">Report par Patient &amp; Admitted Hospital show honge; Bill / Due select ki hui Party Khata mein jayega.</div>
-                </div>
                 <div class="row g-2 mb-2">
                     <div class="col-6 col-sm-3">
                         <label class="form-label small mb-0">Discount</label>
@@ -665,7 +648,7 @@ include __DIR__ . '/../includes/layout_start.php';
                         <input type="text" id="sumDue" class="form-control form-control-sm fw-bold text-danger bg-light" value="0.00" readonly>
                     </div>
                 </div>
-                <div class="row g-2 mb-3 bg-light border rounded p-2 mx-0">
+                <div class="row g-2 mb-2 bg-light border rounded p-2 mx-0">
                     <div class="col-6">
                         <label class="form-label small fw-semibold mb-1" for="inRefBy">Ref By</label>
                         <input type="text" name="ref_by" id="inRefBy" class="form-control form-control-sm" placeholder="Dr / Referral (Optional)">
@@ -677,6 +660,23 @@ include __DIR__ . '/../includes/layout_start.php';
                     <div class="col-12 text-muted" style="font-size:0.68rem;">
                         <i class="bi bi-lock me-1"></i>Private Khata only (hidden from Patient Report &amp; Bill). Cash deducts only when marked Paid later.
                     </div>
+                </div>
+                <div class="mb-3 p-2 rounded border border-primary-subtle bg-primary-subtle bg-opacity-10">
+                    <label class="form-label small fw-semibold text-primary mb-1" for="qiBillParty">
+                        <i class="bi bi-journal-text me-1"></i>Bill To / Party Khata (ادائیگی کس پارٹی کے کھاتے میں لکھنی ہے)
+                    </label>
+                    <select name="bill_party_hospital_id" id="qiBillParty" class="form-select form-select-sm" data-searchable="1">
+                        <option value="0">Same as Patient / Hospital Above (Default)</option>
+                        <option value="__custom__">+ Add New Party Khata (نئی پارٹی)</option>
+                        <?php foreach ($hospitals as $hp):
+                            if (strcasecmp(trim((string)$hp['hospital_name']), 'Pvt Hospital') === 0 || strcasecmp(trim((string)$hp['hospital_name']), 'Walk-In / Direct Patient Sale') === 0) continue;
+                            $hpDueQ = (float)($hp['due_balance'] ?? 0);
+                        ?>
+                        <option value="<?= (int)$hp['id'] ?>"><?= e($hp['hospital_name']) ?> [<?= e($hp['hospital_code']) ?>]<?= $hpDueQ > 0 ? ' (Due: PKR ' . number_format($hpDueQ, 0) . ')' : '' ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                    <input type="text" name="custom_bill_party_name" id="qiCustomBillParty" class="form-control form-control-sm mt-1 d-none" placeholder="Enter Party Khata name (e.g. Jinnah B.B)">
+                    <div class="text-muted mt-1" style="font-size:0.68rem;">Report par Patient &amp; Admitted Hospital show honge; Bill / Due select ki hui Party Khata mein jayega.</div>
                 </div>
                 <div class="alert alert-danger py-2 px-3 small fw-semibold d-none mb-2" id="qiCompatWarn"></div>
                 <div class="d-grid gap-2">
@@ -1457,9 +1457,23 @@ document.addEventListener("DOMContentLoaded", function(){
             row.appendChild(mkSelect("col-4 col-md-2", "Sex", "donor_sex_override[" + uid + "]", "ov-donor-sex", sexChoices, dSex, true, false));
             row.appendChild(mkSelect("col-4 col-md-3", "Blood Group", "donor_bg_override[" + uid + "]", "ov-donor-bg", bgChoices, dBg, false, true));
 
-            row.appendChild(mkSelect("col-12 col-md-5", "Type / Component", "component_override[" + uid + "]", "ov-comp-code", compChoices, dComp, true, true));
-            row.appendChild(mkInput("col-6 col-md-3", "Issue Qty (mL)", "volume_ml_override[" + uid + "]", "ov-vol-ml", dVol, "Blank = 1 Pint", "number", false));
-            row.appendChild(mkInput("col-6 col-md-4", "Blood Bag #", "bag_no_override[" + uid + "]", "ov-bag-no", dBag, "Enter bag #", "text", true));
+            row.appendChild(mkSelect("col-12 col-md-4", "Type / Component", "component_override[" + uid + "]", "ov-comp-code", compChoices, dComp, true, true));
+            row.appendChild(mkInput("col-6 col-md-2", "Issue Qty (mL)", "volume_ml_override[" + uid + "]", "ov-vol-ml", dVol, "Blank = 1 Pint", "number", false));
+            const stockBagWrap = document.createElement("div");
+            stockBagWrap.className = "col-6 col-md-3";
+            const stockBagLbl = document.createElement("label");
+            stockBagLbl.className = "form-label small fw-semibold mb-1 text-muted";
+            stockBagLbl.textContent = "Stock Bag # (Fixed)";
+            const stockBagInp = document.createElement("input");
+            stockBagInp.type = "text";
+            stockBagInp.className = "form-control form-control-sm bg-light fw-semibold text-muted";
+            stockBagInp.value = cb.getAttribute("data-bag") || "";
+            stockBagInp.readOnly = true;
+            stockBagInp.tabIndex = -1;
+            stockBagWrap.appendChild(stockBagLbl);
+            stockBagWrap.appendChild(stockBagInp);
+            row.appendChild(stockBagWrap);
+            row.appendChild(mkInput("col-12 col-md-3", "Issued / Report Bag #", "bag_no_override[" + uid + "]", "ov-bag-no", dBag, "Enter bag #", "text", true));
 
             card.appendChild(row);
             detailList.appendChild(card);

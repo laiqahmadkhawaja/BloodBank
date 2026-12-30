@@ -2819,7 +2819,13 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?)",
                         [$patCode, $patientName, $patientGender, $patientAge, $hospitalId, $doctorName, $patientBg, $diagnosis, $patientPhone, $uid]
                     );
-                    audit_log('PATIENT_CREATED', 'patients', $patientId, $patCode);
+                    audit_log('PATIENT_CREATED', 'patients', $patientId, $patCode, null, [
+                        'name' => $patientName,
+                        'blood_group' => $patientBg,
+                        'gender' => $patientGender,
+                        'age' => $patientAge,
+                        'phone' => $patientPhone,
+                    ]);
                 }
             }
         }
@@ -5758,7 +5764,13 @@ function bbms_save_or_link_direct_patient(
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?)",
             [$patCode, $patientName, $patientGender, $patientAge, $hospitalId, $doctorName, $patientBg, $diagnosis, $patientPhone, $uid]
         );
-        audit_log('PATIENT_CREATED', 'patients', $patientId, $patCode);
+        audit_log('PATIENT_CREATED', 'patients', $patientId, $patCode, null, [
+            'name' => $patientName,
+            'blood_group' => $patientBg,
+            'gender' => $patientGender,
+            'age' => $patientAge,
+            'phone' => $patientPhone,
+        ]);
     }
 
     $row = db_fetch_one(
@@ -5851,11 +5863,45 @@ function bbms_execute_direct_donor_issue(array $post, int $uid, array $bloodGrou
         if (!in_array($dBg, $bloodGroups, true)) {
             throw new RuntimeException("Please select Donor Blood Group for Donor #{$num}.");
         }
+
+        $dCompSel = strtoupper(trim((string)($dRow['issued_component'] ?? '')));
+        if (str_contains($dCompSel, '+')) {
+            $comboParts = array_values(array_filter(array_map('trim', explode('+', $dCompSel)), static fn(string $c): bool => in_array($c, ['WB', 'PCV', 'FFP', 'PLT'], true)));
+            if (empty($comboParts)) {
+                $comboParts = ['PLT'];
+            }
+            $comboBags = is_array($dRow['combo_bag_numbers'] ?? null) ? $dRow['combo_bag_numbers'] : [];
+            foreach ($comboParts as $cPart) {
+                $partBag = trim((string)($comboBags[$cPart] ?? '')) ?: $dBag;
+                if ($partBag === '') {
+                    throw new RuntimeException("Please enter Blood Bag Number for {$cPart} (Donor #{$num}).");
+                }
+                if ($cPart !== 'WB') {
+                    $allWbIssued = false;
+                }
+                $issuedCompSet[$cPart] = true;
+                $donorSpecs[] = [
+                    'donor_name' => $dName,
+                    'donor_age' => $dAge,
+                    'donor_sex' => $dSex,
+                    'donor_bg' => $dBg,
+                    'donor_phone' => $dPhone,
+                    'bag_number' => $partBag,
+                    'bags_qty' => $dBagsQty,
+                    'volume_ml' => $dVol,
+                    'screening_method' => $dScr,
+                    'issue_time' => $dTime,
+                    'issue_dt' => $dDt,
+                    'issued_component' => $cPart,
+                ];
+            }
+            continue;
+        }
+
         if ($dBag === '') {
             throw new RuntimeException("Please enter Blood Bag Number for Donor #{$num}.");
         }
 
-        $dCompSel = strtoupper(trim((string)($dRow['issued_component'] ?? '')));
         if (!in_array($dCompSel, ['WB', 'PCV', 'FFP', 'PLT'], true)) {
             $dCompSel = !empty($post['do_separation'])
                 ? (strtoupper(trim((string)($post['issue_components'][0] ?? 'PLT'))) ?: 'PLT')
@@ -6797,6 +6843,9 @@ function bbms_get_live_activity_feed(array $filters = [], int $limit = 60): arra
         if (str_starts_with($a, 'LAB_') || str_starts_with($a, 'SHIFT_')) {
             return ['cat' => 'lab_shift', 'label' => (str_starts_with($a, 'SHIFT_') ? 'Shift' : 'Lab'), 'badge' => 'bg-secondary-subtle text-dark border'];
         }
+        if ($a === 'HOSPITAL_CREATED') {
+            return ['cat' => 'other', 'label' => 'Party Created', 'badge' => 'bg-light text-dark border'];
+        }
         return ['cat' => 'other', 'label' => ucwords(strtolower(str_replace('_', ' ', $a))), 'badge' => 'bg-light text-dark border'];
     };
 
@@ -6821,9 +6870,19 @@ function bbms_get_live_activity_feed(array $filters = [], int $limit = 60): arra
         if (!empty($r['reason'])) {
             $summaryParts[] = (string)$r['reason'];
         }
-        $actionTitle = ucwords(strtolower(str_replace('_', ' ', (string)$r['action'])));
+        $actionTitle = ($r['action'] === 'HOSPITAL_CREATED')
+            ? 'Party Created'
+            : ucwords(strtolower(str_replace('_', ' ', (string)$r['action'])));
         $ref = trim((string)($r['record_ref'] ?? ''));
         $recId = (int)($r['record_id'] ?? 0);
+        if ($r['action'] === 'PATIENT_CREATED' && empty($summaryParts) && $recId > 0) {
+            $ptHistRow = db_fetch_one("SELECT full_name, blood_group, gender, age_years FROM patients WHERE id = ? LIMIT 1", [$recId], 'i');
+            if ($ptHistRow) {
+                $summaryParts[] = 'Name: ' . (string)$ptHistRow['full_name'];
+                if (!empty($ptHistRow['blood_group'])) $summaryParts[] = 'Group: ' . (string)$ptHistRow['blood_group'];
+                if (!empty($ptHistRow['gender'])) $summaryParts[] = (string)$ptHistRow['gender'] . ((int)$ptHistRow['age_years'] > 0 ? ' (' . (int)$ptHistRow['age_years'] . 'y)' : '');
+            }
+        }
         $isIssueLink = ($r['module'] === 'blood_issues' && $recId > 0 && in_array($r['action'], ['QUICK_ISSUE_COMPLETED', 'DIRECT_DONOR_ISSUE_COMPLETED', 'REPORT_PARTY_DETAILS_SAVED'], true));
 
         $partyName = '';

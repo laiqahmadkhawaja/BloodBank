@@ -85,7 +85,28 @@ if ($viewId > 0) {
         redirect('pages/patients.php');
     }
     $reqs = db_fetch_all("SELECT br.*, bc.short_code FROM blood_requests br INNER JOIN blood_components bc ON bc.id = br.component_id WHERE br.patient_id = ? AND br.is_deleted = 0 ORDER BY br.id DESC", [$viewId], 'i');
-    $issues = db_fetch_all("SELECT bi.*, bii.unit_barcode, bii.blood_group, bc.short_code FROM blood_issues bi INNER JOIN blood_issue_items bii ON bii.issue_id = bi.id INNER JOIN blood_components bc ON bc.id = bii.component_id WHERE bi.patient_id = ? ORDER BY bi.id DESC", [$viewId], 'i');
+    $issues = db_fetch_all(
+        "SELECT bi.*, bii.unit_barcode, bii.blood_group, bc.short_code,
+                COALESCE(bu.barcode, '') AS stock_bag_no,
+                bu.collection_datetime AS stock_coll_dt,
+                bu.expiry_date AS stock_exp_dt,
+                COALESCE(d.full_name, '') AS stock_donor_name,
+                COALESCE(d.donor_type, '') AS stock_donor_type
+         FROM blood_issues bi
+         INNER JOIN blood_issue_items bii ON bii.issue_id = bi.id
+         INNER JOIN blood_components bc ON bc.id = bii.component_id
+         LEFT JOIN blood_units bu ON bu.id = bii.blood_unit_id
+         LEFT JOIN donors d ON d.id = bu.donor_id
+         WHERE bi.patient_id = ?
+         ORDER BY bi.id DESC",
+        [$viewId],
+        'i'
+    );
+    $isHospAcctView = (($pat['diagnosis'] ?? '') === 'Hospital Account');
+    $firstRepPat = $issues[0]['report_patient_name'] ?? '';
+    $firstRepHosp = $issues[0]['report_hospital_name'] ?? '';
+    $firstRepAgeSex = $issues[0]['report_patient_age_sex'] ?? '';
+    $dispViewName = ($isHospAcctView && $firstRepPat !== '') ? $firstRepPat : (string)$pat['full_name'];
 
     $page_title = 'Patient: ' . $pat['patient_code'];
     $breadcrumbs = [['label' => 'Patients', 'url' => url('pages/patients.php')], ['label' => $pat['patient_code']]];
@@ -96,14 +117,22 @@ if ($viewId > 0) {
         <div class="col-lg-5">
             <div class="bbms-card p-3">
                 <div class="d-flex justify-content-between align-items-center mb-2">
-                    <h2 class="h6 fw-bold mb-0"><?= e($pat['full_name']) ?></h2>
+                    <div>
+                        <h2 class="h6 fw-bold mb-0"><?= e($dispViewName) ?></h2>
+                        <?php if ($isHospAcctView): ?>
+                        <span class="badge bg-primary-subtle text-primary">Party: <?= e($pat['full_name']) ?></span>
+                        <?php endif; ?>
+                    </div>
                     <?= blood_group_badge($pat['blood_group']) ?>
                 </div>
                 <dl class="row small mb-0">
                     <dt class="col-5 text-muted">Patient ID</dt><dd class="col-7 fw-bold"><?= e($pat['patient_code']) ?></dd>
                     <dt class="col-5 text-muted">MR Number</dt><dd class="col-7"><?= e($pat['mr_number'] ?: '—') ?></dd>
-                    <dt class="col-5 text-muted">Gender / Age</dt><dd class="col-7"><?= e($pat['gender']) ?> &bull; <?= (int)$pat['age_years'] ?> yrs</dd>
-                    <dt class="col-5 text-muted">Hospital</dt><dd class="col-7"><?= e($pat['hospital_name'] ?: '—') ?></dd>
+                    <dt class="col-5 text-muted">Gender / Age</dt><dd class="col-7"><?= e(($isHospAcctView && $firstRepAgeSex !== '') ? $firstRepAgeSex : ($pat['gender'] . ' • ' . (int)$pat['age_years'] . ' yrs')) ?></dd>
+                    <dt class="col-5 text-muted">Hospital</dt><dd class="col-7"><?= e(($isHospAcctView && $firstRepHosp !== '') ? $firstRepHosp : ($pat['hospital_name'] ?: '—')) ?></dd>
+                    <?php if ($isHospAcctView): ?>
+                    <dt class="col-5 text-muted">Party Khata</dt><dd class="col-7 fw-semibold text-primary"><?= e($pat['full_name']) ?></dd>
+                    <?php endif; ?>
                     <dt class="col-5 text-muted">Ward / Bed</dt><dd class="col-7"><?= e($pat['ward'] ?: '—') ?> / <?= e($pat['bed_number'] ?: '—') ?></dd>
                     <dt class="col-5 text-muted">Consultant</dt><dd class="col-7"><?= e($pat['consultant_name'] ?: '—') ?></dd>
                     <dt class="col-5 text-muted">Status</dt><dd class="col-7"><?= status_badge($pat['status']) ?></dd>
@@ -139,14 +168,35 @@ if ($viewId > 0) {
                 <h3 class="h6 fw-bold mb-2">Issued / Transfusion History</h3>
                 <div class="table-responsive">
                     <table class="table table-sm small mb-0">
-                        <thead><tr><th>Issue #</th><th>Unit Barcode</th><th>Component</th><th>Date</th></tr></thead>
+                        <thead><tr><th>Issue #</th><th>Bag # (Issued / Stock)</th><th>Source / Stock Dates</th><th>Component</th><th>Date</th></tr></thead>
                         <tbody>
                         <?php if (empty($issues)): ?>
-                            <tr><td colspan="4" class="text-muted text-center py-2">No units issued yet.</td></tr>
+                            <tr><td colspan="5" class="text-muted text-center py-2">No units issued yet.</td></tr>
                         <?php else: foreach ($issues as $is): ?>
                             <tr>
-                                <td><a href="<?= e(url('pages/issues.php?voucher=' . $is['id'])) ?>"><?= e($is['issue_code']) ?></a></td>
-                                <td><code><?= e($is['unit_barcode']) ?></code></td>
+                                <td>
+                                    <a href="<?= e(url('pages/issues.php?voucher=' . $is['id'])) ?>"><?= e($is['issue_code']) ?></a>
+                                    <?php if (!empty($is['report_patient_name']) && strcasecmp((string)$is['report_patient_name'], (string)$pat['full_name']) !== 0): ?>
+                                    <div class="text-muted" style="font-size:0.74rem;">Patient: <?= e($is['report_patient_name']) ?><?= !empty($is['report_hospital_name']) ? ' (' . e($is['report_hospital_name']) . ')' : '' ?></div>
+                                    <?php endif; ?>
+                                </td>
+                                <td>
+                                    <div>Issued: <code><?= e($is['unit_barcode']) ?></code></div>
+                                    <?php if (!empty($is['stock_bag_no'])): ?>
+                                    <div class="text-muted" style="font-size:0.74rem;">Stock: <code><?= e($is['stock_bag_no']) ?></code></div>
+                                    <?php endif; ?>
+                                </td>
+                                <td>
+                                    <?php if (!empty($is['stock_donor_name'])): ?>
+                                    <div class="fw-semibold"><?= e($is['stock_donor_name']) ?> <small class="text-muted">(<?= e($is['stock_donor_type'] === 'External Purchase' ? 'Supplier' : 'Donor') ?>)</small></div>
+                                    <?php endif; ?>
+                                    <?php if (!empty($is['stock_coll_dt']) || !empty($is['stock_exp_dt'])): ?>
+                                    <div class="text-muted" style="font-size:0.74rem;">
+                                        <?= !empty($is['stock_coll_dt']) ? 'In: ' . e(format_date((string)$is['stock_coll_dt'])) : '' ?>
+                                        <?= !empty($is['stock_exp_dt']) ? ' &bull; Exp: ' . e(format_date((string)$is['stock_exp_dt'])) : '' ?>
+                                    </div>
+                                    <?php endif; ?>
+                                </td>
                                 <td><?= blood_group_badge($is['blood_group']) ?> <?= e($is['short_code']) ?></td>
                                 <td><?= format_datetime($is['issue_datetime']) ?></td>
                             </tr>
@@ -173,19 +223,21 @@ if (!$showAllPatients) {
 }
 if ($q !== '') {
     $whereParts[] = "(p.patient_code LIKE ? OR p.full_name LIKE ? OR p.mr_number LIKE ? OR COALESCE(p.contact_phone,'') LIKE ? OR COALESCE(h.hospital_name,'') LIKE ?
-                      OR EXISTS (SELECT 1 FROM blood_issues bi2 LEFT JOIN blood_issue_items bii2 ON bii2.issue_id = bi2.id WHERE bi2.patient_id = p.id AND bi2.status != 'Voided' AND (bii2.unit_barcode LIKE ? OR DATE_FORMAT(bi2.issue_datetime, '%d/%m/%Y') LIKE ? OR bi2.voucher_number LIKE ?)))";
+                      OR EXISTS (SELECT 1 FROM blood_issues bi2 LEFT JOIN blood_issue_items bii2 ON bii2.issue_id = bi2.id LEFT JOIN blood_units bu2 ON bu2.id = bii2.blood_unit_id WHERE bi2.patient_id = p.id AND bi2.status != 'Voided' AND (bii2.unit_barcode LIKE ? OR COALESCE(bu2.barcode,'') LIKE ? OR COALESCE(bi2.report_patient_name,'') LIKE ? OR DATE_FORMAT(bi2.issue_datetime, '%d/%m/%Y') LIKE ? OR bi2.voucher_number LIKE ?)))";
     $like = '%' . $q . '%';
-    array_push($params, $like, $like, $like, $like, $like, $like, $like, $like);
+    array_push($params, $like, $like, $like, $like, $like, $like, $like, $like, $like, $like);
 }
 $where = implode(' AND ', $whereParts);
 $patients = db_fetch_all(
     "SELECT p.*, h.hospital_name,
             (SELECT COUNT(DISTINCT bi.id) FROM blood_issues bi WHERE bi.patient_id = p.id AND bi.status != 'Voided') AS issue_count,
             (SELECT MAX(bi.issue_datetime) FROM blood_issues bi WHERE bi.patient_id = p.id AND bi.status != 'Voided') AS last_issue_dt,
-            (SELECT GROUP_CONCAT(CONCAT(COALESCE(NULLIF(bii.unit_barcode,''),'NoBag'), ' (', bii.blood_group, ' ', bc.short_code, ')') ORDER BY bii.id DESC SEPARATOR ', ')
+            (SELECT GROUP_CONCAT(DISTINCT NULLIF(bi3.report_patient_name, '') ORDER BY bi3.id DESC SEPARATOR ', ') FROM blood_issues bi3 WHERE bi3.patient_id = p.id AND bi3.status != 'Voided') AS report_names_txt,
+            (SELECT GROUP_CONCAT(CONCAT(COALESCE(NULLIF(bii.unit_barcode,''),'NoBag'), CASE WHEN bu.barcode IS NOT NULL AND bu.barcode != '' AND bu.barcode != bii.unit_barcode THEN CONCAT(' [Stock: ', bu.barcode, ']') ELSE '' END, ' (', bii.blood_group, ' ', bc.short_code, ')') ORDER BY bii.id DESC SEPARATOR ', ')
              FROM blood_issues bi
              INNER JOIN blood_issue_items bii ON bii.issue_id = bi.id
              INNER JOIN blood_components bc ON bc.id = bii.component_id
+             LEFT JOIN blood_units bu ON bu.id = bii.blood_unit_id
              WHERE bi.patient_id = p.id AND bi.status != 'Voided') AS issued_units_txt
      FROM patients p
      LEFT JOIN hospitals h ON h.id = p.hospital_id
@@ -331,7 +383,19 @@ include __DIR__ . '/../includes/layout_start.php';
                 <tr>
                     <td><a href="<?= e(url('pages/patients.php?view=' . $p['id'])) ?>" class="fw-bold text-decoration-none"><?= e($p['patient_code']) ?></a></td>
                     <td>
+                        <?php
+                        $repNames = trim((string)($p['report_names_txt'] ?? ''));
+                        $isHospAcct = (($p['diagnosis'] ?? '') === 'Hospital Account');
+                        if ($isHospAcct && $repNames !== ''):
+                        ?>
+                        <div class="fw-semibold"><?= e($repNames) ?></div>
+                        <div class="small"><span class="badge bg-primary-subtle text-primary">Party: <?= e($p['full_name']) ?></span></div>
+                        <?php else: ?>
                         <div class="fw-semibold"><?= e($p['full_name']) ?></div>
+                        <?php if ($repNames !== '' && strcasecmp($repNames, (string)$p['full_name']) !== 0): ?>
+                        <div class="text-muted" style="font-size:0.75rem;">Patient(s): <?= e($repNames) ?></div>
+                        <?php endif; ?>
+                        <?php endif; ?>
                         <div class="text-muted small">
                             <?= e($p['gender']) ?><?= (int)$p['age_years'] > 0 ? ', ' . (int)$p['age_years'] . 'y' : '' ?>
                             <?= !empty($p['contact_phone']) ? ' &bull; ' . e($p['contact_phone']) : '' ?>
