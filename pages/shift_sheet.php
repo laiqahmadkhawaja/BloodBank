@@ -1113,35 +1113,40 @@ $sPendBatches = ((int)($totals['bags_in_pending_window'] ?? 0) > 0)
                     <?php endif; ?>
                 </table>
                 <?php if (has_any_perm(['finance.create', 'reports.view'])): ?>
-                <form method="post" class="mt-2 pt-2 border-top row g-1 align-items-end bbms-no-print">
-                    <?= csrf_field() ?>
-                    <input type="hidden" name="action" value="record_owner_cash_sheet">
-                    <input type="hidden" name="ret_date" value="<?= e(date('d/m/Y', strtotime($viewDate))) ?>">
-                    <input type="hidden" name="ret_filter" value="<?= e($shiftFilter) ?>">
-                    <div class="col-4 col-sm-3">
-                        <label class="form-label mb-0 text-muted" style="font-size:0.7rem;">Receiving Amt</label>
-                        <input type="number" step="0.01" min="0.01" name="amount" class="form-control form-control-sm" placeholder="e.g. 11000" required>
+                <div class="mt-2 pt-2 border-top bbms-no-print">
+                    <div class="small fw-bold text-primary mb-1">
+                        <i class="bi bi-person-check-fill me-1"></i>Owner Cash / Bank Receiving (اونر / مالک کی وصولی درج کریں)
                     </div>
-                    <div class="col-4 col-sm-3">
-                        <label class="form-label mb-0 text-muted" style="font-size:0.7rem;">Date</label>
-                        <input type="text" name="handover_date" data-pk-date="1" class="form-control form-control-sm" value="<?= e(date('d/m/Y', strtotime($viewDate))) ?>" required>
-                    </div>
-                    <div class="col-4 col-sm-2">
-                        <label class="form-label mb-0 text-muted" style="font-size:0.7rem;">Mode</label>
-                        <select name="payment_method" class="form-select form-select-sm" data-no-search="1">
-                            <option value="Cash">Cash</option>
-                            <option value="Bank Transfer">Bank Transfer</option>
-                            <option value="Online">Online</option>
-                        </select>
-                    </div>
-                    <div class="col-8 col-sm-2">
-                        <label class="form-label mb-0 text-muted" style="font-size:0.7rem;">Note</label>
-                        <input type="text" name="notes" class="form-control form-control-sm" placeholder="Optional">
-                    </div>
-                    <div class="col-4 col-sm-2 d-grid">
-                        <button type="submit" class="btn btn-sm btn-primary fw-semibold">Save</button>
-                    </div>
-                </form>
+                    <form method="post" class="row g-1 align-items-end">
+                        <?= csrf_field() ?>
+                        <input type="hidden" name="action" value="record_owner_cash_sheet">
+                        <input type="hidden" name="ret_date" value="<?= e(date('d/m/Y', strtotime($viewDate))) ?>">
+                        <input type="hidden" name="ret_filter" value="<?= e($shiftFilter) ?>">
+                        <div class="col-4 col-sm-3">
+                            <label class="form-label mb-0 text-muted" style="font-size:0.7rem;">Receiving Amt</label>
+                            <input type="number" step="0.01" min="0.01" name="amount" class="form-control form-control-sm" placeholder="e.g. 11000" required>
+                        </div>
+                        <div class="col-4 col-sm-3">
+                            <label class="form-label mb-0 text-muted" style="font-size:0.7rem;">Date</label>
+                            <input type="text" name="handover_date" data-pk-date="1" class="form-control form-control-sm" value="<?= e(date('d/m/Y', strtotime($viewDate))) ?>" required>
+                        </div>
+                        <div class="col-4 col-sm-2">
+                            <label class="form-label mb-0 text-muted" style="font-size:0.7rem;">Mode</label>
+                            <select name="payment_method" class="form-select form-select-sm" data-no-search="1">
+                                <option value="Cash">Cash</option>
+                                <option value="Bank Transfer">Bank Transfer</option>
+                                <option value="Online">Online</option>
+                            </select>
+                        </div>
+                        <div class="col-8 col-sm-2">
+                            <label class="form-label mb-0 text-muted" style="font-size:0.7rem;">Note</label>
+                            <input type="text" name="notes" class="form-control form-control-sm" placeholder="Optional">
+                        </div>
+                        <div class="col-4 col-sm-2 d-grid">
+                            <button type="submit" class="btn btn-sm btn-primary fw-semibold">Save</button>
+                        </div>
+                    </form>
+                </div>
                 <?php endif; ?>
             </div>
         </div>
@@ -1250,16 +1255,19 @@ $sPendBatches = ((int)($totals['bags_in_pending_window'] ?? 0) > 0)
 </div>
 
 <?php
-$ssOpenShift = bbms_get_open_daily_shift();
-$ssViewingOpenShift = $ssOpenShift && ($explicitShiftId === 0 || $explicitShiftId === (int)$ssOpenShift['id']) && $viewDate === (string)($ssOpenShift['shift_date'] ?? $todayStr);
+$ssOpenShift = bbms_get_open_shift();
+$ssViewingOpenShift = $ssOpenShift && (
+    $explicitShiftId === (int)$ssOpenShift['id']
+    || ($explicitShiftId === 0 && ($viewDate === $todayStr || $viewDate === (string)($ssOpenShift['shift_date'] ?? $todayStr)))
+);
 if ($ssViewingOpenShift):
     $ssStaffUsers = db_fetch_all("SELECT id, username, full_name FROM users WHERE is_deleted = 0 AND status = 'active' ORDER BY full_name ASC");
     $ssCurUid = (int)current_user()['id'];
     $ssHandoverChoices = array_values(array_filter($ssStaffUsers, fn($su) => (int)$su['id'] !== $ssCurUid)) ?: $ssStaffUsers;
 ?>
-<div class="border border-dark border-2 rounded p-3 bg-secondary-subtle mt-3 bbms-no-print">
+<div class="border border-dark border-2 rounded p-3 bg-secondary-subtle mt-3 bbms-no-print" id="ssLockShiftBox">
     <div class="small fw-bold text-dark mb-2">
-        <i class="bi bi-lock-fill text-danger me-1"></i>Lock Active Shift (<?= e($ssOpenShift['staff_name']) ?> &mdash; <?= e(format_date((string)($ssOpenShift['shift_date'] ?? date('Y-m-d')))) ?>)
+        <i class="bi bi-lock-fill text-danger me-1"></i>Lock Active Shift (<?= e($ssOpenShift['shift_code']) ?> &mdash; <?= e($ssOpenShift['staff_name']) ?> &mdash; <?= e(format_date((string)($ssOpenShift['shift_date'] ?? date('Y-m-d')))) ?>)
     </div>
     <form method="post" class="row g-2 align-items-end" onsubmit="return confirm('Lock & close this shift and sign out?');">
         <?= csrf_field() ?>
@@ -1281,6 +1289,10 @@ if ($ssViewingOpenShift):
             <button type="submit" class="btn btn-sm btn-dark w-100 fw-semibold"><i class="bi bi-lock-fill me-1"></i>Lock Shift (شفٹ لاک کریں)</button>
         </div>
     </form>
+</div>
+<?php elseif ($viewDate === $todayStr && $explicitShiftId === 0): ?>
+<div class="alert alert-light border mt-3 mb-0 small text-muted bbms-no-print">
+    <i class="bi bi-lock me-1"></i>No active open shift right now (Already locked/closed, or start a shift from <a href="<?= e(url('pages/daily_report.php')) ?>">Daily Control</a>).
 </div>
 <?php endif; ?>
 
