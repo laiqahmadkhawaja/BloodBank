@@ -748,18 +748,71 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                 'row' => $dbRow,
             ];
         }
+        $purchInGroups = [];
         foreach (($dailyProgress['stock_in_rows'] ?? []) as $pi) {
             $isSepIn = (($pi['donation_type'] ?? '') === 'Separation Only' || stripos((string)($pi['notes'] ?? ''), 'Separation Only') !== false);
             if ($isSepIn) {
                 continue; // Merged into single Separation Only row below
             }
             $ts = (int)strtotime((string)(!empty($pi['approved_at']) ? $pi['approved_at'] : ($pi['collection_datetime'] ?: $pi['created_at'])));
+            if (($pi['donor_type'] ?? '') === 'External Purchase' && empty($pi['approved_at'])) {
+                $pSortDt = (string)($pi['created_at'] ?: $pi['collection_datetime']);
+                $pGrpKey = strtolower(trim(preg_replace('/\s+/', ' ', (string)($pi['source_name'] ?? ''))))
+                    . '|' . substr($pSortDt, 0, 16)
+                    . '|' . strtolower(trim((string)($pi['staff_name'] ?? 'Staff')));
+                $purchInGroups[$pGrpKey][] = ['row' => $pi, 'ts' => $ts];
+                continue;
+            }
             $activityTimeline[] = [
                 'sort_ts' => $ts,
                 'sort_seq' => 100000 + (int)$pi['id'],
                 'kind' => 'in',
                 'is_sep' => false,
                 'row' => $pi,
+            ];
+        }
+        $mergedPurchExpIds = [];
+        $allExpRows = $dailyProgress['expense_rows'] ?? [];
+        foreach ($purchInGroups as $pItems) {
+            $firstPi = $pItems[0]['row'];
+            $firstTs = $pItems[0]['ts'];
+            $pSrcNorm = strtolower(trim(preg_replace('/\s+/', ' ', (string)($firstPi['source_name'] ?? ''))));
+            $matchedExp = null;
+            foreach ($allExpRows as $exCand) {
+                $exCandId = (int)($exCand['id'] ?? 0);
+                if (isset($mergedPurchExpIds[$exCandId])) continue;
+                if (!in_array((string)($exCand['category'] ?? ''), ['Blood Bags Purchase', 'Blood Stock Purchase'], true)) continue;
+                $exVNorm = strtolower(trim(preg_replace('/\s+/', ' ', (string)($exCand['vendor_name'] ?? ''))));
+                if ($exVNorm !== $pSrcNorm) continue;
+                $exCandTs = (int)strtotime((string)($exCand['created_at'] ?: $exCand['expense_date']));
+                if (abs($exCandTs - $firstTs) <= 60) {
+                    $matchedExp = $exCand;
+                    $mergedPurchExpIds[$exCandId] = true;
+                    break;
+                }
+            }
+            $compCounts = [];
+            $bagNos = [];
+            foreach ($pItems as $pItem) {
+                $pu = $pItem['row'];
+                $pBg = $pu['confirmed_blood_group'] ?: $pu['initial_blood_group'];
+                $cShort = $pu['comp_short'] ?? 'WB';
+                $k = $pBg . '|' . $cShort;
+                $compCounts[$k] = ($compCounts[$k] ?? 0) + 1;
+                $bNo = bbms_display_bag_no($pu['barcode'] ?? '');
+                if ($bNo !== '') $bagNos[] = $bNo;
+            }
+            $firstPi['is_purch_group'] = true;
+            $firstPi['group_count'] = count($pItems);
+            $firstPi['group_comps'] = $compCounts;
+            $firstPi['group_bags'] = $bagNos;
+            $firstPi['matched_exp'] = $matchedExp;
+            $activityTimeline[] = [
+                'sort_ts' => $firstTs,
+                'sort_seq' => 100000 + (int)$firstPi['id'],
+                'kind' => 'in',
+                'is_sep' => false,
+                'row' => $firstPi,
             ];
         }
         foreach (($dailyProgress['separation_rows'] ?? []) as $sp) {
@@ -772,7 +825,10 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                 'row' => $sp,
             ];
         }
-        foreach (($dailyProgress['expense_rows'] ?? []) as $exRow) {
+        foreach ($allExpRows as $exRow) {
+            if (isset($mergedPurchExpIds[(int)($exRow['id'] ?? 0)])) {
+                continue; // Already consolidated into grouped Stock In row
+            }
             $ts = (int)strtotime((string)($exRow['created_at'] ?: $exRow['expense_date']));
             $activityTimeline[] = [
                 'sort_ts' => $ts,
@@ -948,12 +1004,14 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                     </tr>
                     <?php elseif ($act['kind'] === 'in' || $act['kind'] === 'sep_in'):
                             $pi = $act['row'];
+                            $isPurchGrp = !empty($pi['is_purch_group']);
+                            $matchedExp = $pi['matched_exp'] ?? null;
                             $piBg = $pi['confirmed_blood_group'] ?: $pi['initial_blood_group'];
                             $dispBagPi = bbms_display_bag_no($pi['barcode'] ?? '');
                             $linkedPat = trim((string)($pi['linked_patient_name'] ?? ''));
                             $linkedHosp = trim((string)($pi['linked_hospital_name'] ?? ''));
                             $linkedIssId = (int)($pi['linked_issue_id'] ?? 0);
-                            $srcLbl = $act['is_sep'] ? 'Separation Only' : ($pi['donor_type'] === 'External Purchase' ? 'Purchase' : 'Donor');
+                            $srcLbl = $act['is_sep'] ? 'Separation Only' : ($pi['donor_type'] === 'External Purchase' ? ($isPurchGrp ? 'Bulk Purchase (' . (int)$pi['group_count'] . ' Bags)' : 'Purchase') : 'Donor');
                             $typeLabel = $act['is_sep'] ? 'Separation In' : 'Stock In';
                             $filterCat = $act['is_sep'] ? 'sep in' : 'in';
                             $searchStr = strtolower($typeLabel . ' ' . $linkedPat . ' ' . $linkedHosp . ' ' . $pi['source_name'] . ' ' . $srcLbl . ' ' . $piBg . ' ' . $pi['comp_short'] . ' ' . $dispBagPi . ' ' . date('h:i A', $ts));
@@ -975,8 +1033,22 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                             <?php endif; ?>
                         </td>
                         <td data-sort-val="<?= e(strtolower($piBg . ' ' . $pi['comp_short'])) ?>">
-                            <?= blood_group_badge($piBg) ?> <span class="badge bg-light text-dark border"><?= e($pi['comp_short']) ?></span>
-                            <?= $dispBagPi !== '' ? '<small class="text-muted ms-1">' . e($dispBagPi) . '</small>' : '' ?>
+                            <?php if ($isPurchGrp): ?>
+                                <div class="d-flex flex-wrap gap-1 align-items-center">
+                                    <span class="badge bg-dark text-white"><?= (int)$pi['group_count'] ?> Bags</span>
+                                    <?php foreach (($pi['group_comps'] ?? []) as $ck => $cntVal):
+                                        [$cBg, $cComp] = explode('|', $ck);
+                                    ?>
+                                    <span class="text-nowrap"><?= (int)$cntVal ?> &times; <?= blood_group_badge($cBg) ?> <span class="badge bg-light text-dark border"><?= e($cComp) ?></span></span>
+                                    <?php endforeach; ?>
+                                </div>
+                                <?php if (!empty($pi['group_bags'])): ?>
+                                <small class="text-muted d-block text-truncate" style="max-width:240px;" title="<?= e(implode(', ', $pi['group_bags'])) ?>"><?= e(implode(', ', array_slice($pi['group_bags'], 0, 6))) ?><?= count($pi['group_bags']) > 6 ? ' +' . (count($pi['group_bags']) - 6) . ' more' : '' ?></small>
+                                <?php endif; ?>
+                            <?php else: ?>
+                                <?= blood_group_badge($piBg) ?> <span class="badge bg-light text-dark border"><?= e($pi['comp_short']) ?></span>
+                                <?= $dispBagPi !== '' ? '<small class="text-muted ms-1">' . e($dispBagPi) . '</small>' : '' ?>
+                            <?php endif; ?>
                         </td>
                         <td class="text-center bbms-no-print">
                             <div class="d-inline-flex justify-content-center flex-wrap gap-1">
@@ -984,8 +1056,8 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                                 <a href="<?= e(url('pages/issue_report.php?id=' . $linkedIssId)) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" style="font-size:0.72rem;" title="Open Cross Match Report & Bill"><i class="bi bi-file-earmark-medical me-1"></i>Report</a>
                                 <a href="<?= e(url('pages/issue_bill.php?id=' . $linkedIssId)) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" style="font-size:0.72rem;" title="Open Bill"><i class="bi bi-receipt me-1"></i>Bill</a>
                                 <?php elseif ($pi['donor_type'] === 'External Purchase'): ?>
-                                <a href="<?= e(url('pages/party_ledger.php?mode=supplier&key=' . urlencode((string)$pi['source_name']))) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" style="font-size:0.72rem;" title="Open Supplier Party Khata"><i class="bi bi-journal-text me-1"></i>Khata</a>
-                                <a href="<?= e(url('pages/inventory.php?view=' . (int)$pi['id'])) ?>" class="btn btn-sm btn-outline-secondary py-0 px-1" style="font-size:0.72rem;" title="View Bag Details"><i class="bi bi-box-arrow-up-right"></i></a>
+                                <a href="<?= e(url('pages/party_ledger.php?mode=party&party=' . urlencode((string)$pi['source_name']))) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" style="font-size:0.72rem;" title="Open Party Khata"><i class="bi bi-journal-text me-1"></i>Khata</a>
+                                <a href="<?= e(url('pages/inventory.php' . ($isPurchGrp ? '' : '?view=' . (int)$pi['id']))) ?>" class="btn btn-sm btn-outline-secondary py-0 px-1" style="font-size:0.72rem;" title="View Stock"><i class="bi bi-box-arrow-up-right"></i></a>
                                 <?php elseif ($act['is_sep']): ?>
                                 <a href="<?= e(url('pages/separation_only.php')) ?>" class="btn btn-sm btn-outline-warning text-dark py-0 px-2" style="font-size:0.72rem;" title="Open Separation Only"><i class="bi bi-layers-half me-1"></i>Details</a>
                                 <a href="<?= e(url('pages/inventory.php?view=' . (int)$pi['id'])) ?>" class="btn btn-sm btn-outline-secondary py-0 px-1" style="font-size:0.72rem;" title="View Bag Details"><i class="bi bi-box-arrow-up-right"></i></a>
@@ -996,8 +1068,20 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                         </td>
                         <td class="text-end" data-sort-val="<?= e($pi['inventory_status']) ?>">
                             <div><?= status_badge($pi['inventory_status']) ?></div>
+                            <?php if ($matchedExp): ?>
+                            <div class="fw-bold <?= stripos((string)$matchedExp['payment_method'], 'Due') !== false ? 'text-primary' : 'text-danger' ?>" style="font-size:0.75rem;">
+                                <?= (float)$matchedExp['amount'] > 0 ? '-' . format_money($matchedExp['amount']) : 'PKR 0.00' ?>
+                                <span class="text-muted fw-normal">(<?= e($matchedExp['payment_method']) ?>)</span>
+                            </div>
+                            <?php endif; ?>
                         </td>
-                        <td class="text-center border-start text-muted small bbms-no-print">—</td>
+                        <td class="text-center border-start text-muted small bbms-no-print">
+                            <?php if ($pi['donor_type'] === 'External Purchase'): ?>
+                            <a href="<?= e(url('pages/party_ledger.php?mode=party&party=' . urlencode((string)$pi['source_name']))) ?>" class="btn btn-sm btn-outline-dark py-0 px-2 text-nowrap" style="font-size:0.72rem;" title="Edit / Pay in Party Khata"><i class="bi bi-pencil-square me-1"></i>Edit</a>
+                            <?php else: ?>
+                            —
+                            <?php endif; ?>
+                        </td>
                         <td class="small text-muted text-nowrap"><?= e($pi['staff_name'] ?? '—') ?></td>
                     </tr>
                     <?php elseif ($act['kind'] === 'expense'):

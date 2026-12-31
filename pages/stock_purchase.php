@@ -187,9 +187,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             throw new RuntimeException('Please add at least one blood group row with quantity >= 1.');
         }
 
-        if ($recordExpense && $totalCost > 0) {
+        if ($recordExpense && $totalBagsAdded > 0) {
             $expCode = next_document_number('expense');
-            $isDuePurchase = (stripos($paymentMethod, 'Due') !== false);
+            $isDuePurchase = ($totalCost > 0 && stripos($paymentMethod, 'Due') !== false);
             $expStatus = $isDuePurchase ? 'Pending Approval' : 'Approved';
             $expApprovedBy = $isDuePurchase ? null : $uid;
             $expApprovedAt = $isDuePurchase ? null : date('Y-m-d H:i:s');

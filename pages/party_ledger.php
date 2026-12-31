@@ -5,7 +5,7 @@ require_perm('reports.view');
 
 bbms_simple_defaults_ensure();
 
-$modeRaw = (string)($_GET['mode'] ?? (isset($_GET['party']) ? 'all' : 'hospital'));
+$modeRaw = (string)($_GET['mode'] ?? (isset($_GET['party']) ? 'all' : 'party'));
 $mode = in_array($modeRaw, ['party', 'patient', 'all', 'buyer', 'hospital', 'supplier'], true) ? $modeRaw : 'party';
 $selectedKey = trim((string)($_GET['key'] ?? ''));
 $selectedPartyParam = trim((string)($_GET['party'] ?? ''));
@@ -221,13 +221,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $pName = trim((string)($_POST['party_name'] ?? ''));
             $pPhone = trim((string)($_POST['party_phone'] ?? ''));
             $eTypeRaw = (string)($_POST['entry_type'] ?? 'none');
-            $eType = in_array($eTypeRaw, ['none', 'receivable', 'payable'], true) ? $eTypeRaw : 'none';
-            $amt = max(0, (float)($_POST['amount'] ?? 0));
+            $eType = in_array($eTypeRaw, ['none', 'receivable', 'payable', 'note'], true) ? $eTypeRaw : 'none';
+            $amt = ($eType === 'note') ? 0.0 : max(0, (float)($_POST['amount'] ?? 0));
             $desc = trim((string)($_POST['description'] ?? ''));
             $eDate = trim((string)($_POST['entry_date'] ?? ''));
             $res = bbms_add_manual_party_khata_entry($pName, $pPhone, $eType, $amt, $desc, $uid, $eDate !== '' ? $eDate : null);
             $msg = "Party '{$res['name']}' saved in Khata.";
-            if ($amt > 0 && $eType === 'receivable') {
+            if ($eType === 'note') {
+                $msg = "Added Khata Note for '{$res['name']}'.";
+            } elseif ($amt > 0 && $eType === 'receivable') {
                 $msg = "Added Receivable (لینے ہیں) " . format_money($amt) . " for '{$res['name']}'.";
             } elseif ($amt > 0 && $eType === 'payable') {
                 $msg = "Added Payable (دینے ہیں) " . format_money($amt) . " for '{$res['name']}'.";
@@ -238,6 +240,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             set_flash('danger', $e->getMessage());
             redirect('pages/party_ledger.php?mode=' . urlencode($returnMode));
         }
+    } elseif ($action === 'update_receivable_invoice') {
+        require_any_perm(['issues.issue', 'hospitals.create', 'finance.create', 'finance.approve']);
+        try {
+            $invId = (int)($_POST['invoice_id'] ?? 0);
+            $newAmt = (float)($_POST['new_amount'] ?? 0);
+            $newDate = trim((string)($_POST['new_date'] ?? ''));
+            $newDesc = trim((string)($_POST['new_description'] ?? ''));
+            $res = bbms_update_receivable_invoice($invId, $newAmt, $newDate, $newDesc, $uid);
+            set_flash('success', "Updated Receivable Entry {$res['invoice_number']}.");
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+        }
+        redirect('pages/party_ledger.php?mode=' . urlencode($returnMode) . ($returnParty !== '' ? '&party=' . urlencode($returnParty) : ''));
+    } elseif ($action === 'delete_receivable_invoice') {
+        require_any_perm(['issues.issue', 'hospitals.create', 'finance.create', 'finance.approve']);
+        try {
+            $invId = (int)($_POST['invoice_id'] ?? 0);
+            $res = bbms_delete_receivable_invoice($invId, $uid);
+            set_flash('success', "Deleted Receivable Entry {$res['invoice_number']}.");
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+        }
+        redirect('pages/party_ledger.php?mode=' . urlencode($returnMode) . ($returnParty !== '' ? '&party=' . urlencode($returnParty) : ''));
     } elseif ($action === 'add_manual_patient_khata') {
         require_any_perm(['issues.issue', 'patients.create', 'finance.create']);
         $postModeRaw = (string)($_POST['mode'] ?? 'patient');
@@ -415,6 +440,8 @@ $buildReceivableTimeline = static function (array $invoices, string $mode, bool 
             'voucher_id' => 0,
             'particulars' => ($includePatient && !empty($inv['patient_name']) ? $inv['patient_name'] . ' — ' : '')
                 . (bbms_format_bags_list($inv['bags_list'] ?? '') ?: ($inv['notes'] ?: 'Blood Issue / Bill')),
+            'notes' => (string)($inv['notes'] ?? ''),
+            'paid_amount' => (float)($inv['paid_amount'] ?? 0),
             'debit' => (float)$inv['total_amount'],
             'credit' => $samePaid,
             'status' => $inv['status'],
@@ -612,7 +639,7 @@ if (!$isDetailView):
     <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 pb-2 mb-3 border-bottom">
         <div>
             <div class="small fw-bold text-uppercase text-muted" style="font-size:0.7rem;">Party Khata Account (پارٹی کھاتہ)</div>
-            <h2 class="h4 fw-bold mb-0"><?= e($selectedUnified['name']) ?></h2>
+            <h2 class="h3 fw-bold mb-0"><?= e($selectedUnified['name']) ?></h2>
         </div>
         <div class="small text-muted text-md-end">
             <?php if ($selectedUnified['phone'] !== ''): ?><span class="me-2 fw-semibold text-dark"><i class="bi bi-telephone"></i> <?= e($selectedUnified['phone']) ?></span><?php endif; ?>
@@ -679,14 +706,15 @@ if (!$isDetailView):
         <input type="hidden" name="party_phone" value="<?= e($selectedUnified['phone']) ?>">
         <div class="col-md-3">
             <label class="form-label small fw-bold mb-1">Add Khata Entry (لینے / دینے کا اندراج)</label>
-            <select name="entry_type" class="form-select form-select-sm" data-no-search="1">
+            <select name="entry_type" id="plKhataEntryType" class="form-select form-select-sm" data-no-search="1">
                 <option value="receivable">Receivable — لینے ہیں (+)</option>
                 <option value="payable">Payable — دینے ہیں (-)</option>
+                <option value="note">Note Only — صرف یادداشت / پیغام (PKR 0)</option>
             </select>
         </div>
-        <div class="col-md-2">
-            <label class="form-label small fw-semibold mb-1">Amount (PKR) *</label>
-            <input type="number" step="0.01" min="0.01" name="amount" class="form-control form-control-sm" placeholder="e.g. 5000" required>
+        <div class="col-md-2" id="plKhataEntryAmtWrap">
+            <label class="form-label small fw-semibold mb-1">Amount (PKR)</label>
+            <input type="number" step="0.01" min="0" name="amount" id="plKhataEntryAmt" class="form-control form-control-sm" placeholder="e.g. 5000" required>
         </div>
         <div class="col-md-2">
             <label class="form-label small fw-semibold mb-1">Date (DD/MM/YYYY)</label>
@@ -694,7 +722,7 @@ if (!$isDetailView):
         </div>
         <div class="col-md-3">
             <label class="form-label small fw-semibold mb-1">Description / Note</label>
-            <input type="text" name="description" class="form-control form-control-sm" placeholder="Reason / Opening balance / Reference">
+            <input type="text" name="description" id="plKhataEntryDesc" class="form-control form-control-sm" placeholder="Reason / Opening balance / Note">
         </div>
         <div class="col-md-2">
             <button type="submit" class="btn btn-sm btn-dark w-100 fw-semibold"><i class="bi bi-plus-circle me-1"></i>Add Entry</button>
@@ -914,14 +942,18 @@ usort($combinedTimeline, static fn(array $a, array $b): int => strcmp($a['sort_d
                         <?php endif; ?>
                     </td>
                     <td>
+                        <?php $isKhataNote = !$isRecPayRow && strpos((string)($tRow['notes'] ?? ''), '[Khata Note]') === 0; ?>
                         <?php if ($isRecPayRow): ?>
                             <span class="badge bg-success-subtle text-success me-1">Payment Received</span>
+                        <?php elseif ($isKhataNote): ?>
+                            <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle me-1">Note / یادداشت</span>
                         <?php else: ?>
                             <?= status_badge($tRow['status']) ?>
                         <?php endif; ?>
-                        <span class="ms-1"><?= e($tRow['particulars']) ?></span>
+                        <span class="ms-1"><?= e($isKhataNote ? trim(substr((string)$tRow['notes'], 12)) : $tRow['particulars']) ?></span>
                     </td>
                     <td class="text-center bbms-no-print">
+                        <div class="d-inline-flex gap-1 align-items-center">
                         <?php if ($isRecPayRow && !empty($tRow['is_ledger_voucher']) && is_admin() && (int)($tRow['voucher_id'] ?? 0) > 0): ?>
                         <form method="post" class="d-inline" onsubmit="return confirm('Reverse receipt voucher <?= e($tRow['ref']) ?> (<?= e(format_money($tRow['credit'])) ?>)?\nKhata due balance will be restored.');">
                             <?= csrf_field() ?>
@@ -940,17 +972,34 @@ usort($combinedTimeline, static fn(array $a, array $b): int => strcmp($a['sort_d
                             <input type="hidden" name="return_mode" value="<?= e($backUnifiedMode) ?>">
                             <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-2 text-nowrap" title="Reverse accidental payment receipt"><i class="bi bi-arrow-counterclockwise me-1"></i>Reverse</button>
                         </form>
-                        <?php elseif (!$isRecPayRow && $tRow['voucher'] !== '' && $tRow['issue_id'] > 0 && has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
-                        <?= bbms_render_return_issue_form(
-                            (int)$tRow['issue_id'],
-                            (string)$selectedUnified['name'],
-                            '<input type="hidden" name="return_party" value="' . e($selectedUnified['name']) . '"><input type="hidden" name="return_mode" value="' . e($backUnifiedMode) . '">',
-                            'btn btn-sm btn-outline-danger py-0 px-2 text-nowrap',
-                            'Return'
-                        ) ?>
                         <?php else: ?>
-                        <span class="text-muted">—</span>
+                            <?php if (!$isRecPayRow && $tRow['voucher'] !== '' && $tRow['issue_id'] > 0 && has_any_perm(['issues.issue', 'returns.create', 'inventory.create', 'finance.create'])): ?>
+                            <?= bbms_render_return_issue_form(
+                                (int)$tRow['issue_id'],
+                                (string)$selectedUnified['name'],
+                                '<input type="hidden" name="return_party" value="' . e($selectedUnified['name']) . '"><input type="hidden" name="return_mode" value="' . e($backUnifiedMode) . '">',
+                                'btn btn-sm btn-outline-danger py-0 px-2 text-nowrap',
+                                'Return'
+                            ) ?>
+                            <?php endif; ?>
+                            <?php if (!$isRecPayRow && (int)($tRow['invoice_id'] ?? 0) > 0 && has_any_perm(['issues.issue', 'hospitals.create', 'finance.create', 'finance.approve'])): ?>
+                            <button type="button"
+                                class="btn btn-sm btn-outline-dark py-0 px-2 text-nowrap pl-btn-edit-rec"
+                                data-id="<?= (int)$tRow['invoice_id'] ?>"
+                                data-code="<?= e($tRow['ref']) ?>"
+                                data-date="<?= e(format_date($tRow['date'])) ?>"
+                                data-amount="<?= number_format((float)$tRow['debit'], 2, '.', '') ?>"
+                                data-paid="<?= number_format((float)($tRow['paid_amount'] ?? 0), 2, '.', '') ?>"
+                                data-notes="<?= e($isKhataNote ? trim(substr((string)$tRow['notes'], 12)) : ($tRow['notes'] ?: $tRow['particulars'])) ?>"
+                                data-has-issue="<?= ((int)($tRow['issue_id'] ?? 0) > 0) ? '1' : '0' ?>"
+                                data-return-party="<?= e($selectedUnified['name']) ?>"
+                                data-return-mode="<?= e($backUnifiedMode) ?>"
+                                title="Edit or Delete Receivable Entry">
+                                <i class="bi bi-pencil-square me-1"></i>Edit
+                            </button>
+                            <?php endif; ?>
                         <?php endif; ?>
+                        </div>
                     </td>
                     <td class="text-end fw-semibold"><?= $tRow['debit'] > 0 ? format_money($tRow['debit']) : '—' ?></td>
                     <td class="text-end fw-bold text-success"><?= $tRow['credit'] > 0 ? format_money($tRow['credit']) : '—' ?></td>
@@ -1439,6 +1488,11 @@ usort($combinedTimeline, static fn(array $a, array $b): int => strcmp($a['sort_d
 <?php if (!$isPatientScope): ?>
 <ul class="nav nav-tabs mb-3 bbms-no-print">
     <li class="nav-item">
+        <a class="nav-link <?= in_array($mode, ['party', 'all'], true) ? 'active fw-bold text-dark' : '' ?>" href="<?= e(url('pages/party_ledger.php?mode=party')) ?>">
+            <i class="bi bi-building me-1"></i>All Parties — Hospitals &amp; Suppliers (<?= count($unifiedParties) ?>)
+        </a>
+    </li>
+    <li class="nav-item">
         <a class="nav-link <?= $mode === 'hospital' ? 'active fw-bold khata-rec' : 'khata-rec' ?>" href="<?= e(url('pages/party_ledger.php?mode=hospital')) ?>">
             <i class="bi bi-hospital me-1"></i>Hospital / Regular Parties (<?= count($hospitalKhatas) ?>)
         </a>
@@ -1446,11 +1500,6 @@ usort($combinedTimeline, static fn(array $a, array $b): int => strcmp($a['sort_d
     <li class="nav-item">
         <a class="nav-link <?= $mode === 'supplier' ? 'active fw-bold khata-pay' : 'khata-pay' ?>" href="<?= e(url('pages/party_ledger.php?mode=supplier')) ?>">
             <i class="bi bi-box-seam me-1"></i>Supplier Payable (<?= count($supplierKhatas) ?>)
-        </a>
-    </li>
-    <li class="nav-item">
-        <a class="nav-link <?= in_array($mode, ['party', 'all'], true) ? 'active fw-bold text-dark' : '' ?>" href="<?= e(url('pages/party_ledger.php?mode=party')) ?>">
-            <i class="bi bi-building me-1"></i>All Parties — Hospitals &amp; Suppliers (<?= count($unifiedParties) ?>)
         </a>
     </li>
 </ul>
@@ -1466,69 +1515,73 @@ usort($combinedTimeline, static fn(array $a, array $b): int => strcmp($a['sort_d
         return true;
     }));
 ?>
-<!-- COMBINED PARTY SEARCH + JUMP -->
-<div class="bbms-card p-3 mb-3 bbms-no-print">
-    <div class="row g-2 align-items-end">
-        <div class="col-md-5">
-            <label class="form-label small fw-bold mb-1"><i class="bi bi-search me-1"></i>Open Any Party Combined Khata (لینے و دینے والا حساب دیکھیں)</label>
-            <select id="plUnifiedJump" class="form-select form-select-sm" data-searchable="1">
-                <option value="">-- Search &amp; Select Party Name --</option>
-                <?php foreach ($unifiedParties as $up):
-                    $tag = [];
-                    if ($up['receivable_due'] > 0) $tag[] = 'Rec: ' . number_format($up['receivable_due'], 0);
-                    if ($up['payable_due'] > 0) $tag[] = 'Pay: ' . number_format($up['payable_due'], 0);
-                ?>
-                <option value="<?= e(url('pages/party_ledger.php?mode=' . urlencode($mode) . '&party=' . urlencode($up['name']))) ?>">
-                    <?= e($up['name']) ?><?= $up['phone'] ? ' (' . e($up['phone']) . ')' : '' ?><?= !empty($tag) ? ' [' . implode(' | ', $tag) . ']' : '' ?>
-                </option>
-                <?php endforeach; ?>
-            </select>
-        </div>
-        <div class="col-md-4">
-            <label class="form-label small fw-semibold mb-1">Filter Party List (Live Search)</label>
-            <input type="text" id="plLiveFilter" class="form-control form-control-sm" value="<?= e($searchQ) ?>" placeholder="Type party name or phone to filter list...">
-        </div>
-        <div class="col-md-3 d-flex gap-2">
-            <a href="<?= e(url('pages/party_ledger.php?mode=' . urlencode($mode) . '&show=' . ($dueOnly ? 'all' : 'due'))) ?>" class="btn btn-sm <?= $dueOnly ? 'btn-outline-dark' : 'btn-outline-primary' ?> w-100">
-                <?= $dueOnly ? 'Show All Parties' : 'Only Open Due' ?>
-            </a>
+<!-- COMBINED PARTY SEARCH + ADD PARTY SIDE BY SIDE -->
+<div class="row g-3 mb-3 bbms-no-print">
+    <div class="col-lg-6">
+        <div class="bbms-card p-3 h-100">
+            <div class="row g-2 align-items-end">
+                <div class="col-12">
+                    <label class="form-label fw-bold mb-1 text-dark" style="font-size:0.95rem;"><i class="bi bi-search me-1"></i>Open Any Party Combined Khata (لینے و دینے والا حساب دیکھیں)</label>
+                    <select id="plUnifiedJump" class="form-select fw-bold" style="font-size:1.05rem;" data-searchable="1">
+                        <option value="">-- Search &amp; Select Party Name --</option>
+                        <?php foreach ($unifiedParties as $up):
+                            $tag = [];
+                            if ($up['receivable_due'] > 0) $tag[] = 'Rec: ' . number_format($up['receivable_due'], 0);
+                            if ($up['payable_due'] > 0) $tag[] = 'Pay: ' . number_format($up['payable_due'], 0);
+                        ?>
+                        <option value="<?= e(url('pages/party_ledger.php?mode=' . urlencode($mode) . '&party=' . urlencode($up['name']))) ?>">
+                            <?= e($up['name']) ?><?= $up['phone'] ? ' (' . e($up['phone']) . ')' : '' ?><?= !empty($tag) ? ' [' . implode(' | ', $tag) . ']' : '' ?>
+                        </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="col-sm-8">
+                    <label class="form-label small fw-semibold mb-1">Filter Party List (Live Search)</label>
+                    <input type="text" id="plLiveFilter" class="form-control form-control-sm" value="<?= e($searchQ) ?>" placeholder="Type party name or phone to filter list...">
+                </div>
+                <div class="col-sm-4 d-grid">
+                    <a href="<?= e(url('pages/party_ledger.php?mode=' . urlencode($mode) . '&show=' . ($dueOnly ? 'all' : 'due'))) ?>" class="btn btn-sm <?= $dueOnly ? 'btn-outline-dark' : 'btn-outline-primary' ?> fw-semibold">
+                        <?= $dueOnly ? 'Show All Parties' : 'Only Open Due' ?>
+                    </a>
+                </div>
+            </div>
         </div>
     </div>
-</div>
-
-<!-- ADD NEW PARTY / MANUAL RECEIVABLE OR PAYABLE -->
-<div class="bbms-card p-3 mb-3 border border-primary-subtle bbms-no-print">
-    <form method="post" class="row g-2 align-items-end">
-        <?= csrf_field() ?>
-        <input type="hidden" name="action" value="add_manual_khata">
-        <input type="hidden" name="return_mode" value="<?= e($mode) ?>">
-        <div class="col-md-3">
-            <label class="form-label small fw-bold text-primary mb-1"><i class="bi bi-plus-circle me-1"></i>Add Party / Khata *</label>
-            <input type="text" name="party_name" class="form-control form-control-sm" placeholder="Hospital / Clinic / Supplier Name *" required>
+    <div class="col-lg-6">
+        <div class="bbms-card p-3 h-100 border border-primary-subtle">
+            <form method="post" class="row g-2 align-items-end">
+                <?= csrf_field() ?>
+                <input type="hidden" name="action" value="add_manual_khata">
+                <input type="hidden" name="return_mode" value="<?= e($mode) ?>">
+                <div class="col-sm-7">
+                    <label class="form-label small fw-bold text-primary mb-1"><i class="bi bi-plus-circle me-1"></i>Add Party / Khata *</label>
+                    <input type="text" name="party_name" class="form-control form-control-sm fw-semibold" placeholder="Hospital / Clinic / Supplier Name *" required>
+                </div>
+                <div class="col-sm-5">
+                    <label class="form-label small fw-semibold mb-1">Phone</label>
+                    <input type="text" name="party_phone" class="form-control form-control-sm" placeholder="0300-...">
+                </div>
+                <div class="col-sm-5">
+                    <label class="form-label small fw-semibold mb-1">Khata Type (اختیاری)</label>
+                    <select name="entry_type" id="plManualType" class="form-select form-select-sm" data-no-search="1">
+                        <option value="none">Register Party Only (0 Balance)</option>
+                        <option value="receivable">Receivable — لینے ہیں (+)</option>
+                        <option value="payable">Payable — دینے ہیں (-)</option>
+                    </select>
+                </div>
+                <div class="col-sm-3" id="plManualAmtWrap">
+                    <label class="form-label small fw-semibold mb-1">Amount (PKR)</label>
+                    <input type="number" step="0.01" min="0" name="amount" id="plManualAmt" class="form-control form-control-sm" value="0">
+                </div>
+                <div class="col-sm-4 d-grid ms-auto">
+                    <button type="submit" class="btn btn-sm btn-primary fw-semibold">Save Party / Khata</button>
+                </div>
+                <div class="col-12" id="plManualDescWrap">
+                    <input type="text" name="description" class="form-control form-control-sm" placeholder="Optional note / opening balance reason...">
+                </div>
+            </form>
         </div>
-        <div class="col-md-2">
-            <label class="form-label small fw-semibold mb-1">Phone</label>
-            <input type="text" name="party_phone" class="form-control form-control-sm" placeholder="0300-...">
-        </div>
-        <div class="col-md-3">
-            <label class="form-label small fw-semibold mb-1">Khata Type (اختیاری)</label>
-            <select name="entry_type" id="plManualType" class="form-select form-select-sm" data-no-search="1">
-                <option value="none">Register Party Only (0 Balance)</option>
-                <option value="receivable">Receivable — لینے ہیں (+)</option>
-                <option value="payable">Payable — دینے ہیں (-)</option>
-            </select>
-        </div>
-        <div class="col-md-2" id="plManualAmtWrap">
-            <label class="form-label small fw-semibold mb-1">Amount (PKR)</label>
-            <input type="number" step="0.01" min="0" name="amount" id="plManualAmt" class="form-control form-control-sm" value="0">
-        </div>
-        <div class="col-md-2">
-            <button type="submit" class="btn btn-sm btn-primary w-100 fw-semibold">Save Party / Khata</button>
-        </div>
-        <div class="col-12" id="plManualDescWrap">
-            <input type="text" name="description" class="form-control form-control-sm" placeholder="Optional note / opening balance reason...">
-        </div>
-    </form>
+    </div>
 </div>
 
 <!-- ALL PARTIES LINE-BY-LINE DIRECTORY -->
@@ -1556,7 +1609,7 @@ usort($combinedTimeline, static fn(array $a, array $b): int => strcmp($a['sort_d
                 <tr class="pl-party-row" data-search="<?= e(strtolower($up['name'] . ' ' . $up['phone'] . ' ' . implode(' ', $up['codes']))) ?>">
                     <td class="text-muted"><?= $idx + 1 ?></td>
                     <td>
-                        <a href="<?= e(url('pages/party_ledger.php?mode=' . urlencode($mode) . '&party=' . urlencode($up['name']))) ?>" class="fw-bold text-decoration-none text-dark"><?= e($up['name']) ?></a>
+                        <a href="<?= e(url('pages/party_ledger.php?mode=' . urlencode($mode) . '&party=' . urlencode($up['name']))) ?>" class="fw-bold text-decoration-none text-dark fs-6"><?= e($up['name']) ?></a>
                     </td>
                     <td>
                         <?php foreach ($up['categories'] as $cat): ?>
@@ -1978,9 +2031,110 @@ usort($combinedTimeline, static fn(array $a, array $b): int => strcmp($a['sort_d
     </div>
 </div>
 
+<!-- Edit / Delete Receivable Entry Modal -->
+<div class="modal fade bbms-no-print" id="plEditRecModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header py-2 bg-light">
+                <h6 class="modal-title fw-bold mb-0"><i class="bi bi-pencil-square me-1"></i>Edit Receivable Entry (<span id="plRecEditCode"></span>)</h6>
+                <button type="button" class="btn-close btn-sm" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <form method="post" id="plRecEditForm">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="update_receivable_invoice">
+                    <input type="hidden" name="invoice_id" id="plRecEditId" value="">
+                    <input type="hidden" name="return_party" id="plRecEditRetParty" value="">
+                    <input type="hidden" name="return_mode" id="plRecEditRetMode" value="party">
+                    <div class="row g-2 mb-2">
+                        <div class="col-6">
+                            <label class="form-label small fw-semibold mb-1">Amount (PKR)</label>
+                            <input type="number" step="0.01" min="0" name="new_amount" id="plRecEditAmt" class="form-control form-control-sm fw-bold" required>
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label small fw-semibold mb-1">Date (DD/MM/YYYY)</label>
+                            <input type="text" data-pk-date="1" name="new_date" id="plRecEditDate" class="form-control form-control-sm" required>
+                        </div>
+                    </div>
+                    <div class="mb-2">
+                        <label class="form-label small fw-semibold mb-1">Description / Note</label>
+                        <input type="text" name="new_description" id="plRecEditDesc" class="form-control form-control-sm" placeholder="Reason / Note">
+                    </div>
+                    <div class="d-flex justify-content-end gap-2 mt-3 pt-2 border-top">
+                        <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+                        <button type="submit" class="btn btn-sm btn-dark fw-semibold"><i class="bi bi-save me-1"></i>Save Changes</button>
+                    </div>
+                </form>
+                <form method="post" id="plRecDelForm" class="mt-2 pt-2 border-top d-none" onsubmit="return confirm('Delete this Receivable / Note entry permanently?');">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="delete_receivable_invoice">
+                    <input type="hidden" name="invoice_id" id="plRecDelId" value="">
+                    <input type="hidden" name="return_party" id="plRecDelRetParty" value="">
+                    <input type="hidden" name="return_mode" id="plRecDelRetMode" value="party">
+                    <button type="submit" class="btn btn-sm btn-outline-danger w-100 fw-semibold"><i class="bi bi-trash me-1"></i>Delete This Entry</button>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+
 <?php
 $extra_scripts = '<script>
 document.addEventListener("DOMContentLoaded", function(){
+    const recModEl = document.getElementById("plEditRecModal");
+    if (recModEl && window.bootstrap) {
+        const recMod = new bootstrap.Modal(recModEl);
+        document.querySelectorAll(".pl-btn-edit-rec").forEach(function(btn){
+            btn.addEventListener("click", function(){
+                const id = btn.getAttribute("data-id") || "";
+                const retParty = btn.getAttribute("data-return-party") || "";
+                const retMode = btn.getAttribute("data-return-mode") || "party";
+                const paid = parseFloat(btn.getAttribute("data-paid") || "0");
+                const hasIssue = btn.getAttribute("data-has-issue") === "1";
+                document.getElementById("plRecEditId").value = id;
+                document.getElementById("plRecEditCode").textContent = btn.getAttribute("data-code") || "";
+                document.getElementById("plRecEditAmt").value = btn.getAttribute("data-amount") || "0";
+                document.getElementById("plRecEditDate").value = btn.getAttribute("data-date") || "";
+                document.getElementById("plRecEditDesc").value = btn.getAttribute("data-notes") || "";
+                document.getElementById("plRecEditRetParty").value = retParty;
+                document.getElementById("plRecEditRetMode").value = retMode;
+                const delForm = document.getElementById("plRecDelForm");
+                if (delForm) {
+                    const canDel = (!hasIssue && paid <= 0.009);
+                    delForm.classList.toggle("d-none", !canDel);
+                    if (canDel) {
+                        document.getElementById("plRecDelId").value = id;
+                        document.getElementById("plRecDelRetParty").value = retParty;
+                        document.getElementById("plRecDelRetMode").value = retMode;
+                    }
+                }
+                recMod.show();
+            });
+        });
+    }
+    const khType = document.getElementById("plKhataEntryType");
+    const khAmt = document.getElementById("plKhataEntryAmt");
+    const khAmtWrap = document.getElementById("plKhataEntryAmtWrap");
+    const khDesc = document.getElementById("plKhataEntryDesc");
+    if (khType && khAmt && khDesc) {
+        function syncKhType() {
+            const isNote = (khType.value === "note");
+            if (khAmtWrap) khAmtWrap.classList.toggle("d-none", isNote);
+            if (isNote) {
+                khAmt.value = "0";
+                khAmt.removeAttribute("required");
+                khDesc.setAttribute("required", "required");
+                khDesc.placeholder = "Write Note / Message / Reminder *";
+            } else {
+                khAmt.setAttribute("required", "required");
+                if (khAmt.value === "0") khAmt.value = "";
+                khDesc.removeAttribute("required");
+                khDesc.placeholder = "Reason / Opening balance / Note";
+            }
+        }
+        khType.addEventListener("change", syncKhType);
+        syncKhType();
+    }
     const expModEl = document.getElementById("plEditExpModal");
     if (expModEl && window.bootstrap) {
         const expMod = new bootstrap.Modal(expModEl);

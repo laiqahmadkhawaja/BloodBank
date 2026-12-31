@@ -3775,6 +3775,54 @@ function bbms_get_daily_working_summary(
     $paySql .= " ORDER BY py.id DESC";
     $paymentRows = db_fetch_all($paySql, $payParams);
 
+    // 3b. Include Pure Ledger Receipt Vouchers (RV-...) and Payable Payment Vouchers (PV-...) from Party Khata
+    bbms_ensure_ledger_vouchers_table();
+    [$plvWhere, $plvParams] = $buildTimeWhere('plv.voucher_date', 'plv.created_at');
+    $plvSql = "SELECT plv.*, COALESCE(u.full_name, 'Staff') AS staff_name
+               FROM party_ledger_vouchers plv
+               LEFT JOIN users u ON u.id = plv.created_by
+               WHERE plv.status = 'Active' AND {$plvWhere}";
+    if ($staffUserId !== null && $staffUserId > 0) {
+        $plvSql .= " AND plv.created_by = ?";
+        $plvParams[] = $staffUserId;
+    }
+    $plvSql .= " ORDER BY plv.id DESC";
+    $plvRows = db_fetch_all($plvSql, $plvParams);
+    $plvPayableExpenses = [];
+    foreach ($plvRows as $plv) {
+        if (($plv['ledger_side'] ?? '') === 'receivable') {
+            $paymentRows[] = [
+                'id' => 900000000 + (int)$plv['id'],
+                'issue_id' => 0,
+                'receipt_number' => (string)$plv['voucher_code'],
+                'invoice_number' => '',
+                'patient_name' => (string)$plv['party_name'],
+                'hospital_name' => (string)$plv['party_name'],
+                'payment_type' => 'Khata Receipt',
+                'payment_method' => (string)$plv['payment_method'],
+                'amount' => (float)$plv['amount'],
+                'is_refund' => 0,
+                'notes' => (string)($plv['notes'] ?? ''),
+                'created_at' => (string)$plv['created_at'],
+                'payment_date' => (string)$plv['voucher_date'],
+                'staff_name' => (string)($plv['staff_name'] ?? 'Staff'),
+            ];
+        } elseif (($plv['ledger_side'] ?? '') === 'payable') {
+            $plvPayableExpenses[] = [
+                'id' => 900000000 + (int)$plv['id'],
+                'expense_code' => (string)$plv['voucher_code'],
+                'expense_date' => (string)$plv['voucher_date'],
+                'category' => 'Supplier Payable Paid',
+                'amount' => (float)$plv['amount'],
+                'payment_method' => (string)$plv['payment_method'],
+                'vendor_name' => (string)$plv['party_name'],
+                'description' => (string)($plv['notes'] ?? ''),
+                'created_at' => (string)$plv['created_at'],
+                'staff_name' => (string)($plv['staff_name'] ?? 'Staff'),
+            ];
+        }
+    }
+
     // 4. Invoices / Credit Sales with Due created in period
     [$invWhere, $invParams] = $buildTimeWhere('inv.invoice_date', 'inv.created_at');
     $invDueSql = "SELECT inv.id, inv.invoice_number, inv.invoice_date, inv.total_amount, inv.paid_amount, inv.balance_amount,
@@ -3821,6 +3869,9 @@ function bbms_get_daily_working_summary(
             }
         }
         $expenseRows[] = $ex;
+    }
+    foreach ($plvPayableExpenses as $pExp) {
+        $expenseRows[] = $pExp;
     }
 
     // Reconcile Pending Stock approvals that happened inside this window -> grouped Purchase In + allocated cost
@@ -5375,7 +5426,24 @@ function bbms_add_manual_party_khata_entry(string $partyName, string $phone, str
         $hosp = bbms_create_or_update_quick_hospital($partyName, $phone, $uid);
         $hospId = (int)$hosp['id'];
 
-        if ($amount > 0) {
+        if ($entryType === 'note') {
+            if ($description === '') {
+                throw new RuntimeException('Please write a Note / Message first.');
+            }
+            $patId = bbms_get_or_create_hospital_account_patient($hospId, 'O+', $uid);
+            $invNo = next_document_number('invoice');
+            $invId = db_insert(
+                "INSERT INTO invoices (invoice_number, invoice_date, hospital_id, patient_id, subtotal, discount_amount, tax_amount, total_amount, paid_amount, balance_amount, status, notes, created_by)
+                 VALUES (?, ?, ?, ?, 0.00, 0, 0, 0.00, 0.00, 0.00, 'Paid', ?, ?)",
+                [$invNo, $parsedEntryDate, $hospId, $patId, '[Khata Note] ' . $description, $uid]
+            );
+            db_insert(
+                "INSERT INTO invoice_items (invoice_id, item_type, description, quantity, unit_price, line_total)
+                 VALUES (?, 'Khata Note', ?, 1, 0.00, 0.00)",
+                [$invId, $description]
+            );
+            audit_log('MANUAL_KHATA_NOTE', 'finance', $invId, $invNo, null, ['party' => $partyName, 'note' => $description, 'date' => $parsedEntryDate]);
+        } elseif ($amount > 0) {
             if ($entryType === 'receivable') {
                 $patId = bbms_get_or_create_hospital_account_patient($hospId, 'O+', $uid);
                 $invNo = next_document_number('invoice');
@@ -5405,6 +5473,89 @@ function bbms_add_manual_party_khata_entry(string $partyName, string $phone, str
 
         db_commit();
         return ['name' => (string)$hosp['hospital_name'], 'hospital_id' => $hospId, 'entry_type' => $entryType, 'amount' => $amount];
+    } catch (Throwable $e) {
+        db_rollback();
+        throw $e;
+    }
+}
+
+function bbms_update_receivable_invoice(int $invId, float $newAmount, string $newDate, string $newDesc, int $uid): array
+{
+    if ($invId <= 0) {
+        throw new RuntimeException('Invalid receivable entry.');
+    }
+    $newAmount = max(0.0, round($newAmount, 2));
+    $parsedDate = trim($newDate) !== '' ? (bbms_parse_date($newDate, date('Y-m-d')) ?: date('Y-m-d')) : date('Y-m-d');
+    $newDesc = trim($newDesc);
+
+    db_begin();
+    try {
+        $inv = db_fetch_one("SELECT * FROM invoices WHERE id = ? AND is_deleted = 0 FOR UPDATE", [$invId], 'i');
+        if (!$inv) {
+            throw new RuntimeException('Receivable entry not found.');
+        }
+        $paid = round((float)$inv['paid_amount'], 2);
+        if ($newAmount + 0.009 < $paid) {
+            throw new RuntimeException('Amount cannot be less than already received (' . format_money($paid) . '). Reverse the receipt first.');
+        }
+        $oldNotes = (string)($inv['notes'] ?? '');
+        $isNote = (strpos($oldNotes, '[Khata Note]') === 0);
+        if (!$isNote && $newAmount <= 0.009 && $paid <= 0.009 && $newDesc === '') {
+            throw new RuntimeException('Please enter a valid Amount or Note.');
+        }
+        $newBal = max(0.0, round($newAmount - $paid, 2));
+        if ($newAmount <= 0.009 && $paid <= 0.009) {
+            $newStat = 'Paid';
+            $finalNotes = $newDesc !== '' ? '[Khata Note] ' . $newDesc : '[Khata Note] Reminder';
+        } else {
+            $newStat = $newBal <= 0.009 ? 'Paid' : ($paid > 0.009 ? 'Partially Paid' : 'Unpaid');
+            $finalNotes = $newDesc !== '' ? $newDesc : $oldNotes;
+        }
+        db_exec(
+            "UPDATE invoices SET invoice_date = ?, subtotal = ?, total_amount = ?, balance_amount = ?, status = ?, notes = ? WHERE id = ?",
+            [$parsedDate, $newAmount, $newAmount, $newBal, $newStat, $finalNotes, $invId],
+            'sdddssi'
+        );
+        if (empty($inv['issue_id']) && $newDesc !== '') {
+            $itemCnt = (int)db_fetch_val("SELECT COUNT(*) FROM invoice_items WHERE invoice_id = ?", [$invId], 'i');
+            if ($itemCnt === 1) {
+                db_exec(
+                    "UPDATE invoice_items SET description = ?, unit_price = ?, line_total = ? WHERE invoice_id = ?",
+                    [$newDesc, $newAmount, $newAmount, $invId],
+                    'sddi'
+                );
+            }
+        }
+        audit_log('RECEIVABLE_ENTRY_UPDATED', 'finance', $invId, (string)$inv['invoice_number'], ['amount' => $inv['total_amount'], 'date' => $inv['invoice_date']], ['amount' => $newAmount, 'date' => $parsedDate, 'notes' => $finalNotes]);
+        db_commit();
+        return ['invoice_number' => (string)$inv['invoice_number'], 'total_amount' => $newAmount];
+    } catch (Throwable $e) {
+        db_rollback();
+        throw $e;
+    }
+}
+
+function bbms_delete_receivable_invoice(int $invId, int $uid): array
+{
+    if ($invId <= 0) {
+        throw new RuntimeException('Invalid receivable entry.');
+    }
+    db_begin();
+    try {
+        $inv = db_fetch_one("SELECT * FROM invoices WHERE id = ? AND is_deleted = 0 FOR UPDATE", [$invId], 'i');
+        if (!$inv) {
+            throw new RuntimeException('Receivable entry not found.');
+        }
+        if ((int)($inv['issue_id'] ?? 0) > 0) {
+            throw new RuntimeException('Blood issue bills cannot be deleted from here. Use Return if needed.');
+        }
+        if ((float)$inv['paid_amount'] > 0.009) {
+            throw new RuntimeException('Cannot delete an entry that already has payments received. Reverse the receipt first.');
+        }
+        db_exec("UPDATE invoices SET is_deleted = 1, status = 'Cancelled' WHERE id = ?", [$invId], 'i');
+        audit_log('RECEIVABLE_ENTRY_DELETED', 'finance', $invId, (string)$inv['invoice_number'], ['amount' => $inv['total_amount'], 'notes' => $inv['notes']], ['is_deleted' => 1]);
+        db_commit();
+        return ['invoice_number' => (string)$inv['invoice_number']];
     } catch (Throwable $e) {
         db_rollback();
         throw $e;

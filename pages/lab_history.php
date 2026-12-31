@@ -259,6 +259,14 @@ include __DIR__ . '/../includes/layout_start.php';
     #labHistoryExpensesTable th, #labHistoryExpensesTable td,
     #labHistoryFinalCashCard th, #labHistoryFinalCashCard td { padding: 3px 5px !important; font-size: 9.5px !important; border-color: #000 !important; color: #000 !important; }
     .bbms-card { margin-bottom: 6px !important; box-shadow: none !important; border-color: #000 !important; }
+    #lhSummaryCardsRow { display: flex !important; flex-wrap: nowrap !important; gap: 6px !important; margin: 0 0 6px 0 !important; }
+    #lhSummaryCardsRow > div { flex: 1 1 0 !important; width: auto !important; max-width: none !important; padding: 0 !important; }
+    #lhSummaryCardsRow .bbms-stat-card { padding: 4px 7px !important; height: 100% !important; }
+    #lhSummaryCardsRow .small { font-size: 8.5px !important; }
+    #lhSummaryCardsRow .fs-5, #lhSummaryCardsRow .fs-6 { font-size: 12px !important; line-height: 1.2 !important; }
+    #lhBottomPairRow { display: flex !important; flex-wrap: nowrap !important; gap: 8px !important; margin: 4px 0 0 0 !important; align-items: stretch !important; }
+    #lhBottomPairRow > div { flex: 1 1 50% !important; width: 50% !important; max-width: 50% !important; padding: 0 !important; }
+    #labHistoryExpensesCard, #labHistoryFinalCashCard { margin-top: 0 !important; height: 100% !important; }
 }
 </style>
 
@@ -347,7 +355,7 @@ include __DIR__ . '/../includes/layout_start.php';
 </div>
 
 <!-- Summary Strip -->
-<div class="row g-2 mb-3">
+<div class="row g-2 mb-3" id="lhSummaryCardsRow">
     <?php if ($viewMode === 'due'): ?>
     <div class="col-6 col-md-3">
         <div class="bbms-stat-card p-2 px-3">
@@ -553,8 +561,10 @@ include __DIR__ . '/../includes/layout_start.php';
 <?php endif; ?>
 
 <?php if ($viewMode !== 'due'): ?>
+<div class="row g-3 <?= $viewMode === 'expenses' ? '' : 'mt-1' ?>" id="lhBottomPairRow">
+<div class="<?= $viewMode === 'all' ? 'col-12 col-lg-6' : 'col-12' ?>">
 <!-- Lab Expenses History -->
-<div class="bbms-card <?= $viewMode === 'expenses' ? '' : 'mt-3' ?>" id="labHistoryExpensesCard">
+<div class="bbms-card h-100" id="labHistoryExpensesCard">
     <div class="bbms-card-header py-2 px-3">
         <span class="fw-bold"><i class="bi bi-wallet2 text-danger me-2"></i>Lab Expenses (لیب خرچہ)</span>
         <span class="badge bg-danger"><?= count($labExpenses) ?> <?= count($labExpenses) === 1 ? 'Expense' : 'Expenses' ?></span>
@@ -616,11 +626,13 @@ include __DIR__ . '/../includes/layout_start.php';
         </table>
     </div>
 </div>
+</div>
 <?php endif; ?>
 
 <?php if ($viewMode === 'all'): ?>
+<div class="col-12 col-lg-6">
 <!-- Final Remaining Cash Summary -->
-<div class="bbms-card mt-3 border-success" id="labHistoryFinalCashCard">
+<div class="bbms-card h-100 border-success" id="labHistoryFinalCashCard">
     <div class="bbms-card-header py-2 px-3 bg-success-subtle text-dark fw-bold">
         <span><i class="bi bi-cash-coin text-success me-2"></i>Final Remaining Cash in Hand (بقایا نقد رقم)</span>
     </div>
@@ -653,7 +665,9 @@ include __DIR__ . '/../includes/layout_start.php';
         </table>
     </div>
 </div>
+</div>
 <?php endif; ?>
+<?php if ($viewMode !== 'due'): ?></div><?php endif; ?>
 
 <!-- Bottom Export / Share / Print Bar -->
 <div class="mt-3 d-flex justify-content-between align-items-center flex-wrap gap-2 bbms-no-print" id="lhBottomExportBar">

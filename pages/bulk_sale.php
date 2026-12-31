@@ -108,17 +108,7 @@ include __DIR__ . '/../includes/layout_start.php';
             <div class="bbms-card p-3 mb-3">
                 <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
                     <label class="form-label fw-bold small mb-0">1. Hospital / Regular Party / Buyer (ہسپتال یا پارٹی)</label>
-                    <div class="d-flex align-items-center flex-wrap gap-2">
-                        <div class="btn-group btn-group-sm" role="group">
-                            <input type="radio" class="btn-check" name="patient_mode" id="bsExisting" value="existing" <?= $initMode === 'existing' ? 'checked' : '' ?>>
-                            <label class="btn btn-outline-primary fw-semibold" for="bsExisting">Regular Party / Hospital</label>
-                            <input type="radio" class="btn-check" name="patient_mode" id="bsNew" value="bulk_sale" <?= $initMode === 'bulk_sale' ? 'checked' : '' ?>>
-                            <label class="btn btn-outline-dark fw-semibold" for="bsNew">New / Walk-In Buyer</label>
-                        </div>
-                        <button type="button" class="btn btn-sm btn-primary fw-semibold" id="btnToggleQuickParty">
-                            <i class="bi bi-plus-circle me-1"></i>Add New Party
-                        </button>
-                    </div>
+                    <input type="hidden" name="patient_mode" id="bsExisting" value="existing">
                 </div>
 
                 <div id="bsExistingBox" class="<?= $initMode === 'existing' ? '' : 'd-none' ?>">
@@ -142,47 +132,55 @@ include __DIR__ . '/../includes/layout_start.php';
                         </div>
                     </div>
 
-                    <input type="text" class="form-control form-control-sm mb-2" placeholder="Search Hospital / Party by Name, Phone, or Code..." data-filter-select="bsPartySel">
-                    <select name="existing_patient_id" id="bsPartySel" class="form-select fw-bold" style="font-size:1.05rem;">
-                        <option value="">-- Select Hospital / Party --</option>
-                        <option value="__add_new__">+ Add New Hospital / Party (نیا ہسپتال / پارٹی شامل کریں)</option>
-                        <optgroup label="Hospitals / Regular Parties (ہسپتال / پارٹیز)">
-                        <?php foreach ($hospitals as $hp):
-                            if ($hp['hospital_name'] === 'Walk-In / Direct Counter') continue;
-                            $hpDue = (float)($hp['due_balance'] ?? 0);
-                            $hpVal = 'H:' . (int)$hp['id'];
-                            $hpPhone = ($hp['contact_phone'] && $hp['contact_phone'] !== '—' && $hp['contact_phone'] !== '0000-0000000') ? $hp['contact_phone'] : '';
-                        ?>
-                        <option value="<?= e($hpVal) ?>" <?= $preselectParty === $hpVal ? 'selected' : '' ?>
-                                data-due="<?= e(number_format($hpDue, 2, '.', '')) ?>"
-                                data-code="<?= e($hp['hospital_code']) ?>"
-                                data-khata="<?= e(url('pages/party_ledger.php?mode=hospital&key=' . (int)$hp['id'])) ?>">
-                            <?= e($hp['hospital_name']) ?> (Hospital) [<?= e($hp['hospital_code']) ?>]<?= $hpPhone ? ' — ' . e($hpPhone) : '' ?><?= $hpDue > 0 ? ' [Due: PKR ' . number_format($hpDue, 0) . ']' : '' ?>
-                        </option>
-                        <?php endforeach; ?>
-                        </optgroup>
-                        <optgroup label="Individual Parties / Buyers">
-                        <?php foreach ($patients as $pt):
-                            $ptDue = (float)($pt['due_balance'] ?? 0);
-                            $ptKey = bbms_party_key_from_row((string)$pt['full_name'], $pt['contact_phone'] ?? '', (int)($pt['hospital_id'] ?? 0));
-                            $ptVal = 'P:' . (int)$pt['id'];
-                        ?>
-                        <option value="<?= e($ptVal) ?>" <?= $preselectParty === $ptVal ? 'selected' : '' ?>
-                                data-due="<?= e(number_format($ptDue, 2, '.', '')) ?>"
-                                data-code="<?= e($pt['patient_code']) ?>"
-                                data-khata="<?= e(url('pages/party_ledger.php?mode=buyer&key=' . urlencode($ptKey))) ?>">
-                            <?= e($pt['full_name']) ?> [<?= e($pt['patient_code']) ?>]<?= $pt['contact_phone'] ? ' — ' . e($pt['contact_phone']) : '' ?><?= $ptDue > 0 ? ' [Due: PKR ' . number_format($ptDue, 0) . ']' : '' ?>
-                        </option>
-                        <?php endforeach; ?>
-                        </optgroup>
-                    </select>
-                    <div id="bsKhataBanner" class="alert alert-info py-2 px-3 small mt-2 mb-0 d-none d-flex justify-content-between align-items-center flex-wrap gap-2">
-                        <div>
-                            <i class="bi bi-journal-text me-1"></i>
-                            <strong>Khata:</strong> <code id="bsKhataCode"></code> &bull;
-                            <strong>Previous Due:</strong> <span id="bsKhataDue" class="fw-bold text-danger fs-6"></span>
+                    <div class="row g-2 align-items-center">
+                        <div class="col-lg-6">
+                            <div class="d-flex gap-2">
+                                <input type="text" class="form-control form-control-sm" style="max-width:190px;" placeholder="Search Party..." data-filter-select="bsPartySel">
+                                <select name="existing_patient_id" id="bsPartySel" class="form-select fw-bold border-2 border-dark" style="font-size:1.15rem; min-height:44px; color:#0f172a;">
+                                    <option value="">-- Select Hospital / Party --</option>
+                                    <option value="__add_new__">+ Add New Hospital / Party (نیا ہسپتال / پارٹی شامل کریں)</option>
+                                    <optgroup label="Hospitals / Regular Parties (ہسپتال / پارٹیز)">
+                                    <?php foreach ($hospitals as $hp):
+                                        if ($hp['hospital_name'] === 'Walk-In / Direct Counter') continue;
+                                        $hpDue = (float)($hp['due_balance'] ?? 0);
+                                        $hpVal = 'H:' . (int)$hp['id'];
+                                        $hpPhone = ($hp['contact_phone'] && $hp['contact_phone'] !== '—' && $hp['contact_phone'] !== '0000-0000000') ? $hp['contact_phone'] : '';
+                                    ?>
+                                    <option value="<?= e($hpVal) ?>" <?= $preselectParty === $hpVal ? 'selected' : '' ?>
+                                            data-due="<?= e(number_format($hpDue, 2, '.', '')) ?>"
+                                            data-code="<?= e($hp['hospital_code']) ?>"
+                                            data-khata="<?= e(url('pages/party_ledger.php?mode=hospital&key=' . (int)$hp['id'])) ?>">
+                                        <?= e($hp['hospital_name']) ?> (Hospital) [<?= e($hp['hospital_code']) ?>]<?= $hpPhone ? ' — ' . e($hpPhone) : '' ?><?= $hpDue > 0 ? ' [Due: PKR ' . number_format($hpDue, 0) . ']' : '' ?>
+                                    </option>
+                                    <?php endforeach; ?>
+                                    </optgroup>
+                                    <optgroup label="Individual Parties / Buyers">
+                                    <?php foreach ($patients as $pt):
+                                        $ptDue = (float)($pt['due_balance'] ?? 0);
+                                        $ptKey = bbms_party_key_from_row((string)$pt['full_name'], $pt['contact_phone'] ?? '', (int)($pt['hospital_id'] ?? 0));
+                                        $ptVal = 'P:' . (int)$pt['id'];
+                                    ?>
+                                    <option value="<?= e($ptVal) ?>" <?= $preselectParty === $ptVal ? 'selected' : '' ?>
+                                            data-due="<?= e(number_format($ptDue, 2, '.', '')) ?>"
+                                            data-code="<?= e($pt['patient_code']) ?>"
+                                            data-khata="<?= e(url('pages/party_ledger.php?mode=buyer&key=' . urlencode($ptKey))) ?>">
+                                        <?= e($pt['full_name']) ?> [<?= e($pt['patient_code']) ?>]<?= $pt['contact_phone'] ? ' — ' . e($pt['contact_phone']) : '' ?><?= $ptDue > 0 ? ' [Due: PKR ' . number_format($ptDue, 0) . ']' : '' ?>
+                                    </option>
+                                    <?php endforeach; ?>
+                                    </optgroup>
+                                </select>
+                            </div>
                         </div>
-                        <a href="#" id="bsKhataLink" target="_blank" class="btn btn-sm btn-primary py-0 px-2">Open Khata</a>
+                        <div class="col-lg-6">
+                            <div id="bsKhataBanner" class="alert alert-info py-2 px-3 small mb-0 d-none d-flex justify-content-between align-items-center flex-wrap gap-2">
+                                <div>
+                                    <i class="bi bi-journal-text me-1"></i>
+                                    <strong>Khata:</strong> <code id="bsKhataCode"></code> &bull;
+                                    <strong>Previous Due:</strong> <span id="bsKhataDue" class="fw-bold text-danger fs-6"></span>
+                                </div>
+                                <a href="#" id="bsKhataLink" target="_blank" class="btn btn-sm btn-primary py-0 px-2">Open Khata</a>
+                            </div>
+                        </div>
                     </div>
                 </div>
 
@@ -388,82 +386,89 @@ include __DIR__ . '/../includes/layout_start.php';
                 <?php endif; ?>
             </div>
 
-            <!-- 3. CROSS MATCH & RECEIVER DETAILS -->
-            <div class="bbms-card p-3 mb-3">
-                <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
-                    <span class="fw-bold small">3. Cross Match &amp; Receiver Details (کراس میچ اور وصول کنندہ)</span>
-                    <div class="btn-group btn-group-sm" role="group">
-                        <input type="radio" class="btn-check" name="crossmatch_mode" id="bsXmWithout" value="without" checked>
-                        <label class="btn btn-outline-warning text-dark fw-semibold" for="bsXmWithout">Without Cross Match</label>
-                        <input type="radio" class="btn-check" name="crossmatch_mode" id="bsXmCompat" value="compatible">
-                        <label class="btn btn-outline-success fw-semibold" for="bsXmCompat">Cross Match Compatible</label>
+            <!-- 3. CROSS MATCH & RECEIVER DETAILS + 4. BILLING & KHATA (SIDE BY SIDE) -->
+            <div class="row g-3 mb-3">
+                <div class="col-lg-5">
+                    <div class="bbms-card p-3 h-100">
+                        <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
+                            <span class="fw-bold small">3. Cross Match &amp; Receiver (وصول کنندہ)</span>
+                            <div class="btn-group btn-group-sm" role="group">
+                                <input type="radio" class="btn-check" name="crossmatch_mode" id="bsXmWithout" value="without" checked>
+                                <label class="btn btn-outline-warning text-dark fw-semibold py-0 px-2" for="bsXmWithout">Without CM</label>
+                                <input type="radio" class="btn-check" name="crossmatch_mode" id="bsXmCompat" value="compatible">
+                                <label class="btn btn-outline-success fw-semibold py-0 px-2" for="bsXmCompat">Compatible</label>
+                            </div>
+                        </div>
+                        <div class="row g-2">
+                            <div class="col-6">
+                                <label class="form-label small fw-semibold mb-1">Received By</label>
+                                <input type="text" name="received_by" class="form-control form-control-sm" placeholder="Receiver name">
+                            </div>
+                            <div class="col-6">
+                                <label class="form-label small fw-semibold mb-1">Receiver Phone</label>
+                                <input type="text" name="receiver_phone" class="form-control form-control-sm" placeholder="0300-...">
+                            </div>
+                            <div class="col-12">
+                                <label class="form-label small fw-semibold mb-1">Remarks / Bill Note</label>
+                                <input type="text" name="notes" class="form-control form-control-sm" placeholder="Optional note">
+                            </div>
+                        </div>
                     </div>
                 </div>
-                <div class="row g-2">
-                    <div class="col-md-4">
-                        <label class="form-label small fw-semibold">Received By</label>
-                        <input type="text" name="received_by" class="form-control form-control-sm" placeholder="Receiver name">
-                    </div>
-                    <div class="col-md-4">
-                        <label class="form-label small fw-semibold">Receiver Phone</label>
-                        <input type="text" name="receiver_phone" class="form-control form-control-sm" placeholder="0300-...">
-                    </div>
-                    <div class="col-md-4">
-                        <label class="form-label small fw-semibold">Remarks / Bill Note</label>
-                        <input type="text" name="notes" class="form-control form-control-sm" placeholder="Optional note">
+
+                <div class="col-lg-7">
+                    <div class="bbms-card p-3 h-100">
+                        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                            <span class="fw-bold small">4. Bulk Sale Bill &amp; Khata (بل اور کھاتہ)</span>
+                            <div class="small">
+                                Bags: <strong id="bsCount">0</strong> &bull; Sub: <strong id="bsSubtotal">0.00</strong>
+                            </div>
+                        </div>
+                        <div class="row g-2 mb-2">
+                            <div class="col-6 col-sm-3">
+                                <label class="form-label small fw-bold mb-1">Bill Total</label>
+                                <input type="number" step="0.01" min="0" name="custom_total_amount" id="bsNet" class="form-control form-control-sm fw-bold text-end" value="0.00">
+                            </div>
+                            <div class="col-6 col-sm-2">
+                                <label class="form-label small mb-1">Discount</label>
+                                <input type="number" step="0.01" min="0" name="discount_amount" id="bsDiscount" class="form-control form-control-sm" value="" placeholder="0">
+                            </div>
+                            <div class="col-6 col-sm-3">
+                                <label class="form-label small mb-1">Method</label>
+                                <select name="payment_method" id="bsPayMethod" class="form-select form-select-sm">
+                                    <?php foreach ($paymentMethods as $pm):
+                                        $pmLabel = $pm['item_label'];
+                                        $pmText = (strcasecmp($pmLabel, 'Due') === 0) ? 'Due (رقم لینی ہے)' : $pmLabel;
+                                    ?><option value="<?= e($pmLabel) ?>"><?= e($pmText) ?></option><?php endforeach; ?>
+                                </select>
+                            </div>
+                            <div class="col-6 col-sm-2">
+                                <label class="form-label small fw-semibold mb-1">Paid</label>
+                                <input type="number" step="0.01" min="0" name="paid_amount" id="bsPaid" class="form-control form-control-sm fw-bold" value="0">
+                            </div>
+                            <div class="col-12 col-sm-2">
+                                <label class="form-label small fw-semibold mb-1 text-danger">Due</label>
+                                <input type="text" id="bsDue" class="form-control form-control-sm fw-bold text-danger bg-light" value="0.00" readonly>
+                            </div>
+                        </div>
+                        <div class="row g-2">
+                            <div class="col-6">
+                                <button type="submit" name="submit_action" value="issue_bill" class="btn btn-sm btn-dark w-100 fw-semibold py-2">
+                                    <i class="bi bi-receipt me-1"></i>Issue &amp; Print Bill
+                                </button>
+                            </div>
+                            <div class="col-6">
+                                <button type="submit" name="submit_action" value="issue_only" class="btn btn-sm btn-blood w-100 fw-semibold py-2">
+                                    <i class="bi bi-check2-circle me-1"></i>Issue Stock Only
+                                </button>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </div>
         </div>
 
-        <!-- 4. BILLING & KHATA SUMMARY -->
         <div class="col-12">
-            <div class="bbms-card p-3 mb-3">
-                <div class="fw-bold small mb-2">4. Bulk Sale Bill &amp; Khata (بل اور کھاتہ)</div>
-                <div class="d-flex justify-content-between small mb-1"><span>Selected Bags:</span><strong id="bsCount">0</strong></div>
-                <div class="d-flex justify-content-between small mb-2"><span>Subtotal:</span><strong id="bsSubtotal">0.00</strong></div>
-                <div class="d-flex justify-content-between align-items-center border-top pt-2 mb-2">
-                    <span class="fw-bold">Net / Bill Total (<?= e(setting('currency_symbol', 'PKR')) ?>):</span>
-                    <input type="number" step="0.01" min="0" name="custom_total_amount" id="bsNet" class="form-control form-control-sm fw-bold text-end" style="width:130px;font-size:1.05rem;" value="0.00">
-                </div>
-                <div class="row g-2 mb-2">
-                    <div class="col-6">
-                        <label class="form-label small mb-0">Discount</label>
-                        <input type="number" step="0.01" min="0" name="discount_amount" id="bsDiscount" class="form-control form-control-sm" value="" placeholder="0">
-                    </div>
-                    <div class="col-6">
-                        <label class="form-label small mb-0">Payment Method</label>
-                        <select name="payment_method" id="bsPayMethod" class="form-select form-select-sm">
-                            <?php foreach ($paymentMethods as $pm):
-                                $pmLabel = $pm['item_label'];
-                                $pmText = (strcasecmp($pmLabel, 'Due') === 0) ? 'Due — Receivable (رقم لینی ہے)' : $pmLabel;
-                            ?><option value="<?= e($pmLabel) ?>"><?= e($pmText) ?></option><?php endforeach; ?>
-                        </select>
-                    </div>
-                </div>
-                <div class="row g-2 mb-3">
-                    <div class="col-6">
-                        <label class="form-label small fw-semibold mb-1">Paid Amount</label>
-                        <input type="number" step="0.01" min="0" name="paid_amount" id="bsPaid" class="form-control form-control-sm fw-bold" value="0">
-                    </div>
-                    <div class="col-6">
-                        <label class="form-label small fw-semibold mb-1 text-danger">Due / Balance</label>
-                        <input type="text" id="bsDue" class="form-control form-control-sm fw-bold text-danger bg-light" value="0.00" readonly>
-                    </div>
-                </div>
-                <div class="row g-2">
-                    <div class="col-6">
-                        <button type="submit" name="submit_action" value="issue_bill" class="btn btn-dark w-100 fw-semibold py-2">
-                            <i class="bi bi-receipt me-1"></i>Issue &amp; Print Bill
-                        </button>
-                    </div>
-                    <div class="col-6">
-                        <button type="submit" name="submit_action" value="issue_only" class="btn btn-blood w-100 fw-semibold py-2">
-                            <i class="bi bi-check2-circle me-1"></i>Issue Stock Only
-                        </button>
-                    </div>
-                </div>
-            </div>
 
             <div class="bbms-card p-3">
                 <div class="d-flex justify-content-between align-items-center mb-2">
@@ -504,11 +509,15 @@ document.addEventListener("DOMContentLoaded", function(){
     const bEx = document.getElementById("bsExistingBox");
     const bNew = document.getElementById("bsNewBox");
     function syncMode() {
-        bEx.classList.toggle("d-none", !mEx.checked);
-        bNew.classList.toggle("d-none", mEx.checked);
+        const isEx = mNew ? !mNew.checked : true;
+        if (bEx) bEx.classList.toggle("d-none", !isEx);
+        if (bNew) bNew.classList.toggle("d-none", isEx);
     }
-    mEx.addEventListener("change", syncMode);
-    mNew.addEventListener("change", syncMode);
+    if (mEx && mNew) {
+        mEx.addEventListener("change", syncMode);
+        mNew.addEventListener("change", syncMode);
+    }
+    syncMode();
 
     const btnToggle = document.getElementById("btnToggleQuickParty");
     const boxQuick = document.getElementById("quickAddPartyBox");

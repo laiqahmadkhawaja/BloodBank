@@ -552,6 +552,13 @@ $testPresets = [
     'PT / APTT',
 ];
 
+$savedRefListRaw = db_fetch_all("SELECT DISTINCT TRIM(ref_by) AS nm FROM lab_test_entries WHERE is_deleted = 0 AND TRIM(COALESCE(ref_by, '')) != '' ORDER BY nm ASC");
+$savedDrListRaw = db_fetch_all("SELECT DISTINCT TRIM(dr_name) AS nm FROM lab_test_entries WHERE is_deleted = 0 AND TRIM(COALESCE(dr_name, '')) != '' ORDER BY nm ASC");
+$savedRefNames = array_values(array_unique(array_filter(array_map(static fn($r) => (string)$r['nm'], $savedRefListRaw))));
+$savedDrNames = array_values(array_unique(array_filter(array_map(static fn($r) => (string)$r['nm'], $savedDrListRaw))));
+sort($savedRefNames, SORT_NATURAL | SORT_FLAG_CASE);
+sort($savedDrNames, SORT_NATURAL | SORT_FLAG_CASE);
+
 $mainSheetUrl = 'pages/daily_report.php';
 if ($useShiftScope && $scopeShiftId > 0) {
     $mainSheetUrl .= '?scope=shift&shift_id=' . $scopeShiftId;
@@ -719,14 +726,28 @@ include __DIR__ . '/../includes/layout_start.php';
                 <?php foreach ($testPresets as $tp): ?><option value="<?= e($tp) ?>"><?php endforeach; ?>
             </datalist>
         </div>
-        <div class="col-5 col-md-2">
+        <div class="col-6 col-md-2">
             <label class="form-label small fw-semibold mb-1">Ref By</label>
-            <input type="text" name="ref_by" class="form-control form-control-sm" placeholder="Self / Referral">
+            <select id="lrRefBySel" class="form-select form-select-sm" data-searchable="1">
+                <option value="">Self / Walk-in</option>
+                <option value="__new__">+ Add New Ref By...</option>
+                <?php foreach ($savedRefNames as $rn): ?>
+                <option value="<?= e($rn) ?>"><?= e($rn) ?></option>
+                <?php endforeach; ?>
+            </select>
+            <input type="text" name="ref_by" id="lrRefByIn" class="form-control form-control-sm mt-1 d-none" placeholder="Enter new Ref By name *">
         </div>
 
         <div class="col-6 col-md-3">
-            <label class="form-label small fw-semibold mb-1">DR Name</label>
-            <input type="text" name="dr_name" class="form-control form-control-sm" placeholder="Doctor Name (optional)">
+            <label class="form-label small fw-semibold mb-1">DR Name (Ultrasound / U/S)</label>
+            <select id="lrDrNameSel" class="form-select form-select-sm" data-searchable="1">
+                <option value="">-- Select / Optional --</option>
+                <option value="__new__">+ Add New Doctor (U/S)...</option>
+                <?php foreach ($savedDrNames as $dn): ?>
+                <option value="<?= e($dn) ?>"><?= e($dn) ?></option>
+                <?php endforeach; ?>
+            </select>
+            <input type="text" name="dr_name" id="lrDrNameIn" class="form-control form-control-sm mt-1 d-none" placeholder="Enter new Doctor (U/S) name *">
         </div>
         <div class="col-6 col-md-2">
             <label class="form-label small fw-semibold mb-1">Paid / Due</label>
@@ -749,18 +770,33 @@ include __DIR__ . '/../includes/layout_start.php';
             <label class="form-label small fw-semibold text-primary mb-1">Due Amt (لینے ہیں) *</label>
             <input type="number" step="0.01" min="0" name="due_amount" id="lrDueAmt" class="form-control form-control-sm fw-bold border-primary" placeholder="0">
         </div>
-        <div class="col-6 col-md-2">
-            <label class="form-label small fw-semibold mb-1">Share (Ref By — دینے ہیں)</label>
-            <input type="number" step="0.01" min="0" name="share_amount" class="form-control form-control-sm" value="0">
-        </div>
-        <div class="col-6 col-md-2">
-            <label class="form-label small fw-semibold mb-1">Doctor Share (ڈاکٹر شیئر)</label>
-            <input type="number" step="0.01" min="0" name="dr_share_amount" class="form-control form-control-sm" value="0">
-        </div>
+        <input type="hidden" name="share_amount" value="0">
+        <input type="hidden" name="dr_share_amount" value="0">
         <div class="col-12 col-md-3 ms-auto">
             <button type="submit" class="btn btn-sm btn-primary w-100 fw-semibold"><i class="bi bi-check2-circle me-1"></i>Add to Lab Sheet</button>
         </div>
     </form>
+    <script>
+    (function(){
+        function bindCombo(selId, inpId) {
+            const sel = document.getElementById(selId);
+            const inp = document.getElementById(inpId);
+            if (!sel || !inp) return;
+            sel.addEventListener('change', function(){
+                if (this.value === '__new__') {
+                    inp.classList.remove('d-none');
+                    inp.value = '';
+                    inp.focus();
+                } else {
+                    inp.classList.add('d-none');
+                    inp.value = this.value;
+                }
+            });
+        }
+        bindCombo('lrRefBySel', 'lrRefByIn');
+        bindCombo('lrDrNameSel', 'lrDrNameIn');
+    })();
+    </script>
 </div>
 <?php endif; ?>
 
@@ -784,12 +820,10 @@ include __DIR__ . '/../includes/layout_start.php';
                     <th>Age / Sex</th>
                     <th class="text-start">Test / Procedure</th>
                     <th class="text-start">Ref By</th>
-                    <th class="text-start">DR Name</th>
+                    <th class="text-start">DR Name (U/S)</th>
                     <th class="text-end">Total Fee</th>
                     <th>Paid / Due</th>
                     <th class="text-end">Received</th>
-                    <th class="text-end">Share (Ref)</th>
-                    <th class="text-end">Dr Share</th>
                     <th class="text-end">Net (In Hand)</th>
                     <?php if (!$isClosedShiftReadOnly): ?><th class="bbms-no-print" style="width:175px;">Action</th><?php endif; ?>
                 </tr>
@@ -837,12 +871,6 @@ include __DIR__ . '/../includes/layout_start.php';
                         <?php endif; ?>
                     </td>
                     <td class="text-end fw-semibold"><?= format_money($r['received_amount']) ?></td>
-                    <td class="text-end <?= $hasUnpaidShare ? 'text-danger fw-semibold' : 'text-muted' ?>">
-                        <?php if ((float)$r['share_amount'] > 0): ?><?= format_money($r['share_amount']) ?><?php if ($shState === 1): ?> ✓<?php elseif ($shState === 2): ?> <span class="badge bg-info-subtle text-dark border" style="font-size:0.65rem;">Settled Later</span><?php endif; ?><?php else: ?>—<?php endif; ?>
-                    </td>
-                    <td class="text-end <?= $hasUnpaidDrShare ? 'text-danger fw-semibold' : 'text-muted' ?>">
-                        <?php if ($drShareVal > 0): ?><?= format_money($drShareVal) ?><?php if ($dshState === 1): ?> ✓<?php elseif ($dshState === 2): ?> <span class="badge bg-info-subtle text-dark border" style="font-size:0.65rem;">Settled Later</span><?php endif; ?><?php else: ?>—<?php endif; ?>
-                    </td>
                     <td class="text-end fw-bold text-success"><?= format_money($rowNetInHand) ?></td>
                     <?php if (!$isClosedShiftReadOnly): ?>
                     <td class="text-end bbms-no-print">
@@ -923,7 +951,7 @@ include __DIR__ . '/../includes/layout_start.php';
                 </tr>
                 <?php endforeach; ?>
                 <?php if (empty($entries)): ?>
-                <tr><td colspan="<?= $isClosedShiftReadOnly ? 12 : 13 ?>" class="text-center text-muted py-4">No lab entries recorded for this period yet.</td></tr>
+                <tr><td colspan="<?= $isClosedShiftReadOnly ? 10 : 11 ?>" class="text-center text-muted py-4">No lab entries recorded for this period yet.</td></tr>
                 <?php endif; ?>
             </tbody>
             <tfoot class="table-light fw-bold">
@@ -932,8 +960,6 @@ include __DIR__ . '/../includes/layout_start.php';
                     <td class="text-end"><?= format_money($lt['total_fee']) ?></td>
                     <td class="text-center text-primary">Due: <?= format_money($lt['due_amount']) ?></td>
                     <td class="text-end"><?= format_money($lt['received_amount']) ?></td>
-                    <td class="text-end text-danger"><?= format_money($lt['share_total']) ?></td>
-                    <td class="text-end text-danger"><?= format_money($lt['dr_share_total'] ?? 0) ?></td>
                     <td class="text-end text-success"><?= format_money($ltNetInHand) ?></td>
                     <?php if (!$isClosedShiftReadOnly): ?><td class="bbms-no-print"></td><?php endif; ?>
                 </tr>

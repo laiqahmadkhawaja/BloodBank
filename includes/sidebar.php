@@ -40,7 +40,6 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
         <?php if ($simpleMode): ?>
             <div class="bbms-nav-section">Main Menu</div>
             <?= $navItem('dashboard.php', 'bi-house-heart', 'Home (Main Working)', 'dashboard.view') ?>
-            <?= $navItem('quick_issue.php', 'bi-file-earmark-medical', 'Patient Issue & Report', 'issues.view') ?>
             <?= $navItem('issue_wizard.php', 'bi-signpost-split', 'Guided Issue (نیا آسان فلو)', 'issues.view') ?>
             <?= $navItem('direct_donor_issue.php', 'bi-droplet-half', 'Replacement Bleed & Issue', 'issues.view') ?>
             <?= $navItem('separation_only.php', 'bi-layers-half', 'Separation Only', 'inventory.create') ?>
@@ -66,7 +65,7 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <a href="<?= e(url('pages/party_ledger.php?mode=patient')) ?>" class="bbms-nav-link<?= $isPatientKhataNav ? ' active' : '' ?>">
                 <i class="bi bi-person-lines-fill"></i><span>Patient Khata (مریض کھاتہ)</span>
             </a>
-            <a href="<?= e(url('pages/party_ledger.php?mode=hospital')) ?>" class="bbms-nav-link<?= $isPartyKhataNav ? ' active' : '' ?>">
+            <a href="<?= e(url('pages/party_ledger.php?mode=party')) ?>" class="bbms-nav-link<?= $isPartyKhataNav ? ' active' : '' ?>">
                 <i class="bi bi-journal-text"></i><span>Party Khata (پارٹی کھاتہ)</span>
             </a>
             <?php endif; ?>
@@ -188,7 +187,7 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <a href="<?= e(url('pages/party_ledger.php?mode=patient')) ?>" class="bbms-nav-link<?= $isPatientKhataNav ? ' active' : '' ?>">
                 <i class="bi bi-person-lines-fill"></i><span>Patient Khata (مریض کھاتہ)</span>
             </a>
-            <a href="<?= e(url('pages/party_ledger.php?mode=hospital')) ?>" class="bbms-nav-link<?= $isPartyKhataNav ? ' active' : '' ?>">
+            <a href="<?= e(url('pages/party_ledger.php?mode=party')) ?>" class="bbms-nav-link<?= $isPartyKhataNav ? ' active' : '' ?>">
                 <i class="bi bi-journal-text"></i><span>Party Khata (پارٹی کھاتہ)</span>
             </a>
             <?php endif; ?>
