@@ -271,8 +271,8 @@ include __DIR__ . '/../includes/layout_start.php';
                 <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-primary-subtle text-primary mb-2" style="width:56px;height:56px;">
                     <i class="bi bi-hospital fs-2"></i>
                 </div>
-                <div class="fs-5 fw-bold text-dark">Party Sale (پارٹی / ہسپتال)</div>
-                <div class="small text-muted mt-1">Pehle Party select karein — phir us Party ke <strong>New PT</strong> ko Report ke saath issue ya direct <strong>Bulk Sale</strong></div>
+                <div class="fs-5 fw-bold text-dark">Party Sale / Stock (پارٹی / ہسپتال)</div>
+                <div class="small text-muted mt-1">Pehle Party select karein — phir us Party se <strong>Party Stock In</strong>, <strong>Party Stock Out</strong> ya <strong>New PT (Issue + Report)</strong></div>
             </div>
         </div>
     </div>
@@ -333,10 +333,10 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
 </div>
 
-<!-- STEP 2B: Party Sale -> Select Party -> New PT vs Bulk Sale -->
+<!-- STEP 2B: Party -> Select Party -> Party Stock In / Party Stock Out / New PT -->
 <div id="iwStep2Party" class="bbms-card p-4 mb-3 d-none">
     <div class="d-flex justify-content-between align-items-center mb-3">
-        <h2 class="h5 fw-bold mb-0">Step 2: Party Sale — Select Party (پارٹی منتخب کریں)</h2>
+        <h2 class="h5 fw-bold mb-0">Step 2: Party — Select Party (پارٹی منتخب کریں)</h2>
         <button type="button" class="btn btn-sm btn-outline-secondary" onclick="iwGoStep(1)"><i class="bi bi-arrow-left me-1"></i>Back</button>
     </div>
     <div class="mb-4 iw-prominent-select">
@@ -380,12 +380,12 @@ include __DIR__ . '/../includes/layout_start.php';
     </div>
     <div class="row g-3">
         <div class="col-md-6">
-            <div class="iw-choice-card" id="iwPartyNewPt">
-                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-danger-subtle text-danger mb-2" style="width:48px;height:48px;">
-                    <i class="bi bi-file-earmark-medical fs-4"></i>
+            <div class="iw-choice-card" id="iwPartyStockIn">
+                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-success-subtle text-success mb-2" style="width:48px;height:48px;">
+                    <i class="bi bi-box-arrow-in-down fs-4"></i>
                 </div>
-                <div class="fs-5 fw-bold text-dark">New PT (Party ke Patient ko Issue + Report)</div>
-                <div class="small text-muted mt-1">Patient ka naam (maslan Anisa) likhein — Report Patient ke naam par aur Bill/Khata selected Party mein jayega</div>
+                <div class="fs-5 fw-bold text-dark">Party Stock In (پارٹی سے اسٹاک ان / خریداری)</div>
+                <div class="small text-muted mt-1">Selected Party / Blood Bank se bags Stock In (Bulk Buy page) mein darj karein</div>
             </div>
         </div>
         <div class="col-md-6">
@@ -393,8 +393,17 @@ include __DIR__ . '/../includes/layout_start.php';
                 <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-dark-subtle text-dark mb-2" style="width:48px;height:48px;">
                     <i class="bi bi-truck fs-4"></i>
                 </div>
-                <div class="fs-5 fw-bold text-dark">Bulk Sale (بغیر رپورٹ بلک سیل)</div>
+                <div class="fs-5 fw-bold text-dark">Party Stock Out (بغیر رپورٹ بلک سیل)</div>
                 <div class="small text-muted mt-1">Selected Party ko seedha multiple bags Bulk Stock Out karein (Bulk Sale page par le jayega)</div>
+            </div>
+        </div>
+        <div class="col-12">
+            <div class="iw-choice-card" id="iwPartyNewPt">
+                <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-danger-subtle text-danger mb-2" style="width:48px;height:48px;">
+                    <i class="bi bi-file-earmark-medical fs-4"></i>
+                </div>
+                <div class="fs-5 fw-bold text-dark">New PT — Patient ko Report ke Saath / Direct Bleed (رپورٹ کے مریض کو ایشو)</div>
+                <div class="small text-muted mt-1">Patient ka naam (maslan Anisa) likhein — Stock ya Direct Bleed se Report Patient ke naam par aur Bill/Khata selected Party mein jayega</div>
             </div>
         </div>
     </div>
@@ -625,13 +634,13 @@ include __DIR__ . '/../includes/layout_start.php';
             <div class="bbms-card p-3">
                 <div class="fw-bold text-dark mb-2"><i class="bi bi-cash-coin text-success me-1"></i>Billing &amp; Payment (بلنگ)</div>
                 <div class="row g-2 mb-2">
-                    <div class="col-6">
+                    <div class="col-4">
                         <label class="form-label small fw-semibold mb-1">Selected Bags</label>
-                        <div class="fw-bold fs-5 text-primary" id="iwSelCount">0</div>
+                        <div class="form-control form-control-sm bg-light fw-bold text-primary" id="iwSelCount">0</div>
                     </div>
-                    <div class="col-6">
+                    <div class="col-4">
                         <label class="form-label small fw-semibold mb-1">Net / Bill Total (PKR) *</label>
-                        <input type="number" step="0.01" min="0" name="custom_total_amount" id="iwBillTotal" class="form-control form-control-sm fw-bold text-end" value="" placeholder="Enter Amount" required>
+                        <input type="number" step="0.01" min="0" name="custom_total_amount" id="iwBillTotal" class="form-control form-control-sm fw-bold text-start" value="" placeholder="Enter Amount" required>
                     </div>
                     <div class="col-4">
                         <label class="form-label small fw-semibold mb-1">Discount</label>
@@ -654,13 +663,13 @@ include __DIR__ . '/../includes/layout_start.php';
                     </div>
                     <div class="col-4">
                         <label class="form-label small fw-semibold mb-1">Due / Balance</label>
-                        <div class="form-control form-control-sm bg-light fw-bold text-danger text-end" id="iwDueDisplay">0.00</div>
+                        <div class="form-control form-control-sm bg-light fw-bold text-danger" id="iwDueDisplay">0.00</div>
                     </div>
-                    <div class="col-4">
+                    <div class="col-6">
                         <label class="form-label small fw-semibold mb-1">Ref By (Optional)</label>
                         <input type="text" name="ref_by" class="form-control form-control-sm" placeholder="Dr / Referral">
                     </div>
-                    <div class="col-4">
+                    <div class="col-6">
                         <label class="form-label small fw-semibold mb-1">Share (دینے ہیں)</label>
                         <input type="number" step="0.01" min="0" name="share_amount" class="form-control form-control-sm" value="0">
                     </div>
@@ -689,6 +698,7 @@ include __DIR__ . '/../includes/layout_start.php';
     const CSRF_TOKEN = <?= json_encode(csrf_token(), JSON_UNESCAPED_UNICODE) ?>;
     const DIRECT_BLEED_URL = <?= json_encode(url('pages/direct_donor_issue.php')) ?>;
     const BULK_SALE_URL = <?= json_encode(url('pages/bulk_sale.php')) ?>;
+    const STOCK_PURCHASE_URL = <?= json_encode(url('pages/stock_purchase.php')) ?>;
     const BG_LABEL = {};
     BG_CHOICES.forEach((b) => { BG_LABEL[b.val] = b.label; });
     const fmtBg = (bg) => BG_LABEL[bg] || bg;
@@ -953,6 +963,19 @@ include __DIR__ . '/../includes/layout_start.php';
         state.partyId = hid;
         state.subFlow = 'new_pt';
         iwGoStep(3);
+    });
+
+    $('iwPartyStockIn').addEventListener('click', () => {
+        const hid = parseInt($('iwPartySelect').value || '0', 10);
+        if (!hid) {
+            alert('Pehle Party / Hospital select karein.');
+            return;
+        }
+        const hp = HOSPITALS.find((h) => h.id === hid);
+        const params = new URLSearchParams();
+        params.set('party_id', String(hid));
+        if (hp && hp.name) params.set('supplier_name', hp.name);
+        window.location.href = STOCK_PURCHASE_URL + '?' + params.toString();
     });
 
     $('iwPartyBulkSale').addEventListener('click', () => {

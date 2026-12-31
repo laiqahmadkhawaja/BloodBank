@@ -382,28 +382,29 @@ include __DIR__ . '/../includes/layout_start.php';
 <style>
 @page {
     size: A4 portrait;
-    margin: 4.5mm 6mm;
+    margin: 3.5mm 6mm;
 }
 @media print {
     .bbms-sidebar, .bbms-topbar, .no-print, .bbms-breadcrumb, .bbms-toast-container { display: none !important; }
     html, body, .bbms-shell, .bbms-main, .bbms-content, .bbms-doc-stage, .bbms-doc-scale { margin: 0 !important; padding: 0 !important; overflow: visible !important; height: auto !important; max-height: none !important; width: 100% !important; max-width: 100% !important; transform: none !important; }
     body { background: #fff !important; }
-    .a4-sheet { box-shadow: none !important; border: none !important; padding: 0 !important; margin: 0 auto !important; width: 100% !important; max-width: 100% !important; overflow: visible !important; }
+    .a4-sheet { box-shadow: none !important; border: none !important; padding: 0 !important; margin: 0 auto !important; width: 100% !important; max-width: 100% !important; overflow: visible !important; break-inside: avoid; page-break-inside: avoid; }
     .a4-page-break { page-break-before: always; break-before: page; margin-top: 0 !important; }
+    .cm-card, .consent-card { break-inside: avoid; page-break-inside: avoid; }
 }
 .a4-sheet {
     background: #fff;
     color: #000;
     max-width: 850px;
     margin: 0 auto;
-    padding: 8px 12px;
+    padding: 6px 10px;
     border: 1px solid #d5dbe3;
     border-radius: 6px;
     font-family: "Times New Roman", Georgia, serif;
 }
 .cm-card {
     border: 1.5px solid #000;
-    padding: 7px 12px 6px;
+    padding: 5px 10px 4px;
 }
 .cm-seal {
     width: 56px;
@@ -443,7 +444,7 @@ include __DIR__ . '/../includes/layout_start.php';
     display: grid;
     grid-template-columns: repeat(4, 1fr);
     gap: 8px;
-    margin: 4px 0 5px;
+    margin: 3px 0 4px;
 }
 .bg-box-wrap {
     text-align: center;
@@ -458,10 +459,10 @@ include __DIR__ . '/../includes/layout_start.php';
     border: 1.4px solid #111;
     border-radius: 6px;
     padding: 2px 6px;
-    font-size: 15px;
+    font-size: 14.5px;
     font-weight: 900;
     color: #000;
-    min-height: 26px;
+    min-height: 23px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -473,25 +474,25 @@ include __DIR__ . '/../includes/layout_start.php';
     gap: 12px;
     border-top: 1px solid #222;
     border-bottom: 1px solid #222;
-    padding: 4px 0;
-    margin-bottom: 4px;
+    padding: 3px 0;
+    margin-bottom: 3px;
 }
 .detail-col-left {
     border-right: 1px dashed #222;
     padding-right: 12px;
 }
 .detail-heading {
-    font-size: 12.6px;
+    font-size: 12.2px;
     font-weight: 800;
     color: #000;
     text-decoration: underline;
     font-style: italic;
-    margin-bottom: 3px;
+    margin-bottom: 2px;
 }
 .detail-row {
     display: flex;
-    font-size: 12.2px;
-    line-height: 1.36;
+    font-size: 11.8px;
+    line-height: 1.28;
     color: #000;
 }
 .detail-lbl {
@@ -508,28 +509,28 @@ include __DIR__ . '/../includes/layout_start.php';
 }
 .scr-title {
     text-align: center;
-    font-size: 12.6px;
+    font-size: 12.2px;
     font-weight: 800;
     color: #000;
     text-decoration: underline;
     letter-spacing: 0.4px;
-    margin-bottom: 4px;
+    margin-bottom: 3px;
 }
 .scr-table {
     width: 78%;
     max-width: 520px;
-    margin: 0 auto 5px;
+    margin: 0 auto 4px;
     border-collapse: collapse;
     border: 1.3px solid #111;
-    font-size: 12px;
+    font-size: 11.6px;
     color: #000;
 }
 .scr-table th {
     background: #ececec;
     border-bottom: 1.2px solid #111;
-    padding: 2.5px 12px;
+    padding: 2px 10px;
     font-weight: 800;
-    font-size: 11px;
+    font-size: 10.6px;
     text-transform: uppercase;
     letter-spacing: 0.4px;
 }
@@ -544,7 +545,7 @@ include __DIR__ . '/../includes/layout_start.php';
     background: #f7f7f7;
 }
 .scr-table td {
-    padding: 2.5px 12px;
+    padding: 2px 10px;
     border-bottom: 1px solid #bbb;
 }
 .scr-table tr:last-child td {
@@ -562,32 +563,32 @@ include __DIR__ . '/../includes/layout_start.php';
 }
 .cm-note {
     text-align: center;
-    font-size: 11.4px;
+    font-size: 11px;
     font-weight: 600;
     font-style: italic;
     color: #000;
-    margin: 3px 0 2px;
+    margin: 2px 0 1px;
 }
 .cm-compat {
     text-align: center;
-    font-size: 11.6px;
+    font-size: 11.2px;
     font-weight: 800;
     color: #000;
     text-transform: uppercase;
-    margin-bottom: 4px;
+    margin-bottom: 3px;
 }
 .cm-sigs {
     display: flex;
     justify-content: space-between;
     align-items: flex-end;
-    font-size: 9.6px;
-    padding-top: 4px;
+    font-size: 9.4px;
+    padding-top: 2px;
 }
 .cm-court {
     border: 1px solid #222;
     border-radius: 10px;
     padding: 1px 10px;
-    font-size: 9.5px;
+    font-size: 9.2px;
     font-weight: 700;
     font-style: italic;
 }
@@ -596,36 +597,36 @@ include __DIR__ . '/../includes/layout_start.php';
     color: #fff;
     text-align: center;
     font-family: Arial, sans-serif;
-    font-size: 9.2px;
-    padding: 3px 8px;
-    margin-top: 4px;
+    font-size: 9px;
+    padding: 2.5px 8px;
+    margin-top: 3px;
     border-radius: 2px;
 }
 .cm-instructions {
-    margin-top: 4px;
-    padding-top: 3px;
+    margin-top: 3px;
+    padding-top: 2px;
     border-top: 1px dashed #222;
     font-family: Arial, sans-serif;
-    font-size: 9px;
-    line-height: 1.24;
+    font-size: 8.6px;
+    line-height: 1.18;
     color: #000;
 }
 .cm-instructions-title {
     font-weight: 700;
     text-transform: uppercase;
-    font-size: 9px;
+    font-size: 8.6px;
     margin-bottom: 1px;
 }
 .cut-divider {
     border-top: 1.5px dashed #000;
-    margin: 6px 0 4px;
+    margin: 4px 0 2px;
     position: relative;
     text-align: center;
 }
 .cut-divider span {
     background: #fff;
     padding: 0 8px;
-    font-size: 8.5px;
+    font-size: 8.2px;
     color: #000;
     font-weight: 700;
     position: relative;
@@ -634,68 +635,68 @@ include __DIR__ . '/../includes/layout_start.php';
 }
 .consent-card {
     border: 1.5px solid #000;
-    padding: 6px 11px 6px;
+    padding: 4px 10px 4px;
     background: #fff;
     font-family: Arial, sans-serif;
     color: #000;
 }
 .consent-heading {
     text-align: center;
-    font-size: 11.8px;
+    font-size: 11.2px;
     font-weight: 700;
     text-transform: uppercase;
     border-bottom: 1.2px solid #000;
-    padding-bottom: 2px;
-    margin-bottom: 4px;
+    padding-bottom: 1.5px;
+    margin-bottom: 3px;
 }
 .consent-patient-strip {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    gap: 2px 8px;
-    font-size: 10px;
+    gap: 1px 8px;
+    font-size: 9.6px;
     background: #f3f5f8;
     border: 1px solid #444;
     border-radius: 4px;
-    padding: 3px 8px;
-    margin-bottom: 5px;
+    padding: 2.5px 7px;
+    margin-bottom: 3px;
 }
 .consent-urdu-box {
     direction: rtl;
     text-align: right;
     font-family: "Jameel Noori Nastaleeq", "Noto Nastaliq Urdu", "Noto Sans Arabic", Tahoma, Arial, sans-serif;
-    font-size: 14px;
-    line-height: 1.52;
+    font-size: 12.6px;
+    line-height: 1.38;
     color: #000;
     background: #fff;
     border: 1.2px solid #222;
     border-radius: 4px;
-    padding: 6px 11px;
-    margin-bottom: 6px;
+    padding: 4px 9px;
+    margin-bottom: 4px;
 }
 .consent-urdu-title {
     font-weight: 700;
-    font-size: 14.5px;
-    margin-bottom: 3px;
+    font-size: 13px;
+    margin-bottom: 2px;
     color: #000;
     text-align: right;
 }
 .consent-urdu-items {
     display: flex;
     flex-direction: column;
-    gap: 2.5px;
+    gap: 1.5px;
 }
 .consent-urdu-item {
     display: flex;
     flex-direction: row;
     direction: rtl;
     align-items: flex-start;
-    gap: 6px;
+    gap: 5px;
     text-align: right;
 }
 .consent-urdu-num {
     flex-shrink: 0;
     font-weight: 700;
-    min-width: 15px;
+    min-width: 14px;
     text-align: right;
 }
 .consent-urdu-text {
@@ -706,8 +707,8 @@ include __DIR__ . '/../includes/layout_start.php';
     grid-template-columns: 1.15fr 0.85fr 0.95fr 1.25fr;
     gap: 8px;
     align-items: end;
-    font-size: 10px;
-    margin-top: 6px;
+    font-size: 9.6px;
+    margin-top: 4px;
 }
 .consent-sig-inline {
     text-align: center;
@@ -716,8 +717,8 @@ include __DIR__ . '/../includes/layout_start.php';
 .consent-sig-inline .sig-rule {
     border-top: 1.2px solid #000;
     padding-top: 2px;
-    font-size: 9.2px;
-    margin-top: 11px;
+    font-size: 9px;
+    margin-top: 8px;
 }
 .consent-meta {
     display: grid;
@@ -734,7 +735,7 @@ include __DIR__ . '/../includes/layout_start.php';
 .consent-issued-row {
     display: flex;
     justify-content: flex-end;
-    margin-top: 4px;
+    margin-top: 3px;
 }
 .consent-issued-box {
     display: inline-block;

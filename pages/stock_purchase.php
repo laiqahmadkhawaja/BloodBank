@@ -10,6 +10,30 @@ $methods = bbms_get_screening_methods();
 $paymentMethods = get_lookups('payment_method');
 $existingSuppliers = bbms_get_unified_party_directory(false);
 
+$prePartyId = (int)($_GET['party_id'] ?? 0);
+$preSupplierName = trim((string)($_GET['supplier_name'] ?? ''));
+$preMatchedOption = '';
+if ($prePartyId > 0 || $preSupplierName !== '') {
+    foreach ($existingSuppliers as $spParty) {
+        if ($prePartyId > 0 && (int)($spParty['hospital_id'] ?? 0) === $prePartyId) {
+            $preMatchedOption = (string)$spParty['name'];
+            $preSupplierName = $preMatchedOption;
+            break;
+        }
+        if ($preSupplierName !== '' && strcasecmp((string)$spParty['name'], $preSupplierName) === 0) {
+            $preMatchedOption = (string)$spParty['name'];
+            $preSupplierName = $preMatchedOption;
+            break;
+        }
+    }
+    if ($preSupplierName === '' && $prePartyId > 0) {
+        $hpRow = db_fetch_one("SELECT hospital_name FROM hospitals WHERE id = ? AND is_deleted = 0", [$prePartyId], 'i');
+        if ($hpRow && !empty($hpRow['hospital_name'])) {
+            $preSupplierName = trim((string)$hpRow['hospital_name']);
+        }
+    }
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verify_csrf();
     $postAction = $_POST['action'] ?? '';
@@ -271,16 +295,17 @@ include __DIR__ . '/../includes/layout_start.php';
                             <div class="col-md-6" id="spSupplierSelWrap">
                                 <select id="spSupplierSelect" class="form-select form-select-sm">
                                     <option value="">-- Select Existing Supplier / Party --</option>
-                                    <option value="__new__">+ Add New Supplier / External Blood Bank</option>
+                                    <option value="__new__" <?= ($preSupplierName !== '' && $preMatchedOption === '') ? 'selected' : '' ?>>+ Add New Supplier / External Blood Bank</option>
                                     <?php foreach ($existingSuppliers as $spParty):
                                         $spDue = (float)($spParty['payable_due'] ?? 0);
+                                        $isPreSup = ($preMatchedOption !== '' && $preMatchedOption === (string)$spParty['name']);
                                     ?>
-                                    <option value="<?= e($spParty['name']) ?>"><?= e($spParty['name']) ?><?= $spDue > 0.009 ? ' [Payable Due: ' . number_format($spDue, 0) . ']' : '' ?></option>
+                                    <option value="<?= e($spParty['name']) ?>" <?= $isPreSup ? 'selected' : '' ?>><?= e($spParty['name']) ?><?= $spDue > 0.009 ? ' [Payable Due: ' . number_format($spDue, 0) . ']' : '' ?></option>
                                     <?php endforeach; ?>
                                 </select>
                             </div>
                             <div class="col-md-6" id="spSupplierCustomWrap">
-                                <input type="text" name="supplier_name" id="spSupplierNameIn" class="form-control form-control-sm" value="" placeholder="Or type new supplier / blood bank name..." required>
+                                <input type="text" name="supplier_name" id="spSupplierNameIn" class="form-control form-control-sm" value="<?= e($preSupplierName) ?>" placeholder="Or type new supplier / blood bank name..." required>
                             </div>
                         </div>
                     </div>
@@ -593,6 +618,10 @@ document.addEventListener("DOMContentLoaded", function(){
     const supSel = document.getElementById("spSupplierSelect");
     const supInp = document.getElementById("spSupplierNameIn");
     if (supSel && supInp) {
+        if (supSel.value && supSel.value !== "__new__" && !supInp.value.trim()) {
+            supInp.value = supSel.value;
+        }
+        supSel.dispatchEvent(new Event("bbms:sync"));
         supSel.addEventListener("change", function(){
             if (this.value === "__new__") {
                 supInp.value = "";
