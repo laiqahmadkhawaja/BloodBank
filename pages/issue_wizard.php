@@ -116,6 +116,14 @@ foreach ($availableUnits as $au) {
     ];
 }
 
+$hospNameIdMap = [];
+foreach ($hospitals as $hp) {
+    $hpNmLow = strtolower(trim((string)($hp['hospital_name'] ?? '')));
+    if ($hpNmLow !== '' && $hpNmLow !== 'pvt hospital' && strpos($hpNmLow, 'walk-in') !== 0) {
+        $hospNameIdMap[$hpNmLow] = (int)$hp['id'];
+    }
+}
+
 $patientsPayload = [];
 foreach ($patients as $pt) {
     $ltComp = '';
@@ -131,7 +139,23 @@ foreach ($patients as $pt) {
         $ltAmt = (int)($parts[3] ?? 0);
         $ltHosp = (string)($parts[4] ?? '');
     }
-    $effHosp = $ltHosp !== '' ? $ltHosp : (string)($pt['hospital_name'] ?? '');
+    $lrParts = !empty($pt['last_recv']) ? explode("\x1F", (string)$pt['last_recv']) : [];
+    $lrBy = trim((string)($lrParts[0] ?? ''));
+    $lrRel = trim((string)($lrParts[1] ?? ''));
+    $lrPhone = trim((string)($lrParts[2] ?? ''));
+    $lrHospId = (int)($lrParts[3] ?? 0);
+    $lrHospName = trim((string)($lrParts[4] ?? ''));
+    $effHosp = $ltHosp !== '' ? $ltHosp : ($lrHospName !== '' ? $lrHospName : (string)($pt['hospital_name'] ?? ''));
+    $effHospId = (int)($pt['hospital_id'] ?? 0);
+    $effHospLow = strtolower(trim($effHosp));
+    $curHospLow = strtolower(trim((string)($pt['hospital_name'] ?? '')));
+    if ($effHospId <= 0 || $curHospLow === 'pvt hospital' || strpos($curHospLow, 'walk-in') === 0) {
+        if ($effHospLow !== '' && isset($hospNameIdMap[$effHospLow])) {
+            $effHospId = $hospNameIdMap[$effHospLow];
+        } elseif ($lrHospId > 0) {
+            $effHospId = $lrHospId;
+        }
+    }
     $patientsPayload[] = [
         'id' => (int)$pt['id'],
         'code' => (string)$pt['patient_code'],
@@ -140,14 +164,18 @@ foreach ($patients as $pt) {
         'phone' => (string)($pt['contact_phone'] ?? ''),
         'age' => (int)($pt['age_years'] ?? 0),
         'gender' => (string)($pt['gender'] ?? 'Male'),
-        'hospital_id' => (int)($pt['hospital_id'] ?? 0),
+        'hospital_id' => $effHospId,
         'hospital_name' => $effHosp,
+        'doctor' => (string)($pt['consultant_name'] ?? ''),
         'diagnosis' => (string)($pt['diagnosis'] ?? ''),
         'tx_count' => (int)($pt['tx_count'] ?? 0),
         'last_comp' => $ltComp,
         'last_mode' => $ltMode,
         'last_date' => $ltDate,
         'last_amt' => $ltAmt,
+        'last_received_by' => $lrBy,
+        'last_relation' => $lrRel,
+        'last_recv_phone' => $lrPhone,
         'due' => (float)($pt['due_balance'] ?? 0),
     ];
 }
@@ -548,19 +576,19 @@ include __DIR__ . '/../includes/layout_start.php';
                         <div class="row g-2 mt-1">
                             <div class="col-6 col-md-3">
                                 <label class="form-label small fw-semibold mb-0">Patient Phone</label>
-                                <input type="text" name="new_patient_phone" class="form-control form-control-sm" placeholder="0300-...">
+                                <input type="text" name="new_patient_phone" id="iwPtPhone" class="form-control form-control-sm" placeholder="0300-...">
                             </div>
                             <div class="col-6 col-md-3">
                                 <label class="form-label small fw-semibold mb-0">Doctor</label>
-                                <input type="text" name="doctor_name" class="form-control form-control-sm" placeholder="Physician">
+                                <input type="text" name="doctor_name" id="iwPtDoctor" class="form-control form-control-sm" placeholder="Physician">
                             </div>
                             <div class="col-6 col-md-3">
                                 <label class="form-label small fw-semibold mb-0">Diagnosis</label>
-                                <input type="text" name="new_diagnosis" class="form-control form-control-sm" placeholder="e.g. Surgery">
+                                <input type="text" name="new_diagnosis" id="iwPtDiagnosis" class="form-control form-control-sm" placeholder="e.g. Surgery">
                             </div>
                             <div class="col-6 col-md-3">
                                 <label class="form-label small fw-semibold mb-0">Remarks</label>
-                                <input type="text" name="notes" class="form-control form-control-sm" placeholder="Optional note">
+                                <input type="text" name="notes" id="iwPtNotes" class="form-control form-control-sm" placeholder="Optional note">
                             </div>
                         </div>
                     </details>
@@ -579,11 +607,11 @@ include __DIR__ . '/../includes/layout_start.php';
                 <div class="row g-2 mt-2 pt-2 border-top">
                     <div class="col-4">
                         <label class="form-label small fw-semibold mb-0">Received By</label>
-                        <input type="text" name="received_by" class="form-control form-control-sm" placeholder="Blank = Patient">
+                        <input type="text" name="received_by" id="iwRecvName" class="form-control form-control-sm" placeholder="Blank = Patient">
                     </div>
                     <div class="col-4">
                         <label class="form-label small fw-semibold mb-0">Relation</label>
-                        <input type="text" name="receiver_relation" class="form-control form-control-sm" placeholder="e.g. Son">
+                        <input type="text" name="receiver_relation" id="iwRecvRel" class="form-control form-control-sm" placeholder="e.g. Son">
                     </div>
                     <div class="col-4">
                         <label class="form-label small fw-semibold mb-0">Receiver Phone</label>
@@ -811,6 +839,9 @@ include __DIR__ . '/../includes/layout_start.php';
         const lastLine = pt.last_date
             ? '<span class="badge bg-info-subtle text-dark border ms-1">Last: ' + escHtml(pt.last_comp || 'WB') + ' &bull; ' + escHtml(pt.last_mode) + ' &bull; PKR ' + Number(pt.last_amt || 0).toLocaleString() + ' (' + escHtml(pt.last_date) + ')</span>'
             : '<span class="text-muted ms-1">No previous issue record</span>';
+        const recvTxt = pt.last_received_by
+            ? ' <span class="badge bg-success-subtle text-dark border ms-1">Recv: ' + escHtml(pt.last_received_by) + (pt.last_relation ? ' (' + escHtml(pt.last_relation) + ')' : '') + '</span>'
+            : '';
         const btnHtml = includeProceedBtn
             ? '<div class="mt-2 pt-2 border-top border-warning-subtle"><button type="button" class="btn btn-blood btn-sm w-100 fw-semibold" onclick="if(window.iwProceedRegPt) window.iwProceedRegPt();">Proceed with ' + escHtml(pt.name) + ' &rarr;</button></div>'
             : '';
@@ -826,7 +857,7 @@ include __DIR__ . '/../includes/layout_start.php';
             + (pt.phone ? ' &bull; <i class="bi bi-telephone me-1"></i>' + escHtml(pt.phone) : '')
             + (pt.diagnosis && pt.diagnosis !== 'Blood Transfusion' ? ' &bull; <strong>Note:</strong> ' + escHtml(pt.diagnosis) : '')
             + '</div>'
-            + '<div class="small mt-1">' + lastLine + '</div>'
+            + '<div class="small mt-1">' + lastLine + recvTxt + '</div>'
             + '</div>'
             + (pt.due > 0 ? '<div class="text-end"><span class="badge bg-danger">Due: PKR ' + pt.due.toFixed(2) + '</span></div>' : '')
             + '</div>'
@@ -1030,12 +1061,37 @@ include __DIR__ . '/../includes/layout_start.php';
             $('iwPostPatientMode').value = 'existing';
             $('iwPostExistingPt').value = 'P:' + state.patientId;
             $('iwPostBillParty').value = '0';
-            $('iwNewPtFields').classList.add('d-none');
-            $('iwPtName').required = false;
+            $('iwNewPtFields').classList.remove('d-none');
+            $('iwPtName').required = true;
+            if (pt) {
+                $('iwPtName').value = pt.name || '';
+                $('iwPtAge').value = pt.age > 0 ? String(pt.age) : '';
+                $('iwPtGender').value = pt.gender || 'Male';
+                $('iwPtBg').value = pt.bg || '';
+                let targetHospId = pt.hospital_id > 0 ? String(pt.hospital_id) : '0';
+                const hospSelEl = $('iwPtHospital');
+                if (hospSelEl) {
+                    const hasOpt = targetHospId !== '0' && hospSelEl.querySelector('option[value="' + targetHospId + '"]');
+                    if (!hasOpt && pt.hospital_name) {
+                        const nmLow = pt.hospital_name.trim().toLowerCase();
+                        const matched = HOSPITALS.find((h) => (h.name || '').trim().toLowerCase() === nmLow);
+                        if (matched) targetHospId = String(matched.id);
+                    }
+                    hospSelEl.value = hospSelEl.querySelector('option[value="' + targetHospId + '"]') ? targetHospId : '0';
+                    hospSelEl.dispatchEvent(new Event('change', { bubbles: true }));
+                    hospSelEl.dispatchEvent(new Event('bbms:sync'));
+                }
+                if ($('iwPtPhone')) $('iwPtPhone').value = pt.phone || '';
+                if ($('iwPtDoctor')) $('iwPtDoctor').value = pt.doctor || '';
+                if ($('iwPtDiagnosis')) $('iwPtDiagnosis').value = (pt.diagnosis && pt.diagnosis !== 'Blood Transfusion') ? pt.diagnosis : '';
+                if ($('iwRecvName')) $('iwRecvName').value = pt.last_received_by || '';
+                if ($('iwRecvRel')) $('iwRecvRel').value = pt.last_relation || '';
+                if ($('iwRecvPhone')) $('iwRecvPhone').value = pt.last_recv_phone || pt.phone || '';
+            }
             $('iwRegPtSummary').classList.remove('d-none');
-            $('iwRegPtSummary').innerHTML = buildPtInfoHtml(pt);
+            $('iwRegPtSummary').innerHTML = buildPtInfoHtml(pt, false);
             $('iwBillPartyBanner').classList.add('d-none');
-            $('iwContextBadge').textContent = 'Regular PT (Patient Khata)';
+            $('iwContextBadge').textContent = 'Regular PT (Editable Khata)';
         } else if (state.flow === 'party') {
             const hp = HOSPITALS.find((h) => h.id === state.partyId);
             $('iwPostPatientMode').value = 'new';
@@ -1043,6 +1099,16 @@ include __DIR__ . '/../includes/layout_start.php';
             $('iwPostBillParty').value = String(state.partyId);
             $('iwNewPtFields').classList.remove('d-none');
             $('iwPtName').required = true;
+            $('iwPtName').value = '';
+            $('iwPtAge').value = '';
+            $('iwPtGender').value = 'Male';
+            $('iwPtBg').value = '';
+            if ($('iwPtPhone')) $('iwPtPhone').value = '';
+            if ($('iwPtDoctor')) $('iwPtDoctor').value = '';
+            if ($('iwPtDiagnosis')) $('iwPtDiagnosis').value = '';
+            if ($('iwRecvName')) $('iwRecvName').value = '';
+            if ($('iwRecvRel')) $('iwRecvRel').value = '';
+            if ($('iwRecvPhone')) $('iwRecvPhone').value = '';
             $('iwRegPtSummary').classList.add('d-none');
             $('iwBillPartyBanner').classList.remove('d-none');
             $('iwBillPartyBanner').innerHTML = '<i class="bi bi-journal-check me-1"></i>Bill &amp; Khata Party: <strong>' + (hp ? hp.name : '') + '</strong> (رپورٹ نیچے لکھے مریض کے نام پر بنے گی)';
@@ -1056,6 +1122,19 @@ include __DIR__ . '/../includes/layout_start.php';
             $('iwPostBillParty').value = '0';
             $('iwNewPtFields').classList.remove('d-none');
             $('iwPtName').required = true;
+            $('iwPtName').value = '';
+            $('iwPtAge').value = '';
+            $('iwPtGender').value = 'Male';
+            $('iwPtBg').value = '';
+            $('iwPtHospital').value = '0';
+            $('iwPtHospital').dispatchEvent(new Event('change', { bubbles: true }));
+            $('iwPtHospital').dispatchEvent(new Event('bbms:sync'));
+            if ($('iwPtPhone')) $('iwPtPhone').value = '';
+            if ($('iwPtDoctor')) $('iwPtDoctor').value = '';
+            if ($('iwPtDiagnosis')) $('iwPtDiagnosis').value = '';
+            if ($('iwRecvName')) $('iwRecvName').value = '';
+            if ($('iwRecvRel')) $('iwRecvRel').value = '';
+            if ($('iwRecvPhone')) $('iwRecvPhone').value = '';
             $('iwRegPtSummary').classList.add('d-none');
             $('iwBillPartyBanner').classList.add('d-none');
             $('iwContextBadge').textContent = 'Open PT → New PT';

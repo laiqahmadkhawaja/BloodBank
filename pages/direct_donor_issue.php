@@ -167,6 +167,18 @@ include __DIR__ . '/../includes/layout_start.php';
                             <?php foreach ($patients as $pt):
                                 $ptDue = (float)($pt['due_balance'] ?? 0);
                                 $ptAgeStr = (!empty($pt['age_years']) && (int)$pt['age_years'] > 0) ? ((int)$pt['age_years'] . ' Y / ' . $pt['gender']) : (string)$pt['gender'];
+                                $lrParts = !empty($pt['last_recv']) ? explode("\x1F", (string)$pt['last_recv']) : [];
+                                $lrBy = trim((string)($lrParts[0] ?? ''));
+                                $lrRel = trim((string)($lrParts[1] ?? ''));
+                                $lrPhone = trim((string)($lrParts[2] ?? ''));
+                                $lrHospId = (int)($lrParts[3] ?? 0);
+                                $lrHospName = trim((string)($lrParts[4] ?? ''));
+                                $effHospId = (int)($pt['hospital_id'] ?? 0);
+                                $effHospNm = (string)($pt['hospital_name'] ?: 'Pvt Hospital');
+                                if (($effHospId <= 0 || strcasecmp($effHospNm, 'Pvt Hospital') === 0 || stripos($effHospNm, 'Walk-In') === 0) && $lrHospId > 0) {
+                                    $effHospId = $lrHospId;
+                                    if ($lrHospName !== '') $effHospNm = $lrHospName;
+                                }
                             ?>
                             <option value="<?= e('P:' . (int)$pt['id']) ?>"
                                     <?= ($ddiPrePatientId > 0 && (int)$pt['id'] === $ddiPrePatientId) ? 'selected' : '' ?>
@@ -176,11 +188,14 @@ include __DIR__ . '/../includes/layout_start.php';
                                     data-gender="<?= e($pt['gender']) ?>"
                                     data-bg="<?= e($pt['blood_group']) ?>"
                                     data-bg-label="<?= e(format_blood_group($pt['blood_group'])) ?>"
-                                    data-hosp="<?= (int)($pt['hospital_id'] ?? 0) ?>"
-                                    data-hosp-name="<?= e($pt['hospital_name'] ?: 'Pvt Hospital') ?>"
+                                    data-hosp="<?= $effHospId ?>"
+                                    data-hosp-name="<?= e($effHospNm) ?>"
                                     data-doctor="<?= e($pt['consultant_name'] ?? '') ?>"
                                     data-diag="<?= e($pt['diagnosis'] ?? '') ?>"
                                     data-phone="<?= e($pt['contact_phone'] ?? '') ?>"
+                                    data-recv-by="<?= e($lrBy) ?>"
+                                    data-recv-rel="<?= e($lrRel) ?>"
+                                    data-recv-phone="<?= e($lrPhone !== '' ? $lrPhone : (string)($pt['contact_phone'] ?? '')) ?>"
                                     data-due="<?= e(number_format($ptDue, 0)) ?>">
                                 <?= e($pt['full_name']) ?> [<?= e($pt['patient_code']) ?>] &bull; <?= e(format_blood_group($pt['blood_group'])) ?> (<?= e($ptAgeStr) ?>)<?= $pt['hospital_name'] ? ' &bull; ' . e($pt['hospital_name']) : '' ?><?= $pt['contact_phone'] ? ' &bull; ' . e($pt['contact_phone']) : '' ?><?= $ptDue > 0 ? ' &bull; Due: PKR ' . number_format($ptDue, 0) : '' ?>
                             </option>
@@ -575,6 +590,9 @@ document.addEventListener("DOMContentLoaded", function(){
         const doctor = opt.getAttribute("data-doctor") || "";
         const diag = opt.getAttribute("data-diag") || "";
         const phone = opt.getAttribute("data-phone") || "";
+        const recvBy = opt.getAttribute("data-recv-by") || "";
+        const recvRel = opt.getAttribute("data-recv-rel") || "";
+        const recvPhone = opt.getAttribute("data-recv-phone") || phone;
         const due = opt.getAttribute("data-due") || "0";
         const ageSex = age ? (age + " Y / " + gender) : gender;
 
@@ -589,6 +607,12 @@ document.addEventListener("DOMContentLoaded", function(){
         setHospitalByIdOrName(hospId, hospName);
         if (docInput) docInput.value = doctor || "Attending Physician";
         if (newDiag && diag && diag !== "Hospital Account") newDiag.value = diag;
+        const rbIn = document.querySelector("input[name=received_by]");
+        const rrIn = document.querySelector("input[name=receiver_relation]");
+        const rpIn = document.querySelector("input[name=receiver_phone]");
+        if (rbIn && recvBy) rbIn.value = recvBy;
+        if (rrIn && recvRel) rrIn.value = recvRel;
+        if (rpIn && recvPhone) rpIn.value = recvPhone;
         wasAutoFilledFromExisting = true;
 
         exPatPreview.innerHTML = ""

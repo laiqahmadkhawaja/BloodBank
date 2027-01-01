@@ -6,6 +6,7 @@ require_perm('laboratory.view');
 bbms_simple_defaults_ensure();
 bbms_daily_report_ensure();
 bbms_lab_register_ensure();
+bbms_consumables_ensure();
 
 $uid = (int)current_user()['id'];
 $todayStr = date('Y-m-d');
@@ -48,7 +49,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         : ('pages/lab_register.php?date=' . urlencode($retDate) . '&scope=' . urlencode($retScope) . ($retShiftId > 0 ? '&shift_id=' . $retShiftId : ''));
 
     try {
-        $mutatingActions = ['add_lab_entry', 'edit_lab_entry', 'void_lab_entry', 'add_lab_expense', 'edit_lab_expense', 'void_lab_expense'];
+        $mutatingActions = ['add_lab_entry', 'edit_lab_entry', 'void_lab_entry', 'add_lab_expense', 'edit_lab_expense', 'void_lab_expense', 'deduct_lab_consumables', 'reverse_lab_consumable'];
         if (in_array($action, $mutatingActions, true) && !is_admin()) {
             $chkDate = bbms_parse_date((string)($_POST['entry_date'] ?? $_POST['expense_date'] ?? $retDate), $retDate) ?: $retDate;
             if (!empty($labLockedDates[$chkDate])) {
@@ -496,6 +497,50 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             db_exec("UPDATE lab_expenses SET is_deleted = 1 WHERE id = ?", [$expId], 'i');
             audit_log('LAB_EXPENSE_VOIDED', 'laboratory', $expId, (string)($oldExp['description'] ?? ''));
             set_flash('info', 'Lab Expense removed.');
+        } elseif ($action === 'deduct_lab_consumables') {
+            $qtyMap = $_POST['lab_cons_qty'] ?? [];
+            $consNote = trim((string)($_POST['cons_note'] ?? ''));
+            $noteTag = 'Lab Register (' . format_date($retDate) . ')' . ($consNote !== '' ? ' — ' . $consNote : '');
+            $deductedLabels = [];
+            if (is_array($qtyMap)) {
+                foreach ($qtyMap as $rawCid => $rawQty) {
+                    $cid = (int)$rawCid;
+                    $q = (int)$rawQty;
+                    if ($cid > 0 && $q > 0) {
+                        $adj = bbms_adjust_consumable_stock($cid, 'out', $q, $noteTag, $uid);
+                        $deductedLabels[] = $adj['name'] . ' x' . $q;
+                    }
+                }
+            }
+            if (empty($deductedLabels)) {
+                throw new RuntimeException('Please enter quantity (1 or more) for at least one Consumable Item.');
+            }
+            set_flash('success', 'Lab Consumables deducted: ' . implode(', ', $deductedLabels) . '.');
+        } elseif ($action === 'reverse_lab_consumable') {
+            $movId = (int)($_POST['movement_id'] ?? 0);
+            if ($movId > 0) {
+                db_begin();
+                try {
+                    $mv = db_fetch_one("SELECT * FROM consumable_movements WHERE id = ? FOR UPDATE", [$movId], 'i');
+                    if (!$mv) {
+                        throw new RuntimeException('Consumable movement not found or already reversed.');
+                    }
+                    $cid = (int)$mv['consumable_id'];
+                    $delta = (int)$mv['qty_change'];
+                    $ci = db_fetch_one("SELECT id, item_name, quantity FROM consumable_items WHERE id = ? FOR UPDATE", [$cid], 'i');
+                    if ($ci) {
+                        $restoredQty = max(0, (int)$ci['quantity'] - $delta);
+                        db_exec("UPDATE consumable_items SET quantity = ? WHERE id = ?", [$restoredQty, $cid], 'ii');
+                    }
+                    db_exec("DELETE FROM consumable_movements WHERE id = ?", [$movId], 'i');
+                    audit_log('CONSUMABLE_MOVEMENT_REVERSED', 'laboratory', $cid, (string)($ci['item_name'] ?? 'Consumable'), ['qty_change' => $delta], ['reversed_movement_id' => $movId]);
+                    db_commit();
+                    set_flash('info', 'Lab Consumable entry reversed & stock restored.');
+                } catch (Throwable $ex) {
+                    db_rollback();
+                    throw $ex;
+                }
+            }
         }
     } catch (Throwable $e) {
         set_flash('danger', $e->getMessage());
@@ -508,6 +553,34 @@ $entries = $labData['entries'];
 $labExpenses = $labData['expenses'];
 $lt = $labData['totals'];
 $nextSlipNo = $labData['next_slip_no'];
+
+$labConsumables = bbms_get_consumables();
+$labConsWhere = "cm.movement_type = 'Used' AND cm.notes LIKE 'Lab Register%'";
+$labConsParams = [];
+if ($sinceDt !== null) {
+    $labConsWhere .= " AND cm.created_at >= ?";
+    $labConsParams[] = $sinceDt;
+    if ($untilDt !== null) {
+        $labConsWhere .= " AND cm.created_at <= ?";
+        $labConsParams[] = $untilDt;
+    }
+} else {
+    $labConsWhere .= " AND DATE(cm.created_at) = ?";
+    $labConsParams[] = $viewDate;
+}
+$labConsUsedRows = db_fetch_all(
+    "SELECT cm.*, ci.item_name, ci.unit_label, COALESCE(u.full_name, 'Staff') AS staff_name
+     FROM consumable_movements cm
+     INNER JOIN consumable_items ci ON ci.id = cm.consumable_id
+     LEFT JOIN users u ON u.id = cm.user_id
+     WHERE {$labConsWhere}
+     ORDER BY cm.id DESC",
+    $labConsParams
+);
+$labConsUsedQtyTotal = 0;
+foreach ($labConsUsedRows as $lcr) {
+    $labConsUsedQtyTotal += abs((int)$lcr['qty_change']);
+}
 
 if (isset($_GET['export']) && $_GET['export'] === 'csv') {
     $csvRows = [];
@@ -970,8 +1043,8 @@ include __DIR__ . '/../includes/layout_start.php';
 
 <!-- Bottom Section: Lab Expense + Paid/Due (دینے ہیں / لینے ہیں) + Final Amount -->
 <div class="row g-3" id="lrBottomSummaryRow">
-    <div class="col-lg-7">
-        <div class="bbms-card h-100">
+    <div class="col-lg-7 d-flex flex-column gap-3">
+        <div class="bbms-card">
             <div class="bbms-card-header py-2">
                 <span><i class="bi bi-receipt-cutoff text-warning me-2"></i>Lab Expense (لیب خرچہ)</span>
                 <span class="badge bg-danger-subtle text-danger"><?= format_money($lt['expense_total']) ?></span>
@@ -1087,6 +1160,98 @@ include __DIR__ . '/../includes/layout_start.php';
                         <?php endif; ?>
                     </table>
                 </div>
+            </div>
+        </div>
+
+        <!-- Collapsible Consumable Items Bar (Hidden until button clicked) -->
+        <div class="bbms-card bbms-no-print" id="lrConsumablesCard">
+            <div class="px-3 py-2 d-flex justify-content-between align-items-center flex-wrap gap-2 bg-light-subtle" id="lrConsumablesBar">
+                <div class="d-flex align-items-center gap-2">
+                    <span class="fw-bold small text-dark"><i class="bi bi-box2-heart text-primary me-1"></i>Consumable Items (لیب کنزیومیبلز)</span>
+                    <?php if ($labConsUsedQtyTotal > 0): ?>
+                    <span class="badge bg-primary"><?= (int)$labConsUsedQtyTotal ?> Used</span>
+                    <?php else: ?>
+                    <span class="badge bg-light text-muted border"><?= count($labConsumables) ?> Items</span>
+                    <?php endif; ?>
+                </div>
+                <button type="button" class="btn btn-sm btn-outline-primary fw-semibold py-0 px-2" id="lrToggleConsBtn" aria-expanded="false">
+                    <i class="bi bi-chevron-down me-1"></i>Show Items
+                </button>
+            </div>
+            <div class="p-3 border-top d-none" id="lrConsumablesBody">
+                <?php if (!$isClosedShiftReadOnly): ?>
+                <form method="post" class="mb-2">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="deduct_lab_consumables">
+                    <input type="hidden" name="ret_date" value="<?= e($viewDate) ?>">
+                    <input type="hidden" name="ret_scope" value="<?= $useShiftScope ? 'shift' : 'day' ?>">
+                    <input type="hidden" name="ret_shift_id" value="<?= (int)($scopeShiftId ?? 0) ?>">
+                    <div class="row g-2 mb-2">
+                        <?php foreach ($labConsumables as $lc):
+                            $lcId = (int)$lc['id'];
+                            $lcAvail = (int)$lc['quantity'];
+                        ?>
+                        <div class="col-6 col-md-4">
+                            <div class="border rounded p-2 bg-light-subtle h-100">
+                                <div class="d-flex justify-content-between align-items-center gap-1 mb-1">
+                                    <span class="small fw-semibold text-truncate" title="<?= e($lc['item_name']) ?>"><?= e($lc['item_name']) ?></span>
+                                    <span class="badge <?= $lcAvail > 0 ? 'bg-secondary-subtle text-dark' : 'bg-danger-subtle text-danger' ?>" style="font-size:0.68rem;"><?= $lcAvail ?></span>
+                                </div>
+                                <input type="number" name="lab_cons_qty[<?= $lcId ?>]" class="form-control form-control-sm text-center py-0" value="0" min="0" max="<?= max(0, $lcAvail) ?>" <?= $lcAvail <= 0 ? 'disabled' : '' ?>>
+                            </div>
+                        </div>
+                        <?php endforeach; ?>
+                        <?php if (empty($labConsumables)): ?>
+                        <div class="col-12 small text-muted">No active consumable items found.</div>
+                        <?php endif; ?>
+                    </div>
+                    <div class="row g-2 align-items-center">
+                        <div class="col-7 col-sm-8">
+                            <input type="text" name="cons_note" class="form-control form-control-sm" placeholder="Optional note (e.g. Slides / EDTA tubes used)">
+                        </div>
+                        <div class="col-5 col-sm-4 d-grid">
+                            <button type="submit" class="btn btn-sm btn-primary fw-semibold"><i class="bi bi-check2-circle me-1"></i>Save Used</button>
+                        </div>
+                    </div>
+                </form>
+                <?php endif; ?>
+
+                <?php if (!empty($labConsUsedRows)): ?>
+                <div class="table-responsive mt-2 pt-2 border-top">
+                    <table class="table table-sm table-bordered align-middle mb-0 small">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Item Used</th>
+                                <th class="text-center">Qty</th>
+                                <th>Note</th>
+                                <?php if (!$isClosedShiftReadOnly): ?><th class="text-end" style="width:80px;">Action</th><?php endif; ?>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <?php foreach ($labConsUsedRows as $lcr): ?>
+                            <tr>
+                                <td class="fw-semibold"><?= e($lcr['item_name']) ?></td>
+                                <td class="text-center fw-bold text-danger">-<?= abs((int)$lcr['qty_change']) ?> <?= e($lcr['unit_label']) ?></td>
+                                <td class="small text-muted"><?= e($lcr['notes'] ?? '—') ?></td>
+                                <?php if (!$isClosedShiftReadOnly): ?>
+                                <td class="text-end">
+                                    <form method="post" class="d-inline" onsubmit="return confirm('Reverse this consumable deduction and restore stock?');">
+                                        <?= csrf_field() ?>
+                                        <input type="hidden" name="action" value="reverse_lab_consumable">
+                                        <input type="hidden" name="movement_id" value="<?= (int)$lcr['id'] ?>">
+                                        <input type="hidden" name="ret_date" value="<?= e($viewDate) ?>">
+                                        <input type="hidden" name="ret_scope" value="<?= $useShiftScope ? 'shift' : 'day' ?>">
+                                        <input type="hidden" name="ret_shift_id" value="<?= (int)($scopeShiftId ?? 0) ?>">
+                                        <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-1" style="font-size:0.72rem;"><i class="bi bi-arrow-counterclockwise"></i> Reverse</button>
+                                    </form>
+                                </td>
+                                <?php endif; ?>
+                            </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+                <?php endif; ?>
             </div>
         </div>
     </div>
@@ -1735,6 +1900,18 @@ document.addEventListener("DOMContentLoaded", function(){
                 delSub.disabled = true;
                 delModal.show();
             });
+        });
+    }
+    // Consumable Items toggle inside Lab Register
+    const lrConsBtn = document.getElementById("lrToggleConsBtn");
+    const lrConsBody = document.getElementById("lrConsumablesBody");
+    if (lrConsBtn && lrConsBody) {
+        lrConsBtn.addEventListener("click", function(){
+            const isHidden = lrConsBody.classList.toggle("d-none");
+            lrConsBtn.setAttribute("aria-expanded", isHidden ? "false" : "true");
+            lrConsBtn.innerHTML = isHidden
+                ? "<i class=\"bi bi-chevron-down me-1\"></i>Show Items"
+                : "<i class=\"bi bi-chevron-up me-1\"></i>Hide Items";
         });
     }
 });

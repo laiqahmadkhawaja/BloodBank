@@ -97,7 +97,7 @@ if ($viewId > 0) {
          INNER JOIN blood_components bc ON bc.id = bii.component_id
          LEFT JOIN blood_units bu ON bu.id = bii.blood_unit_id
          LEFT JOIN donors d ON d.id = bu.donor_id
-         WHERE bi.patient_id = ?
+         WHERE bi.patient_id = ? AND bi.status != 'Voided'
          ORDER BY bi.id DESC",
         [$viewId],
         'i'
@@ -168,10 +168,10 @@ if ($viewId > 0) {
                 <h3 class="h6 fw-bold mb-2">Issued / Transfusion History</h3>
                 <div class="table-responsive">
                     <table class="table table-sm small mb-0">
-                        <thead><tr><th>Issue #</th><th>Bag # (Issued / Stock)</th><th>Source / Stock Dates</th><th>Component</th><th>Date</th></tr></thead>
+                        <thead><tr><th>Issue #</th><th>Bag # (Issued / Stock)</th><th>Source / Stock Dates</th><th>Component</th><th>Date</th><th class="text-end">Report / Bill</th></tr></thead>
                         <tbody>
                         <?php if (empty($issues)): ?>
-                            <tr><td colspan="5" class="text-muted text-center py-2">No units issued yet.</td></tr>
+                            <tr><td colspan="6" class="text-muted text-center py-2">No units issued yet.</td></tr>
                         <?php else: foreach ($issues as $is): ?>
                             <tr>
                                 <td>
@@ -199,6 +199,10 @@ if ($viewId > 0) {
                                 </td>
                                 <td><?= blood_group_badge($is['blood_group']) ?> <?= e($is['short_code']) ?></td>
                                 <td><?= format_datetime($is['issue_datetime']) ?></td>
+                                <td class="text-end text-nowrap">
+                                    <a href="<?= e(url('pages/issue_report.php?id=' . (int)$is['id'])) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" title="Open Cross Match Report &amp; Consent Form"><i class="bi bi-file-earmark-medical me-1"></i>Report</a>
+                                    <a href="<?= e(url('pages/issue_bill.php?id=' . (int)$is['id'])) ?>" class="btn btn-sm btn-outline-dark py-0 px-1" title="Open Issue Bill"><i class="bi bi-receipt"></i></a>
+                                </td>
                             </tr>
                         <?php endforeach; endif; ?>
                         </tbody>

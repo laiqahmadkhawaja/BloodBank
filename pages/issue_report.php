@@ -671,7 +671,7 @@ include __DIR__ . '/../includes/layout_start.php';
     border: 1.2px solid #222;
     border-radius: 4px;
     padding: 4px 9px;
-    margin-bottom: 4px;
+    margin-bottom: 3px;
 }
 .consent-urdu-title {
     font-weight: 700;
@@ -708,7 +708,8 @@ include __DIR__ . '/../includes/layout_start.php';
     gap: 8px;
     align-items: end;
     font-size: 9.6px;
-    margin-top: 4px;
+    margin-top: 2px;
+    padding-top: 24px;
 }
 .consent-sig-inline {
     text-align: center;
@@ -718,7 +719,7 @@ include __DIR__ . '/../includes/layout_start.php';
     border-top: 1.2px solid #000;
     padding-top: 2px;
     font-size: 9px;
-    margin-top: 8px;
+    margin-top: 0;
 }
 .consent-meta {
     display: grid;
@@ -735,7 +736,8 @@ include __DIR__ . '/../includes/layout_start.php';
 .consent-issued-row {
     display: flex;
     justify-content: flex-end;
-    margin-top: 3px;
+    margin-top: 2px;
+    margin-bottom: 0;
 }
 .consent-issued-box {
     display: inline-block;
@@ -1533,6 +1535,9 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
             </div>
         </div>
 
+        <div class="consent-issued-row doc-hf-foot">
+            <div class="consent-issued-box">Issued By: <?= e($issue['issued_by_name'] ?? 'Blood Bank Staff') ?></div>
+        </div>
         <div class="consent-footer-line">
             <div><strong>Receiver's Name:</strong> <?= e($issue['received_by'] ?: '_________________') ?></div>
             <div><strong>Relation:</strong> <?= !empty($issue['receiver_relation']) ? e($issue['receiver_relation']) : '______________' ?></div>
@@ -1540,9 +1545,6 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
             <div class="consent-sig-inline">
                 <div class="sig-rule">Patient / Receiver Signature (دستخط مریض / وصول کنندہ)</div>
             </div>
-        </div>
-        <div class="consent-issued-row doc-hf-foot">
-            <div class="consent-issued-box">Issued By: <?= e($issue['issued_by_name'] ?? 'Blood Bank Staff') ?></div>
         </div>
     </div>
 </div>

@@ -138,6 +138,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             set_flash('danger', $e->getMessage());
         }
         redirect($dashBack);
+    } elseif ($postAction === 'record_owner_cash_dash') {
+        require_any_perm(['finance.create', 'reports.view', 'dashboard.view']);
+        try {
+            $recAmt = (float)($_POST['amount'] ?? 0);
+            $recMode = trim((string)($_POST['payment_method'] ?? 'Cash'));
+            $recDate = bbms_parse_date((string)($_POST['handover_date'] ?? ''), $pDate) ?: $pDate;
+            $recNote = trim((string)($_POST['notes'] ?? ''));
+            $recShiftId = ($pScope === 'shift' && $openShiftNow) ? (int)$openShiftNow['id'] : null;
+            $recRow = bbms_record_owner_cash_handover(
+                $recAmt,
+                'Doctor Sahib (Owner)',
+                $recMode,
+                $recNote,
+                (int)current_user()['id'],
+                $recShiftId,
+                (string)(current_user()['full_name'] ?? ''),
+                $recDate
+            );
+            set_flash('success', "Owner Receiving saved: " . format_money($recRow['amount']) . " ({$recMode}) for " . format_date($recDate) . " [{$recRow['handover_code']}].");
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+        }
+        redirect($dashBack);
     } elseif ($postAction === 'cancel_stock_in_purchase') {
         require_any_perm(['inventory.create', 'inventory.edit', 'finance.create', 'reports.view']);
         try {
@@ -1308,8 +1331,31 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
             </table>
         </div>
 
-        <!-- 5 Summary Totals Below Working Entries (Symmetrical & Mobile-Safe) -->
-        <div class="row g-2 mb-2">
+        <!-- Daily Expense Quick Add (Right below Working Entries, above Stock/Cash Summary) -->
+        <div class="border border-warning border-2 rounded p-2 px-3 bg-warning-subtle mb-3 bbms-no-print" id="dashDailyExpenseBox">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+                <span class="small fw-bold text-dark"><i class="bi bi-cash-coin text-warning me-1"></i>Daily Expense (روزمرہ خرچہ — Deducted from Cash)</span>
+                <span class="badge bg-danger-subtle text-danger"><?= format_money($dashDailyExpTotal) ?></span>
+            </div>
+            <form method="post" class="row g-2 align-items-end">
+                <?= csrf_field() ?>
+                <input type="hidden" name="action" value="add_daily_expense">
+                <input type="hidden" name="progress_date" value="<?= e($progressDate) ?>">
+                <input type="hidden" name="prog_scope" value="<?= e($progScope) ?>">
+                <div class="col-12 col-md-6">
+                    <input type="text" name="expense_desc" class="form-control form-control-sm" placeholder="Expense Item / Description (e.g. Tea, Ballpoints, Petrol) *" required>
+                </div>
+                <div class="col-6 col-md-3">
+                    <input type="number" step="0.01" min="1" name="expense_amount" class="form-control form-control-sm" placeholder="Amount (PKR) *" required>
+                </div>
+                <div class="col-6 col-md-3">
+                    <button type="submit" class="btn btn-sm btn-warning text-dark fw-semibold w-100"><i class="bi bi-dash-circle me-1"></i>Deduct Expense</button>
+                </div>
+            </form>
+        </div>
+
+        <!-- 5 Summary Totals Below Daily Expense (Symmetrical & Mobile-Safe) -->
+        <div class="row g-2 mb-2" id="dashSummaryCardsRow">
             <div class="col-6 col-md">
                 <div class="border border-primary-subtle rounded p-2 bg-light-subtle h-100 d-flex flex-column justify-content-between">
                     <div class="d-flex justify-content-between align-items-center flex-wrap gap-1">
@@ -1367,25 +1413,78 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
             </div>
         </div>
 
-        <!-- Daily Expense Quick Add (Deducted from Cash) -->
-        <div class="border border-warning border-2 rounded p-2 px-3 bg-warning-subtle mb-3 bbms-no-print">
-            <div class="d-flex justify-content-between align-items-center mb-2">
-                <span class="small fw-bold text-dark"><i class="bi bi-cash-coin text-warning me-1"></i>Daily Expense (روزمرہ خرچہ — Deducted from Cash)</span>
-                <span class="badge bg-danger-subtle text-danger"><?= format_money($dashDailyExpTotal) ?></span>
+        <?php
+        $dashOwnerRows = db_fetch_all(
+            "SELECT * FROM owner_cash_handovers WHERE handover_date = ? AND status = 'Deposited' ORDER BY id ASC",
+            [$progressDate],
+            's'
+        );
+        $dashOwnerCashTotal = 0.0;
+        $dashOwnerBankTotal = 0.0;
+        foreach ($dashOwnerRows as $dor) {
+            if (strtolower((string)($dor['payment_mode'] ?? 'Cash')) === 'cash') {
+                $dashOwnerCashTotal += (float)$dor['amount'];
+            } else {
+                $dashOwnerBankTotal += (float)$dor['amount'];
+            }
+        }
+        $dashNetCashAfterOwner = round((float)($progTotals['net_cash_hand'] ?? 0) - $dashOwnerCashTotal, 2);
+        ?>
+        <!-- Owner Receiving Card (Right below Cash in Hand) -->
+        <div class="border border-primary-subtle rounded p-2 px-3 bg-primary-subtle bg-opacity-10 mb-3 bbms-no-print" id="dashOwnerReceivingBox">
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                <span class="small fw-bold text-primary">
+                    <i class="bi bi-person-check-fill me-1"></i>Owner Cash / Bank Receiving (اونر کی وصولی درج کریں)
+                </span>
+                <div class="d-flex align-items-center flex-wrap gap-2 small">
+                    <?php if ($dashOwnerCashTotal > 0 || $dashOwnerBankTotal > 0): ?>
+                    <span class="badge bg-primary-subtle text-primary border border-primary-subtle">
+                        Owner Recv: <?= format_money($dashOwnerCashTotal) ?><?= $dashOwnerBankTotal > 0 ? ' + Bank ' . format_money($dashOwnerBankTotal) : '' ?>
+                    </span>
+                    <span class="badge <?= abs($dashNetCashAfterOwner) < 0.01 ? 'bg-success' : 'bg-warning text-dark' ?>">
+                        After Owner: <?= format_money($dashNetCashAfterOwner) ?>
+                    </span>
+                    <?php else: ?>
+                    <span class="badge bg-light text-dark border">Remaining Cash: <?= format_money($progTotals['net_cash_hand'] ?? 0) ?></span>
+                    <?php endif; ?>
+                </div>
             </div>
-            <form method="post" class="row g-2 align-items-end">
+            <?php if (!empty($dashOwnerRows)): ?>
+            <div class="mb-2 d-flex flex-wrap gap-1">
+                <?php foreach ($dashOwnerRows as $dor): ?>
+                <span class="badge bg-white text-dark border fw-normal" style="font-size:0.72rem;">
+                    <code><?= e($dor['handover_code']) ?></code> &bull; <?= e($dor['payment_mode']) ?>: <strong><?= format_money($dor['amount']) ?></strong><?= !empty($dor['notes']) ? ' (' . e($dor['notes']) . ')' : '' ?>
+                </span>
+                <?php endforeach; ?>
+            </div>
+            <?php endif; ?>
+            <form method="post" class="row g-1 align-items-end">
                 <?= csrf_field() ?>
-                <input type="hidden" name="action" value="add_daily_expense">
+                <input type="hidden" name="action" value="record_owner_cash_dash">
                 <input type="hidden" name="progress_date" value="<?= e($progressDate) ?>">
                 <input type="hidden" name="prog_scope" value="<?= e($progScope) ?>">
-                <div class="col-12 col-md-6">
-                    <input type="text" name="expense_desc" class="form-control form-control-sm" placeholder="Expense Item / Description (e.g. Tea, Ballpoints, Petrol) *" required>
+                <div class="col-4 col-sm-3">
+                    <label class="form-label mb-0 text-muted" style="font-size:0.7rem;">Receiving Amt *</label>
+                    <input type="number" step="0.01" min="0.01" name="amount" class="form-control form-control-sm" placeholder="e.g. 1000" required>
                 </div>
-                <div class="col-6 col-md-3">
-                    <input type="number" step="0.01" min="1" name="expense_amount" class="form-control form-control-sm" placeholder="Amount (PKR) *" required>
+                <div class="col-4 col-sm-2">
+                    <label class="form-label mb-0 text-muted" style="font-size:0.7rem;">Date</label>
+                    <input type="text" name="handover_date" data-pk-date="1" class="form-control form-control-sm" value="<?= e(date('d/m/Y', strtotime($progressDate))) ?>" required>
                 </div>
-                <div class="col-6 col-md-3">
-                    <button type="submit" class="btn btn-sm btn-warning text-dark fw-semibold w-100"><i class="bi bi-dash-circle me-1"></i>Deduct Expense</button>
+                <div class="col-4 col-sm-2">
+                    <label class="form-label mb-0 text-muted" style="font-size:0.7rem;">Mode</label>
+                    <select name="payment_method" class="form-select form-select-sm" data-no-search="1">
+                        <option value="Cash">Cash</option>
+                        <option value="Bank Transfer">Bank Transfer</option>
+                        <option value="Online">Online</option>
+                    </select>
+                </div>
+                <div class="col-8 col-sm-3">
+                    <label class="form-label mb-0 text-muted" style="font-size:0.7rem;">Note</label>
+                    <input type="text" name="notes" class="form-control form-control-sm" placeholder="Optional">
+                </div>
+                <div class="col-4 col-sm-2 d-grid">
+                    <button type="submit" class="btn btn-sm btn-primary fw-semibold">Save</button>
                 </div>
             </form>
         </div>

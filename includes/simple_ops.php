@@ -2514,6 +2514,8 @@ function bbms_get_issue_donor_overrides(int $issueId): array
 
 function bbms_load_issue_form_data(): array
 {
+    bbms_ensure_receiver_relation_column();
+    bbms_ensure_issue_report_patient_columns();
     $availableUnits = db_fetch_all(
         "SELECT bu.id, bu.barcode, bu.confirmed_blood_group, bu.initial_blood_group, bu.collection_datetime, bu.expiry_date, bu.volume_ml,
                 bu.notes AS unit_notes, bu.qr_data,
@@ -2580,7 +2582,19 @@ function bbms_load_issue_form_data(): array
                  LEFT JOIN hospitals h2 ON h2.id = bi.hospital_id
                  WHERE (bi.patient_id = p.id OR (p.full_name != '' AND bi.report_patient_name = p.full_name))
                    AND bi.status != 'Voided'
-                 ORDER BY bi.issue_datetime DESC, bi.id DESC LIMIT 1) AS last_tx
+                 ORDER BY bi.issue_datetime DESC, bi.id DESC LIMIT 1) AS last_tx,
+                (SELECT CONCAT_WS(CHAR(31),
+                    COALESCE(bi2.received_by, ''),
+                    COALESCE(bi2.receiver_relation, ''),
+                    COALESCE(bi2.receiver_id_no, ''),
+                    COALESCE(bi2.hospital_id, 0),
+                    COALESCE(NULLIF(bi2.report_hospital_name, ''), NULLIF(h2.hospital_name, ''), '')
+                )
+                 FROM blood_issues bi2
+                 LEFT JOIN hospitals h2 ON h2.id = bi2.hospital_id
+                 WHERE (bi2.patient_id = p.id OR (p.full_name != '' AND bi2.report_patient_name = p.full_name))
+                   AND bi2.status != 'Voided'
+                 ORDER BY bi2.issue_datetime DESC, bi2.id DESC LIMIT 1) AS last_recv
          FROM patients p
          LEFT JOIN hospitals h ON h.id = p.hospital_id
          WHERE p.is_deleted = 0 AND COALESCE(p.diagnosis, '') != 'Hospital Account'
@@ -2765,6 +2779,9 @@ function bbms_execute_quick_issue(array $post, int $uid, array $bloodGroups): ar
                     : ((string)$pat['blood_group'] ?: $firstBg);
                 $diagnosis = $editedDiag !== '' ? $editedDiag : (string)($pat['diagnosis'] ?? '');
                 $updDoctor = $doctorName !== '' ? $doctorName : (string)($pat['consultant_name'] ?? '');
+                if ((!array_key_exists('hospital_id', $post) || trim((string)($post['hospital_id'] ?? '')) === '') && $customHospitalName === '' && (int)($pat['hospital_id'] ?? 0) > 0) {
+                    $hospitalId = (int)$pat['hospital_id'];
+                }
 
                 db_exec(
                     "UPDATE patients
