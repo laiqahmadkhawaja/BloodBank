@@ -138,6 +138,59 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             set_flash('danger', $e->getMessage());
         }
         redirect($dashBack);
+    } elseif ($postAction === 'cancel_stock_in_purchase') {
+        require_any_perm(['inventory.create', 'inventory.edit', 'finance.create', 'reports.view']);
+        try {
+            $uid = (int)current_user()['id'];
+            $rawIds = array_filter(array_map('intval', explode(',', (string)($_POST['unit_ids'] ?? ''))), fn($x) => $x > 0);
+            $unitIds = array_values(array_unique($rawIds));
+            $expId = (int)($_POST['expense_id'] ?? 0);
+            if (empty($unitIds)) {
+                throw new RuntimeException('No stock bags found to cancel.');
+            }
+            db_begin();
+            try {
+                $ph = implode(',', array_fill(0, count($unitIds), '?'));
+                $units = db_fetch_all(
+                    "SELECT id, barcode, inventory_status, created_at FROM blood_units WHERE id IN ({$ph}) AND is_deleted = 0 FOR UPDATE",
+                    $unitIds
+                );
+                if (count($units) !== count($unitIds)) {
+                    throw new RuntimeException('Some bags in this entry were already removed or not found.');
+                }
+                foreach ($units as $u) {
+                    if ($openShiftNow) {
+                        bbms_assert_shift_mutable((int)$openShiftNow['id'], (string)($u['created_at'] ?? ''));
+                    }
+                    if (!in_array((string)$u['inventory_status'], ['Available', 'Pending Verification'], true)) {
+                        throw new RuntimeException("Cannot cancel: bag {$u['barcode']} is already '{$u['inventory_status']}'.");
+                    }
+                }
+                db_exec(
+                    "UPDATE blood_units SET is_deleted = 1, inventory_status = 'Discarded', notes = CONCAT(COALESCE(notes,''), ?) WHERE id IN ({$ph})",
+                    array_merge([' [Cancelled Stock In by ' . (current_user()['full_name'] ?? 'Staff') . ']'], $unitIds)
+                );
+                if ($expId > 0) {
+                    $expRow = db_fetch_one("SELECT id, expense_code FROM expenses WHERE id = ? AND is_deleted = 0 FOR UPDATE", [$expId], 'i');
+                    if ($expRow) {
+                        db_exec(
+                            "UPDATE expenses SET status = 'Voided', is_deleted = 1, deleted_at = NOW(), deleted_by = ? WHERE id = ?",
+                            [$uid, $expId],
+                            'ii'
+                        );
+                    }
+                }
+                audit_log('STOCK_IN_PURCHASE_CANCELLED', 'inventory', $expId ?: $unitIds[0], count($unitIds) . ' Bag(s)', ['unit_ids' => $unitIds, 'expense_id' => $expId], ['cancelled' => true]);
+                db_commit();
+                set_flash('success', 'Cancelled Stock In entry (' . count($unitIds) . ' bag(s)) — removed from Stock and Party Khata.');
+            } catch (Throwable $e) {
+                db_rollback();
+                throw $e;
+            }
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+        }
+        redirect($dashBack);
     } elseif ($postAction === 'start_shift') {
         require_any_perm(['reports.view', 'inventory.view', 'issues.view']);
         try {
@@ -585,7 +638,7 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
     </div>
     <div class="col-6 col-md-3">
         <div class="bbms-stat-card border-secondary-subtle bg-secondary-subtle bg-opacity-50 h-100 d-flex flex-column justify-content-between p-2 px-3 position-relative">
-            <a href="<?= e(url('pages/discards.php')) ?>" class="stretched-link text-decoration-none">
+            <a href="<?= e(url('pages/inventory.php?status=Available&discard_mode=1')) ?>" class="stretched-link text-decoration-none">
                 <div class="d-flex align-items-center justify-content-between gap-1 mb-1">
                     <span class="badge bg-dark text-white">Discard</span>
                     <i class="bi bi-trash3 text-secondary"></i>
@@ -793,8 +846,10 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
             }
             $compCounts = [];
             $bagNos = [];
+            $groupUnitIds = [];
             foreach ($pItems as $pItem) {
                 $pu = $pItem['row'];
+                $groupUnitIds[] = (int)$pu['id'];
                 $pBg = $pu['confirmed_blood_group'] ?: $pu['initial_blood_group'];
                 $cShort = $pu['comp_short'] ?? 'WB';
                 $k = $pBg . '|' . $cShort;
@@ -806,6 +861,7 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
             $firstPi['group_count'] = count($pItems);
             $firstPi['group_comps'] = $compCounts;
             $firstPi['group_bags'] = $bagNos;
+            $firstPi['group_unit_ids'] = $groupUnitIds;
             $firstPi['matched_exp'] = $matchedExp;
             $activityTimeline[] = [
                 'sort_ts' => $firstTs,
@@ -1035,11 +1091,14 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                         <td data-sort-val="<?= e(strtolower($piBg . ' ' . $pi['comp_short'])) ?>">
                             <?php if ($isPurchGrp): ?>
                                 <div class="d-flex flex-wrap gap-1 align-items-center">
-                                    <span class="badge bg-dark text-white"><?= (int)$pi['group_count'] ?> Bags</span>
+                                    <span class="badge bg-dark text-white px-2 py-1" style="font-size:0.86rem;"><?= (int)$pi['group_count'] ?> Bags</span>
                                     <?php foreach (($pi['group_comps'] ?? []) as $ck => $cntVal):
                                         [$cBg, $cComp] = explode('|', $ck);
                                     ?>
-                                    <span class="text-nowrap"><?= (int)$cntVal ?> &times; <?= blood_group_badge($cBg) ?> <span class="badge bg-light text-dark border"><?= e($cComp) ?></span></span>
+                                    <span class="badge rounded-pill border bg-light text-dark d-inline-flex align-items-center gap-1 px-2 py-1">
+                                        <?= blood_group_badge($cBg) ?>
+                                        <span class="fw-bold"><?= (int)$cntVal ?> <?= e($cComp) ?></span>
+                                    </span>
                                     <?php endforeach; ?>
                                 </div>
                                 <?php if (!empty($pi['group_bags'])): ?>
@@ -1056,6 +1115,9 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                                 <a href="<?= e(url('pages/issue_report.php?id=' . $linkedIssId)) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" style="font-size:0.72rem;" title="Open Cross Match Report & Bill"><i class="bi bi-file-earmark-medical me-1"></i>Report</a>
                                 <a href="<?= e(url('pages/issue_bill.php?id=' . $linkedIssId)) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" style="font-size:0.72rem;" title="Open Bill"><i class="bi bi-receipt me-1"></i>Bill</a>
                                 <?php elseif ($pi['donor_type'] === 'External Purchase'): ?>
+                                <?php if ($matchedExp): ?>
+                                <a href="<?= e(url('pages/purchase_bill.php?id=' . (int)$matchedExp['id'])) ?>" class="btn btn-sm btn-outline-primary py-0 px-2" style="font-size:0.72rem;" title="Open Purchase Bill"><i class="bi bi-receipt me-1"></i>Bill</a>
+                                <?php endif; ?>
                                 <a href="<?= e(url('pages/party_ledger.php?mode=party&party=' . urlencode((string)$pi['source_name']))) ?>" class="btn btn-sm btn-outline-dark py-0 px-2" style="font-size:0.72rem;" title="Open Party Khata"><i class="bi bi-journal-text me-1"></i>Khata</a>
                                 <a href="<?= e(url('pages/inventory.php' . ($isPurchGrp ? '' : '?view=' . (int)$pi['id']))) ?>" class="btn btn-sm btn-outline-secondary py-0 px-1" style="font-size:0.72rem;" title="View Stock"><i class="bi bi-box-arrow-up-right"></i></a>
                                 <?php elseif ($act['is_sep']): ?>
@@ -1076,8 +1138,17 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                             <?php endif; ?>
                         </td>
                         <td class="text-center border-start text-muted small bbms-no-print">
-                            <?php if ($pi['donor_type'] === 'External Purchase'): ?>
-                            <a href="<?= e(url('pages/party_ledger.php?mode=party&party=' . urlencode((string)$pi['source_name']))) ?>" class="btn btn-sm btn-outline-dark py-0 px-2 text-nowrap" style="font-size:0.72rem;" title="Edit / Pay in Party Khata"><i class="bi bi-pencil-square me-1"></i>Edit</a>
+                            <?php if ($dashCanMutateRow && $pi['donor_type'] === 'External Purchase'):
+                                $cancelUnitIds = !empty($pi['group_unit_ids']) ? $pi['group_unit_ids'] : [(int)$pi['id']];
+                                $cancelCnt = count($cancelUnitIds);
+                            ?>
+                            <form method="post" class="d-inline" onsubmit="return confirm('Cancel this Stock In entry (<?= $cancelCnt ?> bag(s))?\nBags will be removed from Stock and linked Khata/Expense entry will be cancelled.');">
+                                <?= csrf_field() ?>
+                                <input type="hidden" name="action" value="cancel_stock_in_purchase">
+                                <input type="hidden" name="unit_ids" value="<?= e(implode(',', $cancelUnitIds)) ?>">
+                                <input type="hidden" name="expense_id" value="<?= (int)($matchedExp['id'] ?? 0) ?>">
+                                <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-2 text-nowrap" style="font-size:0.72rem;" title="Cancel &amp; Remove Stock In Entry"><i class="bi bi-arrow-counterclockwise me-1"></i>Return / Cancel</button>
+                            </form>
                             <?php else: ?>
                             —
                             <?php endif; ?>
@@ -1176,14 +1247,20 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                             </div>
                         </td>
                         <td class="text-end fw-bold" data-sort-val="<?= e(number_format($amtTot, 2, '.', '')) ?>">
-                            <div class="<?= $amtBal > 0.009 ? 'text-primary' : 'text-success' ?>" style="font-size:0.9rem;"><?= format_money($amtTot) ?></div>
-                            <?php if ($amtBal > 0.009): ?>
-                                <div class="text-danger fw-semibold" style="font-size:0.68rem;">Due <?= format_money($amtBal) ?></div>
+                            <?php if ($amtBal > 0.009 && $amtBal >= $amtTot - 0.009): ?>
+                                <div class="text-danger fw-bold" style="font-size:0.9rem;">Due <?= format_money($amtBal) ?></div>
                             <?php else: ?>
-                                <div class="text-muted fw-normal" style="font-size:0.68rem;"><?= e($sp['payment_method']) ?></div>
+                                <div class="<?= $amtBal > 0.009 ? 'text-primary' : 'text-success' ?>" style="font-size:0.9rem;"><?= format_money($amtTot) ?></div>
+                                <?php if ($amtBal > 0.009): ?>
+                                    <div class="text-danger fw-semibold" style="font-size:0.68rem;">Due <?= format_money($amtBal) ?></div>
+                                <?php else: ?>
+                                    <div class="text-muted fw-normal" style="font-size:0.68rem;"><?= e($sp['payment_method']) ?></div>
+                                <?php endif; ?>
                             <?php endif; ?>
                         </td>
-                        <td class="text-center border-start text-muted small bbms-no-print">—</td>
+                        <td class="text-center border-start text-muted small bbms-no-print">
+                            <a href="<?= e(url('pages/party_ledger.php?mode=party&party=' . urlencode((string)$sp['hospital_name']))) ?>" class="btn btn-sm btn-outline-dark py-0 px-2 text-nowrap" style="font-size:0.72rem;" title="Edit in Party Khata"><i class="bi bi-pencil-square me-1"></i>Edit</a>
+                        </td>
                         <td class="small text-muted text-nowrap"><?= e($sp['operator_name'] ?? $sp['staff_name'] ?? '—') ?></td>
                     </tr>
                     <?php elseif ($act['kind'] === 'consumable'):
@@ -1267,14 +1344,14 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                 </div>
             </div>
             <div class="col-6 col-md">
-                <div class="border border-warning-subtle rounded p-2 bg-light-subtle h-100 d-flex flex-column justify-content-between">
+                <div class="border border-danger-subtle rounded p-2 bg-danger-subtle bg-opacity-10 h-100 d-flex flex-column justify-content-between">
                     <div class="d-flex justify-content-between align-items-center flex-wrap gap-1">
-                        <span class="badge bg-warning text-dark fw-bold px-2 py-1" style="font-size:0.7rem;">Due Amount</span>
-                        <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" class="btn btn-sm btn-outline-warning text-dark fw-bold px-2 py-0 text-nowrap" style="font-size:0.78rem;" title="View Due Payments (Recv &amp; Pay)">
+                        <span class="badge bg-danger text-white fw-bold px-2 py-1" style="font-size:0.7rem;">Due Amount</span>
+                        <a href="<?= e(url('pages/simple_reports.php?tab=due')) ?>" class="btn btn-sm btn-outline-danger text-danger fw-bold px-2 py-0 text-nowrap" style="font-size:0.78rem;" title="View Due Payments (Recv &amp; Pay)">
                             <?= format_money((float)($progTotals['receivable_due'] ?? 0) + (float)($progTotals['payable_due'] ?? 0)) ?>
                         </a>
                     </div>
-                    <div class="text-muted mt-1" style="font-size:0.68rem;">Recv: <?= format_money($progTotals['receivable_due'] ?? 0) ?> &bull; Pay: <?= format_money($progTotals['payable_due'] ?? 0) ?></div>
+                    <div class="text-danger mt-1 fw-semibold" style="font-size:0.68rem;">Recv: <?= format_money($progTotals['receivable_due'] ?? 0) ?> &bull; Pay: <?= format_money($progTotals['payable_due'] ?? 0) ?></div>
                 </div>
             </div>
             <div class="col-12 col-md">

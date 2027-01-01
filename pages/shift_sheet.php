@@ -939,6 +939,36 @@ $sPendBatches = ((int)($totals['bags_in_pending_window'] ?? 0) > 0)
                             <td class="fw-bold py-2">-<?= (int)$totals['bags_discarded'] ?></td>
                         </tr>
                         <?php endif; ?>
+                        <?php
+                        $adjMap = [];
+                        $hasAdjRow = false;
+                        $adjTotal = 0;
+                        foreach (get_blood_groups() as $bg) {
+                            $expectedBg = (int)($openSnap['groups'][$bg] ?? 0)
+                                + (int)($summary['group_movement'][$bg]['in'] ?? 0)
+                                - (int)($summary['group_movement'][$bg]['out'] ?? 0)
+                                - (int)($summary['group_movement'][$bg]['discard'] ?? 0);
+                            $diffBg = (int)($closeSnap['groups'][$bg] ?? 0) - $expectedBg;
+                            $adjMap[$bg] = $diffBg;
+                            $adjTotal += $diffBg;
+                            if ($diffBg !== 0) $hasAdjRow = true;
+                        }
+                        $expectedFfp = (int)($openSnap['ffp'] ?? 0)
+                            + (int)($summary['group_movement']['FFP']['in'] ?? 0)
+                            - (int)($summary['group_movement']['FFP']['out'] ?? 0)
+                            - (int)($summary['group_movement']['FFP']['discard'] ?? 0);
+                        $adjFfp = (int)($closeSnap['ffp'] ?? 0) - $expectedFfp;
+                        $adjTotal += $adjFfp;
+                        if ($adjFfp !== 0) $hasAdjRow = true;
+                        ?>
+                        <?php if ($hasAdjRow): ?>
+                        <tr class="text-warning-emphasis bg-warning-subtle bg-opacity-25">
+                            <td class="fw-semibold text-start py-2">Expired / Adj</td>
+                            <?php foreach (get_blood_groups() as $bg): $av = $adjMap[$bg]; ?><td class="py-2"><?= $av > 0 ? '+' . $av : ($av < 0 ? (string)$av : '0') ?></td><?php endforeach; ?>
+                            <td class="py-2"><?= $adjFfp > 0 ? '+' . $adjFfp : ($adjFfp < 0 ? (string)$adjFfp : '0') ?></td>
+                            <td class="fw-bold py-2"><?= $adjTotal > 0 ? '+' . $adjTotal : (string)$adjTotal ?></td>
+                        </tr>
+                        <?php endif; ?>
                         <tr class="table-success fw-bold">
                             <td class="text-start py-2">Ready / Close</td>
                             <?php foreach (get_blood_groups() as $bg): ?><td class="py-2"><?= (int)($closeSnap['groups'][$bg] ?? 0) ?></td><?php endforeach; ?>

@@ -5562,6 +5562,50 @@ function bbms_delete_receivable_invoice(int $invId, int $uid): array
     }
 }
 
+function bbms_delete_supplier_expense(int $expId, int $uid): array
+{
+    if ($expId <= 0) {
+        throw new RuntimeException('Invalid payable entry.');
+    }
+    db_begin();
+    try {
+        $exp = db_fetch_one("SELECT * FROM expenses WHERE id = ? AND is_deleted = 0 FOR UPDATE", [$expId], 'i');
+        if (!$exp) {
+            throw new RuntimeException('Payable entry not found.');
+        }
+        $removedBags = 0;
+        if (in_array((string)($exp['category'] ?? ''), ['Blood Bags Purchase', 'Blood Stock Purchase'], true)) {
+            $linkedUnits = bbms_find_units_for_purchase_expense($exp);
+            $unitIdsToDel = [];
+            foreach ($linkedUnits as $lu) {
+                if (!in_array((string)($lu['inventory_status'] ?? ''), ['Available', 'Pending Verification'], true)) {
+                    throw new RuntimeException("Cannot delete: linked bag {$lu['barcode']} is already '{$lu['inventory_status']}'.");
+                }
+                $unitIdsToDel[] = (int)$lu['id'];
+            }
+            if (!empty($unitIdsToDel)) {
+                $ph = implode(',', array_fill(0, count($unitIdsToDel), '?'));
+                db_exec(
+                    "UPDATE blood_units SET is_deleted = 1, inventory_status = 'Discarded', notes = CONCAT(COALESCE(notes,''), ?) WHERE id IN ({$ph})",
+                    array_merge([' [Deleted via Party Khata]'], $unitIdsToDel)
+                );
+                $removedBags = count($unitIdsToDel);
+            }
+        }
+        db_exec(
+            "UPDATE expenses SET status = 'Voided', is_deleted = 1, deleted_at = NOW(), deleted_by = ? WHERE id = ?",
+            [$uid, $expId],
+            'ii'
+        );
+        audit_log('SUPPLIER_EXPENSE_DELETED', 'finance', $expId, (string)$exp['expense_code'], ['amount' => $exp['amount'], 'vendor' => $exp['vendor_name'], 'removed_bags' => $removedBags], ['is_deleted' => 1]);
+        db_commit();
+        return ['expense_code' => (string)$exp['expense_code'], 'removed_bags' => $removedBags];
+    } catch (Throwable $e) {
+        db_rollback();
+        throw $e;
+    }
+}
+
 
 /**
  * Add or update a registered patient in Patient Khata with optional opening receivable balance.
@@ -7103,8 +7147,10 @@ function bbms_get_live_activity_feed(array $filters = [], int $limit = 60): arra
             if ($sepBg !== '') {
                 $unitBadges[] = ['bg' => $sepBg, 'count' => $qtyCount ?: 1];
             }
-            $issList = trim((string)($newArr['issued'] ?? ''));
-            $resList = trim((string)($newArr['reserved'] ?? ''));
+            $issRaw = $newArr['issued'] ?? '';
+            $issList = is_array($issRaw) ? implode(', ', array_filter(array_map('strval', $issRaw))) : trim((string)$issRaw);
+            $resRaw = $newArr['reserved'] ?? '';
+            $resList = is_array($resRaw) ? implode(', ', array_filter(array_map('strval', $resRaw))) : trim((string)$resRaw);
             if ($issList !== '' && strcasecmp($issList, 'None') !== 0) {
                 $compBadges[] = ['label' => 'Iss: ' . $issList, 'cls' => 'bg-danger-subtle text-danger border border-danger-subtle'];
             }

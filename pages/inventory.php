@@ -236,7 +236,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $viewId = (int)($_GET['view'] ?? 0);
 if ($viewId > 0) {
     $unit = db_fetch_one(
-        "SELECT bu.*, bc.name AS component_name, bc.short_code, dnr.donor_code, dnr.full_name AS donor_name,
+        "SELECT bu.*, bc.name AS component_name, bc.short_code, dnr.donor_code, dnr.full_name AS donor_name, dnr.donor_type,
                 don.donation_code, don.donation_date, sl.location_name, sl.location_code,
                 pbu.barcode AS parent_barcode
          FROM blood_units bu
@@ -293,8 +293,26 @@ if ($viewId > 0) {
                 </div>
                 <dl class="row small mb-0 mt-2">
                     <dt class="col-5 text-muted">Component</dt><dd class="col-7 fw-semibold"><?= e($unit['component_name']) ?> (<?= (int)$unit['volume_ml'] ?> mL)</dd>
+                    <?php if (($unit['donor_type'] ?? '') === 'External Purchase'):
+                        $purchExp = bbms_find_purchase_expense_for_unit($unit);
+                    ?>
+                    <dt class="col-5 text-muted">Supplier / Source</dt>
+                    <dd class="col-7 fw-bold">
+                        <a href="<?= e(url('pages/party_ledger.php?mode=party&party=' . urlencode((string)$unit['donor_name']))) ?>" class="text-decoration-none"><?= e($unit['donor_name']) ?></a>
+                        <span class="badge bg-info-subtle text-info-emphasis border ms-1">Bulk Purchase</span>
+                    </dd>
+                    <?php if ($purchExp): ?>
+                    <dt class="col-5 text-muted">Purchase Bill</dt>
+                    <dd class="col-7">
+                        <a href="<?= e(url('pages/purchase_bill.php?id=' . (int)$purchExp['id'])) ?>" class="fw-semibold text-decoration-none"><code><?= e($purchExp['expense_code']) ?></code></a>
+                        &bull; <?= format_date($purchExp['expense_date']) ?>
+                        &bull; <span class="fw-semibold"><?= format_money($purchExp['amount']) ?></span> (<?= e($purchExp['payment_method']) ?>)
+                    </dd>
+                    <?php endif; ?>
+                    <?php else: ?>
+                    <dt class="col-5 text-muted">Donor</dt><dd class="col-7"><a href="<?= e(url('pages/donors.php?view=' . $unit['donor_id'])) ?>" class="fw-semibold text-decoration-none"><?= e($unit['donor_name']) ?> (<?= e($unit['donor_code']) ?>)</a></dd>
+                    <?php endif; ?>
                     <dt class="col-5 text-muted">Source Donation</dt><dd class="col-7"><a href="<?= e(url('pages/donations.php?view=' . $unit['donation_id'])) ?>"><?= e($unit['donation_code']) ?></a></dd>
-                    <dt class="col-5 text-muted">Donor</dt><dd class="col-7"><a href="<?= e(url('pages/donors.php?view=' . $unit['donor_id'])) ?>"><?= e($unit['donor_code']) ?></a></dd>
                     <?php if ($unit['parent_unit_id']): ?>
                     <dt class="col-5 text-muted">Parent Unit</dt><dd class="col-7"><a href="<?= e(url('pages/inventory.php?view=' . $unit['parent_unit_id'])) ?>"><code><?= e($unit['parent_barcode']) ?></code></a></dd>
                     <?php endif; ?>
@@ -542,13 +560,18 @@ $invPendingUnits = ($statusFilter !== 'Testing Pending' && $expWindow === '')
     : [];
 
 $isExpiryView = ($expWindow !== '');
-$page_title = $isExpiryView
-    ? 'Expiry Watch (' . ($expWindow === 'expired' ? 'Already Expired' : ($expWindow === 'today' ? 'Expiring Today' : 'Within ' . $expWindow . ' Days')) . ')'
-    : ($compFilter > 0 ? 'FFP / Component Stock' : ($excludeFfp ? 'Whole Blood Stock' : 'Blood Inventory Management'));
-$page_subtitle = $isExpiryView
-    ? 'Check expired / expiring bags, reverse or fix expiry dates, or discard expired stock'
-    : 'Bag-level blood and component stock with supplier/source path, FEFO sorting, and traceability ledger';
-$breadcrumbs = [['label' => 'Inventory'], ['label' => $isExpiryView ? 'Expiry Watch' : 'Blood Units']];
+$isDiscardMode = (($_GET['discard_mode'] ?? '') === '1');
+$page_title = $isDiscardMode
+    ? 'Discard Stock — Available Blood Bags'
+    : ($isExpiryView
+        ? 'Expiry Watch (' . ($expWindow === 'expired' ? 'Already Expired' : ($expWindow === 'today' ? 'Expiring Today' : 'Within ' . $expWindow . ' Days')) . ')'
+        : ($compFilter > 0 ? 'FFP / Component Stock' : ($excludeFfp ? 'Whole Blood Stock' : 'Blood Inventory Management')));
+$page_subtitle = $isDiscardMode
+    ? 'Select any bag below and click Discard (or select multiple bags and click Discard Selected)'
+    : ($isExpiryView
+        ? 'Check expired / expiring bags, reverse or fix expiry dates, or discard expired stock'
+        : 'Bag-level blood and component stock with supplier/source path, FEFO sorting, and traceability ledger');
+$breadcrumbs = [['label' => 'Inventory'], ['label' => $isDiscardMode ? 'Discard Stock' : ($isExpiryView ? 'Expiry Watch' : 'Blood Units')]];
 $page_actions = '<div class="d-flex gap-2 flex-wrap bbms-no-print">'
     . '<button type="button" id="invTopFilterToggleBtn" class="btn btn-sm btn-outline-dark fw-semibold"><i class="bi bi-sliders me-1"></i>Filters</button>'
     . '</div>';
@@ -800,7 +823,8 @@ include __DIR__ . '/../includes/layout_start.php';
                                                     <i class="bi bi-arrow-counterclockwise me-1"></i><?= $daysLeft < 0 ? 'Reverse / Fix Expiry' : 'Extend Expiry' ?>
                                             </button>
                                             <?php endif; ?>
-                                            <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="btn btn-sm btn-outline-secondary py-0 px-2">Label</a>
+                                            <a href="<?= e(url('pages/donations.php?print_label=' . $u['id'])) ?>" class="btn btn-sm btn-outline-secondary py-0 px-2">Label</a>
+                                            <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="btn btn-sm btn-outline-primary py-0 px-2 text-nowrap" title="Full Bag History, Supplier &amp; Purchase Details"><i class="bi bi-clock-history me-1"></i>History</a>
                                             <?php if ($canDiscardRow): ?>
                                             <button type="button"
                                                     class="btn btn-sm btn-danger py-0 px-2 btn-inv-discard"
@@ -811,6 +835,20 @@ include __DIR__ . '/../includes/layout_start.php';
                                                     data-expiry="<?= e($expDispLbl) ?>">
                                                 Discard
                                             </button>
+                                            <?php endif; ?>
+                                        <?php elseif ($isDiscardMode): ?>
+                                            <?php if ($canDiscardRow): ?>
+                                            <button type="button"
+                                                    class="btn btn-sm btn-danger py-0 px-2 btn-inv-discard"
+                                                    data-unit-id="<?= (int)$u['id'] ?>"
+                                                    data-bag-label="<?= e($bagDispLbl) ?>"
+                                                    data-group="<?= e($grpDispLbl) ?>"
+                                                    data-comp="<?= e($u['short_code']) ?>"
+                                                    data-expiry="<?= e($expDispLbl) ?>">
+                                                <i class="bi bi-trash me-1"></i>Discard
+                                            </button>
+                                            <?php else: ?>
+                                            <span class="text-muted small">—</span>
                                             <?php endif; ?>
                                         <?php else: ?>
                                             <?php if ($canPickIssue): ?>
@@ -824,7 +862,8 @@ include __DIR__ . '/../includes/layout_start.php';
                                                 Issue
                                             </button>
                                             <?php endif; ?>
-                                            <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="btn btn-sm btn-outline-secondary py-0 px-2">Label</a>
+                                            <a href="<?= e(url('pages/donations.php?print_label=' . $u['id'])) ?>" class="btn btn-sm btn-outline-secondary py-0 px-2">Label</a>
+                                            <a href="<?= e(url('pages/inventory.php?view=' . $u['id'])) ?>" class="btn btn-sm btn-outline-primary py-0 px-2 text-nowrap" title="Full Bag History, Supplier &amp; Purchase Details"><i class="bi bi-clock-history me-1"></i>History</a>
                                             <?php if ($canDiscardRow): ?>
                                             <button type="button"
                                                     class="btn btn-sm btn-danger py-0 px-2 btn-inv-discard"

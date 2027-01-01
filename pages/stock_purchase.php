@@ -288,12 +288,12 @@ include __DIR__ . '/../includes/layout_start.php';
                 <?= csrf_field() ?>
                 <input type="hidden" name="sub_token" value="<?= e(issue_submission_token('stock_purchase')) ?>">
 
-                <div class="row g-2 mb-3">
+                <div class="row g-2 mb-3 align-items-end">
                     <div class="col-md-9">
-                        <label class="form-label small fw-semibold mb-1">Supplier / External Blood Bank * (سپلائر منتخب کریں یا نیا لکھیں)</label>
+                        <label class="form-label fw-bold mb-1 text-dark" style="font-size:0.95rem;">Supplier / External Blood Bank * (سپلائر منتخب کریں یا نیا لکھیں)</label>
                         <div class="row g-2">
-                            <div class="col-md-6" id="spSupplierSelWrap">
-                                <select id="spSupplierSelect" class="form-select form-select-sm">
+                            <div class="col-12" id="spSupplierSelWrap">
+                                <select id="spSupplierSelect" class="form-select fw-bold" style="font-size:1.05rem;">
                                     <option value="">-- Select Existing Supplier / Party --</option>
                                     <option value="__new__" <?= ($preSupplierName !== '' && $preMatchedOption === '') ? 'selected' : '' ?>>+ Add New Supplier / External Blood Bank</option>
                                     <?php foreach ($existingSuppliers as $spParty):
@@ -304,14 +304,14 @@ include __DIR__ . '/../includes/layout_start.php';
                                     <?php endforeach; ?>
                                 </select>
                             </div>
-                            <div class="col-md-6" id="spSupplierCustomWrap">
-                                <input type="text" name="supplier_name" id="spSupplierNameIn" class="form-control form-control-sm" value="<?= e($preSupplierName) ?>" placeholder="Or type new supplier / blood bank name..." required>
+                            <div class="col-12 <?= ($preSupplierName !== '' && $preMatchedOption === '') ? '' : 'd-none' ?>" id="spSupplierCustomWrap">
+                                <input type="text" name="supplier_name" id="spSupplierNameIn" class="form-control fw-semibold" value="<?= e($preSupplierName) ?>" placeholder="Type new supplier / blood bank name..." required>
                             </div>
                         </div>
                     </div>
                     <div class="col-md-3">
                         <label class="form-label small fw-semibold mb-1">Purchase Date</label>
-                        <input type="text" name="purchase_date" id="spPurchaseDate" data-pk-date="1" class="form-control form-control-sm" value="<?= e(date('d/m/Y')) ?>" required>
+                        <input type="text" name="purchase_date" id="spPurchaseDate" data-pk-date="1" class="form-control" value="<?= e(date('d/m/Y')) ?>" required>
                     </div>
                 </div>
 
@@ -386,34 +386,35 @@ include __DIR__ . '/../includes/layout_start.php';
                     </table>
                 </div>
 
-                <div class="row g-2 align-items-center mb-3 bg-light p-2 rounded border">
-                    <div class="col-md-4">
-                        <div class="form-check">
-                            <input class="form-check-input" type="checkbox" name="record_expense" id="recExp" value="1" checked>
-                            <label class="form-check-label small fw-semibold" for="recExp">Record Purchase Expense</label>
-                        </div>
-                        <div class="text-muted" style="font-size:0.68rem;">Uncheck = Stock In only (no Cash deduction or Supplier Khata entry).</div>
+                <div class="row g-2 align-items-end mb-2 bg-light p-2 p-md-3 rounded border">
+                    <div class="col-md-2">
+                        <label class="form-label small fw-semibold mb-1">Total Amount (PKR)</label>
+                        <div class="form-control form-control-sm bg-white fw-bold text-danger fs-6" id="purchaseGrandTotal">0.00</div>
                     </div>
                     <div class="col-md-4">
-                        <select name="payment_method" id="spPayMethod" class="form-select form-select-sm">
+                        <label class="form-label small fw-semibold mb-1">Payment Method</label>
+                        <select name="payment_method" id="spPayMethod" class="form-select form-select-sm fw-semibold">
                             <?php foreach ($paymentMethods as $pm):
                                 $lbl = $pm['item_label'];
                                 $disp = stripos($lbl, 'Due') !== false ? 'Due — Payable (رقم دینی ہے)' : $lbl;
                             ?><option value="<?= e($lbl) ?>"><?= e($disp) ?></option><?php endforeach; ?>
                         </select>
                     </div>
-                    <div class="col-md-4 text-end">
-                        <span class="small text-muted">Total: </span>
-                        <strong class="text-danger fs-6" id="purchaseGrandTotal">0.00</strong>
+                    <div class="col-md-6">
+                        <label class="form-label small fw-semibold mb-1">Remarks</label>
+                        <input type="text" name="notes" class="form-control form-control-sm" placeholder="Optional remarks about this stock purchase...">
                     </div>
-                    <div class="col-12 d-none small text-danger fw-semibold" id="spDueHint">
+                    <div class="col-12 d-none small text-danger fw-semibold mt-1" id="spDueHint">
                         <i class="bi bi-arrow-up-right-circle me-1"></i>Payable Due (پیسے دینے ہیں): This amount will show separately in Due Payments under "To Pay Supplier".
                     </div>
                 </div>
 
-                <div class="mb-3">
-                    <label class="form-label small fw-semibold mb-1">Remarks</label>
-                    <input type="text" name="notes" class="form-control form-control-sm" placeholder="Optional remarks about this stock purchase...">
+                <div class="mb-3 px-1">
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" name="record_expense" id="recExp" value="1" checked>
+                        <label class="form-check-label small fw-semibold" for="recExp">Record Purchase Expense</label>
+                        <span class="text-muted ms-2" style="font-size:0.72rem;">(Uncheck = Stock In only, no Cash deduction or Supplier Khata entry)</span>
+                    </div>
                 </div>
 
                 <div class="d-flex flex-column flex-md-row gap-2">
@@ -617,12 +618,18 @@ document.addEventListener("DOMContentLoaded", function(){
     });
     const supSel = document.getElementById("spSupplierSelect");
     const supInp = document.getElementById("spSupplierNameIn");
+    const supCustomWrap = document.getElementById("spSupplierCustomWrap");
     if (supSel && supInp) {
+        function syncSupCustom() {
+            if (supCustomWrap) supCustomWrap.classList.toggle("d-none", supSel.value !== "__new__");
+        }
         if (supSel.value && supSel.value !== "__new__" && !supInp.value.trim()) {
             supInp.value = supSel.value;
         }
+        syncSupCustom();
         supSel.dispatchEvent(new Event("bbms:sync"));
         supSel.addEventListener("change", function(){
+            syncSupCustom();
             if (this.value === "__new__") {
                 supInp.value = "";
                 supInp.focus();
@@ -633,6 +640,7 @@ document.addEventListener("DOMContentLoaded", function(){
         supInp.addEventListener("input", function(){
             if (supSel.value && supSel.value !== "__new__" && supSel.value !== this.value) {
                 supSel.value = "__new__";
+                syncSupCustom();
             }
         });
     }
@@ -686,6 +694,24 @@ document.addEventListener("DOMContentLoaded", function(){
         recalc();
     });
     recalc();
+
+    const pForm = document.getElementById("purchaseForm");
+    if (pForm) {
+        pForm.addEventListener("submit", function(e){
+            const subBtn = e.submitter || document.activeElement;
+            const destVal = (subBtn && subBtn.value === "pending") ? "Pending Stock (پینڈنگ اسٹاک)" : "Available Stock";
+            const supName = (supInp && supInp.value.trim()) ? supInp.value.trim() : "Supplier";
+            let totalQty = 0;
+            tbody.querySelectorAll("tr.purchase-row .qty-in").forEach(function(qEl){
+                totalQty += Math.max(0, parseInt(qEl.value || "0", 10));
+            });
+            const totTxt = totalEl ? totalEl.textContent.trim() : "0.00";
+            const payTxt = (recExpChk && recExpChk.checked && paySel) ? paySel.value : "No Expense";
+            if (!confirm("Confirm Stock In?\n• Supplier: " + supName + "\n• Total Bags: " + totalQty + "\n• Total Amount: PKR " + totTxt + " (" + payTxt + ")\n• Destination: " + destVal)) {
+                e.preventDefault();
+            }
+        });
+    }
 
     const chkAllPend = document.getElementById("chkAllPending");
     if (chkAllPend) {

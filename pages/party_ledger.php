@@ -200,6 +200,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             redirect('pages/party_ledger.php?mode=' . urlencode($returnMode) . '&party=' . urlencode($returnParty));
         }
         redirect('pages/party_ledger.php?mode=supplier&key=' . urlencode((string)($_POST['party_key'] ?? '')));
+    } elseif ($action === 'delete_supplier_expense') {
+        require_any_perm(['finance.approve', 'inventory.create', 'finance.create']);
+        $expId = (int)($_POST['expense_id'] ?? 0);
+        try {
+            $delRes = bbms_delete_supplier_expense($expId, $uid);
+            $extra = $delRes['removed_bags'] > 0 ? " ({$delRes['removed_bags']} untouched stock bag(s) also removed)" : '';
+            set_flash('success', "Deleted Payable Entry {$delRes['expense_code']}{$extra}.");
+        } catch (Throwable $e) {
+            set_flash('danger', $e->getMessage());
+        }
+        if ($returnParty !== '') {
+            redirect('pages/party_ledger.php?mode=' . urlencode($returnMode) . '&party=' . urlencode($returnParty));
+        }
+        redirect('pages/party_ledger.php?mode=supplier&key=' . urlencode((string)($_POST['party_key'] ?? '')));
     } elseif ($action === 'quick_add_hospital') {
         require_any_perm(['issues.issue', 'hospitals.create', 'finance.create']);
         try {
@@ -2026,6 +2040,15 @@ usort($combinedTimeline, static fn(array $a, array $b): int => strcmp($a['sort_d
                         <button type="submit" class="btn btn-sm btn-dark fw-semibold"><i class="bi bi-save me-1"></i>Save Correction</button>
                     </div>
                 </form>
+                <form method="post" id="plExpDelForm" class="mt-2 pt-2 border-top" onsubmit="return confirm('Delete this Payable entry? If it is a Blood Purchase entry with untouched bags, those bags will also be removed from Stock.');">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="delete_supplier_expense">
+                    <input type="hidden" name="expense_id" id="plExpDelId" value="">
+                    <input type="hidden" name="party_key" id="plExpDelPartyKey" value="">
+                    <input type="hidden" name="return_party" id="plExpDelRetParty" value="">
+                    <input type="hidden" name="return_mode" id="plExpDelRetMode" value="party">
+                    <button type="submit" class="btn btn-sm btn-outline-danger w-100 fw-semibold"><i class="bi bi-trash me-1"></i>Delete This Payable Entry</button>
+                </form>
             </div>
         </div>
     </div>
@@ -2148,6 +2171,12 @@ document.addEventListener("DOMContentLoaded", function(){
                 document.getElementById("plExpEditPartyKey").value = btn.getAttribute("data-party-key") || "";
                 document.getElementById("plExpEditRetParty").value = btn.getAttribute("data-return-party") || "";
                 document.getElementById("plExpEditRetMode").value = btn.getAttribute("data-return-mode") || "party";
+                if (document.getElementById("plExpDelId")) {
+                    document.getElementById("plExpDelId").value = btn.getAttribute("data-id") || "";
+                    document.getElementById("plExpDelPartyKey").value = btn.getAttribute("data-party-key") || "";
+                    document.getElementById("plExpDelRetParty").value = btn.getAttribute("data-return-party") || "";
+                    document.getElementById("plExpDelRetMode").value = btn.getAttribute("data-return-mode") || "party";
+                }
                 const payForm = document.getElementById("plExpPayForm");
                 if (payForm) {
                     const isDue = btn.getAttribute("data-is-due") === "1";
