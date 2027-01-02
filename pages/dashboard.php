@@ -327,8 +327,9 @@ $issueStats = db_fetch_one(
 ) ?: [];
 
 $wastageTotal = (int)db_fetch_val("SELECT COUNT(*) FROM blood_units WHERE is_deleted = 0 AND inventory_status IN ('Discarded','Expired')");
-$discardedTotalCount = (int)db_fetch_val("SELECT COUNT(*) FROM blood_units WHERE is_deleted = 0 AND inventory_status = 'Discarded'");
-$discardedTodayCount = (int)db_fetch_val("SELECT COUNT(*) FROM inventory_movements WHERE to_status = 'Discarded' AND DATE(transaction_at) = CURDATE()");
+$discardedTotalCount = (int)db_fetch_val("SELECT COUNT(*) FROM blood_units WHERE is_deleted = 0 AND (inventory_status IN ('Discarded', 'Expired') OR (inventory_status IN ('Available', 'Reserved') AND expiry_date < CURDATE()))");
+$discardedTodayCount = (int)db_fetch_val("SELECT COUNT(*) FROM inventory_movements WHERE to_status = 'Discarded' AND DATE(transaction_at) = CURDATE()")
+    + (int)db_fetch_val("SELECT COUNT(*) FROM blood_units WHERE is_deleted = 0 AND inventory_status IN ('Available', 'Reserved', 'Expired') AND expiry_date = DATE_SUB(CURDATE(), INTERVAL 1 DAY)");
 $wbAvailableCount = max(0, (int)($invSummary['total_available'] ?? 0) - $ffpAvailableCount);
 $openTempAlerts = (int)db_fetch_val("SELECT COUNT(*) FROM temperature_alerts WHERE status != 'Resolved'");
 $pendingStockCount = bbms_get_pending_stock_count();
@@ -709,25 +710,37 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
         $dashExpiredPastCount = (int)db_fetch_val(
             "SELECT COUNT(*) FROM blood_units WHERE is_deleted = 0 AND ((inventory_status IN ('Available','Reserved') AND expiry_date < CURDATE()) OR inventory_status = 'Expired')"
         );
-        $expCardHref = url('pages/inventory.php?expiring=' . $expUrgentDays . '&sort=fefo');
+        $dashExp3Count = (int)db_fetch_val(
+            "SELECT COUNT(*) FROM blood_units WHERE is_deleted = 0 AND inventory_status IN ('Available','Reserved') AND expiry_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 3 DAY)"
+        );
+        $expCardHref = $dashExpiredPastCount > 0
+            ? url('pages/inventory.php?expiring=expired&sort=fefo')
+            : url('pages/inventory.php?expiring=' . $expUrgentDays . '&sort=fefo');
         ?>
-        <a href="<?= e($expCardHref) ?>" class="text-decoration-none">
-            <div class="bbms-stat-card <?= $dashExpiredPastCount > 0 ? 'border-danger-subtle' : 'border-warning-subtle' ?> h-100 d-flex flex-column justify-content-between p-2 px-3">
-                <div>
-                    <div class="d-flex align-items-center justify-content-between gap-1">
-                        <span class="text-muted small fw-semibold">Expiring in <?= $expUrgentDays ?> Days</span>
-                        <i class="bi bi-hourglass-split <?= $dashExpiredPastCount > 0 ? 'text-danger' : 'text-warning' ?>"></i>
-                    </div>
-                    <div class="d-flex align-items-baseline gap-2 my-1">
-                        <span class="fs-4 fw-bold text-warning lh-sm"><?= (int)($invSummary['exp_7_days'] ?? 0) ?></span>
-                        <?php if ($dashExpiredPastCount > 0): ?>
-                        <span class="badge bg-danger">Expired: <?= $dashExpiredPastCount ?></span>
-                        <?php endif; ?>
-                    </div>
+        <div class="bbms-stat-card <?= $dashExpiredPastCount > 0 ? 'border-danger bg-danger-subtle bg-opacity-25' : 'border-warning-subtle bg-warning-subtle bg-opacity-25' ?> h-100 d-flex flex-column justify-content-between p-2 px-3 position-relative">
+            <a href="<?= e($expCardHref) ?>" class="stretched-link text-decoration-none">
+                <div class="d-flex align-items-center justify-content-between gap-1">
+                    <span class="text-dark small fw-bold">Expiring in <?= $expUrgentDays ?> Days</span>
+                    <i class="bi bi-hourglass-split <?= $dashExpiredPastCount > 0 ? 'text-danger' : 'text-warning' ?>"></i>
                 </div>
-                <div class="small text-muted">Expired / 3 / 7 / 15-Day Watch &rarr;</div>
+                <div class="d-flex align-items-baseline flex-wrap gap-2 my-1">
+                    <span class="fs-4 fw-bold text-warning-emphasis lh-sm"><?= (int)($invSummary['exp_7_days'] ?? 0) ?></span>
+                    <?php if ($dashExp3Count > 0): ?>
+                    <span class="badge bg-warning text-dark">3-Day: <?= $dashExp3Count ?></span>
+                    <?php endif; ?>
+                    <?php if ($dashExpiredPastCount > 0): ?>
+                    <span class="badge bg-danger">Expired: <?= $dashExpiredPastCount ?></span>
+                    <?php endif; ?>
+                </div>
+            </a>
+            <div class="d-flex gap-1 flex-wrap small" style="position:relative;z-index:2;">
+                <?php if ($dashExpiredPastCount > 0): ?>
+                <a href="<?= e(url('pages/inventory.php?expiring=expired&sort=fefo')) ?>" class="btn btn-sm btn-danger py-0 px-2 fw-semibold" style="font-size:0.7rem;">Expired (<?= $dashExpiredPastCount ?>)</a>
+                <?php endif; ?>
+                <a href="<?= e(url('pages/inventory.php?expiring=3&sort=fefo')) ?>" class="btn btn-sm btn-warning text-dark py-0 px-2 fw-semibold" style="font-size:0.7rem;">3-Day (<?= $dashExp3Count ?>)</a>
+                <a href="<?= e(url('pages/inventory.php?expiring=' . $expUrgentDays . '&sort=fefo')) ?>" class="btn btn-sm btn-outline-dark py-0 px-2 fw-semibold" style="font-size:0.7rem;">7-Day</a>
             </div>
-        </a>
+        </div>
     </div>
     <div class="col-6 col-md-3">
         <div class="bbms-stat-card border-primary-subtle bg-primary-subtle bg-opacity-25 h-100 position-relative d-flex flex-column justify-content-between p-2 px-3">
@@ -744,6 +757,29 @@ $renderSimpleBgTile = function (array $bgItem) use ($bgMap): string {
         </div>
     </div>
 </div>
+
+<?php if ($dashExpiredPastCount > 0 || $dashExp3Count > 0): ?>
+<div class="alert <?= $dashExpiredPastCount > 0 ? 'alert-danger' : 'alert-warning' ?> py-2 px-3 mb-2 d-flex justify-content-between align-items-center flex-wrap gap-2 small bbms-no-print">
+    <div>
+        <i class="bi bi-exclamation-triangle-fill me-1"></i>
+        <strong>Expiry Watch Alert:</strong>
+        <?php if ($dashExpiredPastCount > 0): ?>
+            <span class="fw-bold"><?= $dashExpiredPastCount ?> Expired Bag(s)</span> abhi tak Stock mein hain — inki <strong>Expiry Extend</strong> karein ya <strong>Discard</strong> karein.
+        <?php endif; ?>
+        <?php if ($dashExp3Count > 0): ?>
+            <?= $dashExpiredPastCount > 0 ? ' &bull; ' : '' ?><strong><?= $dashExp3Count ?> Bag(s)</strong> aglay 3 din mein expire ho rahe hain.
+        <?php endif; ?>
+    </div>
+    <div class="d-flex gap-1">
+        <?php if ($dashExpiredPastCount > 0): ?>
+        <a href="<?= e(url('pages/inventory.php?expiring=expired&sort=fefo')) ?>" class="btn btn-sm btn-danger py-0 px-2 fw-semibold">Review Expired (<?= $dashExpiredPastCount ?>)</a>
+        <?php endif; ?>
+        <?php if ($dashExp3Count > 0): ?>
+        <a href="<?= e(url('pages/inventory.php?expiring=3&sort=fefo')) ?>" class="btn btn-sm btn-warning text-dark py-0 px-2 fw-semibold">3-Day Watch (<?= $dashExp3Count ?>)</a>
+        <?php endif; ?>
+    </div>
+</div>
+<?php endif; ?>
 
 <!-- ROW 9: Daily Working, Live Entries, Daily Expense & Shift Control (Unified Home Workspace) -->
 <?php
@@ -939,6 +975,31 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                 'kind' => 'consumable',
                 'is_sep' => false,
                 'row' => $cmRow,
+            ];
+        }
+        $expOnDate = $dailyProgress['expired_on_date_rows'] ?? [];
+        if (!empty($expOnDate)) {
+            $expGroups = [];
+            $expBags = [];
+            foreach ($expOnDate as $eu) {
+                $eBg = $eu['confirmed_blood_group'] ?: $eu['initial_blood_group'];
+                $eComp = $eu['comp_short'] ?? 'WB';
+                $ek = $eBg . '|' . $eComp;
+                $expGroups[$ek] = ($expGroups[$ek] ?? 0) + 1;
+                $ebNo = bbms_display_bag_no($eu['barcode'] ?? '');
+                if ($ebNo !== '') $expBags[] = $ebNo;
+            }
+            $activityTimeline[] = [
+                'sort_ts' => strtotime($progressDate . ' 23:59:59') ?: time(),
+                'sort_seq' => 700000,
+                'kind' => 'expired_watch',
+                'is_sep' => false,
+                'row' => [
+                    'count' => count($expOnDate),
+                    'groups' => $expGroups,
+                    'bags' => $expBags,
+                    'expiry_date' => $progressDate,
+                ],
             ];
         }
         usort($activityTimeline, static function (array $a, array $b): int {
@@ -1322,6 +1383,38 @@ $dashLabHref = ($progScope === 'shift' && $openShiftNow)
                             <?php endif; ?>
                         </td>
                         <td class="small text-muted text-nowrap"><?= e($cm['staff_name'] ?? '—') ?></td>
+                    </tr>
+                    <?php elseif ($act['kind'] === 'expired_watch'):
+                            $ew = $act['row'];
+                    ?>
+                    <tr class="dash-act-row table-danger bg-opacity-10" data-act-cat="discard" data-search="<?= e(strtolower('expired watch ' . implode(' ', $ew['bags'] ?? []))) ?>">
+                        <td class="text-muted fw-semibold dash-row-num"><?= $actSerial ?></td>
+                        <td class="text-nowrap" data-sort-val="<?= $ts ?>">Expiry Date</td>
+                        <td data-sort-val="Expired"><span class="badge bg-danger text-white fw-bold px-2 py-2" style="font-size:0.82rem;">Expired Alert</span></td>
+                        <td>
+                            <div class="fw-bold text-danger"><?= (int)$ew['count'] ?> Bag(s) Reached Expiry (<?= e(format_date($ew['expiry_date'])) ?>)</div>
+                            <small class="text-muted">Needs permission: Extend Expiry or Discard</small>
+                        </td>
+                        <td>
+                            <div class="d-flex flex-wrap gap-1 align-items-center">
+                                <?php foreach (($ew['groups'] ?? []) as $ek => $ec):
+                                    [$eBg, $eComp] = explode('|', $ek);
+                                ?>
+                                <span class="badge rounded-pill border bg-light text-dark d-inline-flex align-items-center gap-1 px-2 py-1">
+                                    <?= blood_group_badge($eBg) ?>
+                                    <span class="fw-bold"><?= (int)$ec ?> <?= e($eComp) ?></span>
+                                </span>
+                                <?php endforeach; ?>
+                            </div>
+                        </td>
+                        <td class="text-center bbms-no-print">
+                            <a href="<?= e(url('pages/inventory.php?expiring=expired&sort=fefo')) ?>" class="btn btn-sm btn-danger py-0 px-2 fw-semibold" style="font-size:0.72rem;"><i class="bi bi-hourglass-split me-1"></i>Review</a>
+                        </td>
+                        <td class="text-end fw-bold text-danger">Action Needed</td>
+                        <td class="text-center border-start bbms-no-print">
+                            <a href="<?= e(url('pages/inventory.php?expiring=expired&sort=fefo')) ?>" class="btn btn-sm btn-outline-danger py-0 px-2 text-nowrap" style="font-size:0.72rem;"><i class="bi bi-sliders me-1"></i>Extend / Discard</a>
+                        </td>
+                        <td class="small text-muted text-nowrap">System</td>
                     </tr>
                     <?php endif; endforeach;
                     if (empty($activityTimeline)): ?>

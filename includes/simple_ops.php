@@ -3986,6 +3986,22 @@ function bbms_get_daily_working_summary(
     $consSql .= " ORDER BY cm.id DESC";
     $consumableMovRows = db_fetch_all($consSql, $consParams);
 
+    // 8. Bags whose expiry_date fell on this date and are still Available/Reserved (awaiting Extend Expiry or Discard)
+    $expiredOnDateRows = db_fetch_all(
+        "SELECT bu.id, bu.barcode, bu.initial_blood_group, bu.confirmed_blood_group, bu.expiry_date, bu.inventory_status,
+                bc.short_code AS comp_short, dnr.full_name AS source_name, dnr.donor_type
+         FROM blood_units bu
+         INNER JOIN blood_components bc ON bc.id = bu.component_id
+         INNER JOIN donors dnr ON dnr.id = bu.donor_id
+         WHERE bu.is_deleted = 0
+           AND bu.inventory_status IN ('Available', 'Reserved')
+           AND bu.expiry_date < CURDATE()
+           AND (bu.expiry_date = ? OR (? = CURDATE() AND bu.expiry_date = DATE_SUB(CURDATE(), INTERVAL 1 DAY)))
+         ORDER BY bu.id DESC",
+        [$reportDate, $reportDate],
+        'ss'
+    );
+
     // Compute totals cleanly
     $totals = [
         'opening_cash' => round($openingCash, 2),
@@ -4201,6 +4217,7 @@ function bbms_get_daily_working_summary(
         'approved_pending_purchases' => $approvedPendingPurchases,
         'separation_rows' => $separationRows,
         'consumable_movements' => $consumableMovRows,
+        'expired_on_date_rows' => $expiredOnDateRows,
     ];
 }
 
@@ -4831,6 +4848,47 @@ function bbms_build_shift_chronological_log(array $summary): array
             'amount_due' => 0.0,
             'pay_mode' => 'Discarded',
             'staff' => $dr['staff_name'] ?? 'Staff',
+        ];
+    }
+
+    $expOnDateList = $summary['expired_on_date_rows'] ?? [];
+    if (!empty($expOnDateList)) {
+        $expGrpParts = [];
+        $expBagNos = [];
+        $expDonors = [];
+        $expByKey = [];
+        foreach ($expOnDateList as $eu) {
+            $eBg = $eu['confirmed_blood_group'] ?: $eu['initial_blood_group'];
+            $eComp = $eu['comp_short'] ?? 'WB';
+            $ek = $eBg . '|' . $eComp;
+            $expByKey[$ek] = ($expByKey[$ek] ?? 0) + 1;
+            $eb = bbms_display_bag_no((string)($eu['barcode'] ?? ''));
+            if ($eb !== '') $expBagNos[] = $eb;
+            if (!empty($eu['source_name'])) $expDonors[(string)$eu['source_name']] = true;
+        }
+        foreach ($expByKey as $ek => $ec) {
+            [$eBg, $eComp] = explode('|', $ek);
+            $expGrpParts[] = format_blood_group($eBg) . ' (' . $ec . ' ' . bbms_comp_full_label($eComp) . ')';
+        }
+        $rows[] = [
+            'sort_dt' => $summary['until_dt'] ?: ($summary['date'] . ' 23:59:59'),
+            'type' => 'DSC',
+            'badge_cls' => 'bg-danger text-white',
+            'type_label' => 'Expired (-)',
+            'ref' => count($expOnDateList) . ' Bag(s)',
+            'sub_ref' => 'Expired',
+            'party' => 'Expired in Stock',
+            'party_sub' => 'Expiry Date Reached — Extend or Discard',
+            'bag_detail' => implode(', ', $expGrpParts),
+            'group_display' => implode(', ', $expGrpParts),
+            'bag_display' => !empty($expBagNos) ? 'Bag #: ' . implode(', ', array_slice($expBagNos, 0, 8)) : '',
+            'donor' => !empty($expDonors) ? implode(', ', array_slice(array_keys($expDonors), 0, 3)) : '—',
+            'consumables' => '—',
+            'amount_total' => 0.0,
+            'amount_paid' => 0.0,
+            'amount_due' => 0.0,
+            'pay_mode' => 'Expired',
+            'staff' => 'System',
         ];
     }
 

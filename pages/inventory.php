@@ -478,8 +478,12 @@ if ($compFilter > 0) {
     $where[] = "bc.code != 'FFP' AND COALESCE(bu.confirmed_blood_group, bu.initial_blood_group) != 'FFP'";
 }
 if ($statusFilter !== '') {
-    $where[] = "bu.inventory_status = ?";
-    $params[] = $statusFilter;
+    if ($statusFilter === 'Discarded' && $expWindow === '') {
+        $where[] = "(bu.inventory_status IN ('Discarded', 'Expired') OR (bu.inventory_status IN ('Available', 'Reserved') AND bu.expiry_date < CURDATE()))";
+    } else {
+        $where[] = "bu.inventory_status = ?";
+        $params[] = $statusFilter;
+    }
 }
 if ($locFilter > 0) {
     $where[] = "bu.storage_location_id = ?";
@@ -811,7 +815,7 @@ include __DIR__ . '/../includes/layout_start.php';
                                 <td><?= status_badge($u['inventory_status']) ?></td>
                                 <td>
                                     <div class="d-inline-flex gap-1 align-items-center">
-                                        <?php if ($isExpiryView): ?>
+                                        <?php if ($isExpiryView || ($statusFilter === 'Discarded' && ($u['expiry_date'] < date('Y-m-d') || in_array($u['inventory_status'], ['Expired', 'Discarded'], true)))): ?>
                                             <?php if (has_any_perm(['inventory.edit', 'inventory.adjust_stock'])): ?>
                                             <button type="button"
                                                     class="btn btn-sm btn-primary py-0 px-2 btn-inv-fix-expiry text-nowrap"
