@@ -72,7 +72,9 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?= $navItem('donors.php', 'bi-people', 'Donors List', 'donors.view') ?>
             <?= $navItem('patients.php', 'bi-person-vcard', 'Patients List', 'patients.view') ?>
             <?= $navItem('users.php', 'bi-person-gear', 'Staff & Users', 'users.view') ?>
+            <?= $navItem('staff_salary.php', 'bi-wallet2', 'Staff Salary / Pay', 'reports.view') ?>
             <?= $navItem('rates_settings.php', 'bi-sliders', 'Rates & Screening Setup', 'settings.view') ?>
+            <?= $navItem('monthly_report.php', 'bi-calendar3', 'Monthly Report (ماہانہ رپورٹ)', 'reports.view') ?>
             <?= $navItem('daily_report.php', 'bi-cash-coin', 'Owner Khata (اونر کھاتہ & Archive)', 'reports.view') ?>
             <?php if (is_super_admin()): ?>
             <?= $navItem('system_update.php', 'bi-cloud-arrow-up', 'System Update', 'settings.edit') ?>
@@ -195,6 +197,8 @@ $toggleUrl = url('pages/' . $curScript . '?ui_mode=' . $toggleTarget);
             <?= $navItem('daily_report.php', 'bi-clipboard2-data', 'Daily Stock Report', 'reports.view') ?>
             <?= $navItem('shift_sheet.php', 'bi-file-earmark-richtext', 'Shift Register Sheet', 'reports.view') ?>
             <?= $navItem('activity_history.php', 'bi-activity', 'Live Activity History', 'issues.view') ?>
+            <?= $navItem('monthly_report.php', 'bi-calendar3', 'Monthly Report', 'reports.view') ?>
+            <?= $navItem('staff_salary.php', 'bi-wallet2', 'Staff Salary / Pay', 'reports.view') ?>
             <?= $navItem('reports.php', 'bi-bar-chart-line', 'Reports & Analytics', 'reports.view') ?>
             <?php endif; ?>
 

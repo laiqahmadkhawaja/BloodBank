@@ -8135,6 +8135,162 @@ function bbms_staff_get_summary(string $dateYmd, ?int $uid = null): array
     ];
 }
 
+function bbms_staff_salary_ensure(): void
+{
+    static $done = false;
+    if ($done) {
+        return;
+    }
+    $done = true;
+
+    db_exec("
+        CREATE TABLE IF NOT EXISTS `staff_payroll_profiles` (
+            `id` INT AUTO_INCREMENT PRIMARY KEY,
+            `user_id` INT DEFAULT NULL,
+            `staff_name` VARCHAR(120) NOT NULL,
+            `role_title` VARCHAR(80) NOT NULL DEFAULT 'Staff',
+            `phone` VARCHAR(40) NOT NULL DEFAULT '',
+            `monthly_salary` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+            `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+            `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            KEY `idx_user` (`user_id`),
+            KEY `idx_active` (`is_active`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    ");
+
+    db_exec("
+        CREATE TABLE IF NOT EXISTS `staff_salary_payments` (
+            `id` INT AUTO_INCREMENT PRIMARY KEY,
+            `profile_id` INT NOT NULL,
+            `salary_month` CHAR(7) NOT NULL,
+            `base_salary` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+            `bonus_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+            `deduction_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+            `paid_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+            `payment_method` VARCHAR(50) NOT NULL DEFAULT 'Cash',
+            `payment_date` DATE NOT NULL,
+            `notes` VARCHAR(255) NOT NULL DEFAULT '',
+            `created_by` INT DEFAULT NULL,
+            `is_deleted` TINYINT(1) NOT NULL DEFAULT 0,
+            `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            KEY `idx_month` (`salary_month`),
+            KEY `idx_profile_month` (`profile_id`, `salary_month`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    ");
+
+    // Seed active system users automatically once if profiles table is empty
+    $cnt = (int)db_fetch_val("SELECT COUNT(*) FROM staff_payroll_profiles");
+    if ($cnt === 0) {
+        $activeUsers = db_fetch_all(
+            "SELECT u.id, u.full_name, u.phone, COALESCE(r.role_name, 'Staff') AS role_name
+             FROM users u
+             LEFT JOIN roles r ON r.id = u.role_id
+             WHERE u.is_deleted = 0 AND u.status = 'active'
+             ORDER BY u.id ASC"
+        );
+        foreach ($activeUsers as $au) {
+            db_insert(
+                "INSERT INTO staff_payroll_profiles (user_id, staff_name, role_title, phone, monthly_salary, is_active)
+                 VALUES (?, ?, ?, ?, 0.00, 1)",
+                [(int)$au['id'], (string)$au['full_name'], (string)$au['role_name'], (string)($au['phone'] ?? '')]
+            );
+        }
+    }
+}
+
+function bbms_get_monthly_salary_summary(string $monthYm): array
+{
+    bbms_staff_salary_ensure();
+    if (!preg_match('/^\d{4}-\d{2}$/', $monthYm)) {
+        $monthYm = date('Y-m');
+    }
+    $profiles = db_fetch_all(
+        "SELECT * FROM staff_payroll_profiles ORDER BY is_active DESC, staff_name ASC, id ASC"
+    );
+    $payments = db_fetch_all(
+        "SELECT p.*, COALESCE(u.full_name, 'Staff') AS recorded_by
+         FROM staff_salary_payments p
+         LEFT JOIN users u ON u.id = p.created_by
+         WHERE p.is_deleted = 0 AND p.salary_month = ?
+         ORDER BY p.payment_date DESC, p.id DESC",
+        [$monthYm],
+        's'
+    );
+    $payByProfile = [];
+    foreach ($payments as $pm) {
+        $pid = (int)$pm['profile_id'];
+        $payByProfile[$pid][] = $pm;
+    }
+
+    $rows = [];
+    $totPayroll = 0.0;
+    $totPaid = 0.0;
+    $totRemaining = 0.0;
+    $paidCount = 0;
+    $pendingCount = 0;
+
+    foreach ($profiles as $pr) {
+        $pid = (int)$pr['id'];
+        $pList = $payByProfile[$pid] ?? [];
+        if ((int)$pr['is_active'] === 0 && empty($pList)) {
+            continue;
+        }
+        $base = round((float)$pr['monthly_salary'], 2);
+        $paid = 0.0;
+        $bonus = 0.0;
+        $deduct = 0.0;
+        foreach ($pList as $pm) {
+            $paid += (float)$pm['paid_amount'];
+            $bonus += (float)$pm['bonus_amount'];
+            $deduct += (float)$pm['deduction_amount'];
+        }
+        $netPayable = max(0.0, round($base + $bonus - $deduct, 2));
+        $remaining = max(0.0, round($netPayable - $paid, 2));
+
+        if ($netPayable <= 0.009 && $paid <= 0.009) {
+            $status = 'Not Set';
+        } elseif ($remaining <= 0.009) {
+            $status = 'Paid';
+            $paidCount++;
+        } elseif ($paid > 0.009) {
+            $status = 'Partial';
+            $pendingCount++;
+        } else {
+            $status = 'Pending';
+            $pendingCount++;
+        }
+
+        $totPayroll += $netPayable;
+        $totPaid += $paid;
+        $totRemaining += $remaining;
+
+        $rows[] = [
+            'profile' => $pr,
+            'payments' => $pList,
+            'base_salary' => $base,
+            'bonus' => round($bonus, 2),
+            'deduction' => round($deduct, 2),
+            'net_payable' => $netPayable,
+            'paid' => round($paid, 2),
+            'remaining' => $remaining,
+            'status' => $status,
+        ];
+    }
+
+    return [
+        'month' => $monthYm,
+        'rows' => $rows,
+        'totals' => [
+            'staff_count' => count($rows),
+            'payroll_total' => round($totPayroll, 2),
+            'paid_total' => round($totPaid, 2),
+            'remaining_total' => round($totRemaining, 2),
+            'paid_count' => $paidCount,
+            'pending_count' => $pendingCount,
+        ],
+    ];
+}
+
 
 
 
