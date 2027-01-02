@@ -68,6 +68,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'save_
         $uDonorSexes = $_POST['unit_donor_sex'] ?? [];
         $uBagNos = $_POST['unit_bag_no'] ?? [];
         $uBgs = $_POST['unit_blood_group'] ?? [];
+        $uComps = $_POST['unit_component'] ?? [];
 
         db_begin();
         try {
@@ -94,6 +95,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'save_
                 $dSex = trim((string)($uDonorSexes[$uId] ?? ''));
                 $bagNo = trim((string)($uBagNos[$uId] ?? ''));
                 $uBgVal = trim((string)($uBgs[$uId] ?? $uIt['blood_group']));
+                $uCompVal = trim((string)($uComps[$uId] ?? ''));
                 if ($dName === '') {
                     throw new RuntimeException('Donor Name is required for all blood unit(s).');
                 }
@@ -108,13 +110,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'save_
                 $dAgeSex = ($dAge !== '' ? (is_numeric($dAge) ? ((int)$dAge . ' Y') : $dAge) : '')
                     . ($dSexShort !== '' ? (($dAge !== '' ? '/' : '') . $dSexShort) : '');
                 $prevOv = $overridesMap[$uId] ?? [];
+                $finalCompLbl = $uCompVal !== '' ? $uCompVal : (string)($prevOv['component_label'] ?? '');
+                $compVolMap = ['WB' => 450, 'PCV' => 250, 'PRBC' => 250, 'FFP' => 200, 'PLT' => 60, 'CRYO' => 30];
+                $finalVol = isset($compVolMap[$finalCompLbl]) ? $compVolMap[$finalCompLbl] : (int)($prevOv['volume_ml'] ?? 0);
                 bbms_save_issue_donor_override($issueId, $uId, [
                     'donor_name' => $dName,
                     'donor_age_sex' => $dAgeSex,
                     'donor_blood_group' => $uBgVal,
                     'bag_number' => $bagNo,
-                    'component_label' => (string)($prevOv['component_label'] ?? ''),
-                    'volume_ml' => (int)($prevOv['volume_ml'] ?? 0),
+                    'component_label' => $finalCompLbl,
+                    'volume_ml' => $finalVol,
                 ]);
             }
             db_commit();
@@ -1123,28 +1128,50 @@ $waRepHref = ($waRepDigits !== '' && strlen($waRepDigits) >= 10)
                     <span class="text-muted ms-1">Screening: <?= e($uIt['_method']) ?></span>
                 </div>
                 <div class="row g-2">
-                    <div class="col-md-4">
+                    <div class="col-md-3">
                         <label class="form-label fw-semibold mb-1">Donor Name * (ڈونر کا نام)</label>
                         <input type="text" name="unit_donor_name[<?= $uId ?>]" class="form-control form-control-sm" value="<?= e($_POST['unit_donor_name'][$uId] ?? $dValName) ?>" placeholder="Enter donor name *" required>
                     </div>
-                    <div class="col-6 col-md-2">
+                    <div class="col-4 col-md-2">
                         <label class="form-label fw-semibold mb-1">Donor Age</label>
                         <input type="text" name="unit_donor_age[<?= $uId ?>]" class="form-control form-control-sm" value="<?= e($_POST['unit_donor_age'][$uId] ?? $dValAge) ?>" placeholder="e.g. 26">
                     </div>
-                    <div class="col-6 col-md-2">
-                        <label class="form-label fw-semibold mb-1">Donor Sex</label>
+                    <div class="col-4 col-md-1">
+                        <label class="form-label fw-semibold mb-1">Sex</label>
                         <select name="unit_donor_sex[<?= $uId ?>]" class="form-select form-select-sm" data-no-search="1">
                             <?php $selDSex = (string)($_POST['unit_donor_sex'][$uId] ?? ($dValSex ?: 'Male')); ?>
                             <option value="Male" <?= $selDSex === 'Male' ? 'selected' : '' ?>>Male</option>
                             <option value="Female" <?= $selDSex === 'Female' ? 'selected' : '' ?>>Female</option>
                         </select>
                     </div>
-                    <div class="col-6 col-md-2">
+                    <div class="col-4 col-md-2">
                         <label class="form-label fw-semibold mb-1">Blood Group *</label>
                         <select name="unit_blood_group[<?= $uId ?>]" class="form-select form-select-sm" data-no-search="1">
                             <?php $selUBg = (string)($_POST['unit_blood_group'][$uId] ?? $uIt['blood_group']); ?>
                             <?php foreach ($bloodGroupsAll as $bg): ?>
                             <option value="<?= e($bg) ?>" <?= $selUBg === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label fw-semibold mb-1">Component</label>
+                        <?php
+                        $curCompVal = (string)($_POST['unit_component'][$uId] ?? (!empty($uIt['_ov_comp']) ? $uIt['_ov_comp'] : $uIt['comp_code']));
+                        $compOpts = [
+                            'WB' => 'Whole Blood (WB)',
+                            'PCV' => 'PCV (Packed Cells)',
+                            'PRBC' => 'PRBC',
+                            'FFP' => 'FFP (Plasma)',
+                            'PLT' => 'Platelets (PLT)',
+                            'CRYO' => 'Cryo (CRYO)',
+                        ];
+                        if ($curCompVal !== '' && !isset($compOpts[$curCompVal])) {
+                            $compOpts[$curCompVal] = $curCompVal;
+                        }
+                        ?>
+                        <select name="unit_component[<?= $uId ?>]" class="form-select form-select-sm" data-no-search="1">
+                            <?php foreach ($compOpts as $cCode => $cLabel): ?>
+                            <option value="<?= e($cCode) ?>" <?= strcasecmp($curCompVal, $cCode) === 0 ? 'selected' : '' ?>><?= e($cLabel) ?></option>
                             <?php endforeach; ?>
                         </select>
                     </div>

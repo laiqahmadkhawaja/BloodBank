@@ -453,7 +453,7 @@ include __DIR__ . '/../includes/layout_start.php';
                 <p class="small text-muted mb-3">Ready stock mein maujood bags mein se select karke issue karein:</p>
                 <div class="d-grid gap-2">
                     <button type="button" class="btn btn-blood fw-semibold py-2" id="iwStockWb"><i class="bi bi-droplet-fill me-1"></i>Whole Blood / Blood Bags (WB / PCV) — <?= (int)$wbAvailCount ?> Bags Available &rarr;</button>
-                    <button type="button" class="btn btn-outline-primary fw-semibold py-2" id="iwStockComp"><i class="bi bi-layers-fill me-1"></i>Components (PCV / FFP / PLT) — <?= (int)$compAvailCount ?> Bags Available &rarr;</button>
+                    <button type="button" class="btn btn-outline-primary fw-semibold py-2" id="iwStockComp"><i class="bi bi-layers-fill me-1"></i>Components (PCV / FFP / PLT) — <?= count($unitsPayload) ?> Bags Available &rarr;</button>
                 </div>
             </div>
         </div>
@@ -1173,7 +1173,6 @@ include __DIR__ . '/../includes/layout_start.php';
 
         const filtered = UNITS.filter((u) => {
             if (state.compMode === 'wb' && !u.is_blood) return false;
-            if (state.compMode === 'comp' && !u.is_comp) return false;
             if (bgF && u.bg !== bgF) return false;
             if (q && !(u.bag_no.toLowerCase().includes(q) || u.bg.toLowerCase().includes(q) || fmtBg(u.bg).toLowerCase().includes(q) || u.donor_name.toLowerCase().includes(q) || u.source.toLowerCase().includes(q) || u.comp.toLowerCase().includes(q))) return false;
             return true;

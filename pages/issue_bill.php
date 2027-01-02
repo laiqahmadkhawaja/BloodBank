@@ -88,10 +88,97 @@ $items = $issueId > 0 ? db_fetch_all(
     [$issueId],
     'i'
 ) : [];
+        $billOverridesMap = $issueId > 0 ? bbms_get_issue_donor_overrides($issueId) : [];
+$billCompNameMap = [
+    'WB' => 'Whole Blood',
+    'PCV' => 'Packed Red Blood Cells (PCV)',
+    'PRBC' => 'Packed Red Blood Cells (PRBC)',
+    'FFP' => 'Fresh Frozen Plasma (FFP)',
+    'PLT' => 'Platelet Concentrate (PLT)',
+    'CRYO' => 'Cryoprecipitate (CRYO)',
+];
 foreach ($items as &$it) {
+    $ov = $billOverridesMap[(int)$it['blood_unit_id']] ?? null;
+    if ($ov) {
+        if (!empty($ov['donor_blood_group'])) {
+            $it['blood_group'] = $ov['donor_blood_group'];
+        }
+        if (!empty($ov['bag_number'])) {
+            $it['unit_barcode'] = $ov['bag_number'];
+        }
+        if (!empty($ov['component_label'])) {
+            $cLbl = trim((string)$ov['component_label']);
+            $it['comp_code'] = $cLbl;
+            $it['comp_name'] = $billCompNameMap[strtoupper($cLbl)] ?? $cLbl;
+        }
+        if (!empty($ov['volume_ml']) && (int)$ov['volume_ml'] > 0) {
+            $it['volume_ml'] = (int)$ov['volume_ml'];
+        }
+    }
     $it['_method'] = bbms_unit_screening_method((int)$it['blood_unit_id']);
 }
 unset($it);
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'save_bill_details' && $issueId > 0 && $issue) {
+    verify_csrf();
+    require_any_perm(['issues.issue', 'patients.create', 'finance.create']);
+    try {
+        $bPatName = trim((string)($_POST['patient_name'] ?? ''));
+        $bPhone = trim((string)($_POST['contact_phone'] ?? ''));
+        $bRecvBy = trim((string)($_POST['received_by'] ?? ''));
+        $bCmStatus = trim((string)($_POST['crossmatch_status'] ?? 'Cross Match Compatible'));
+        $bUnitBgs = $_POST['unit_blood_group'] ?? [];
+        $bUnitComps = $_POST['unit_component'] ?? [];
+        $bUnitBags = $_POST['unit_bag_no'] ?? [];
+        if ($bPatName === '') {
+            throw new RuntimeException('Patient / Buyer Name cannot be empty.');
+        }
+        db_begin();
+        try {
+            db_exec(
+                "UPDATE patients SET full_name = ?, contact_phone = COALESCE(NULLIF(?, ''), contact_phone) WHERE id = ?",
+                [$bPatName, $bPhone, (int)$issue['patient_id']],
+                'ssi'
+            );
+            db_exec(
+                "UPDATE blood_issues SET report_patient_name = ?, received_by = COALESCE(NULLIF(?, ''), received_by), receiver_id_no = COALESCE(NULLIF(?, ''), receiver_id_no) WHERE id = ?",
+                [$bPatName, $bRecvBy, $bPhone, $issueId],
+                'sssi'
+            );
+            if (!empty($issue['request_id'])) {
+                db_exec("UPDATE blood_requests SET special_requirements = ? WHERE id = ?", [$bCmStatus, (int)$issue['request_id']], 'si');
+            }
+            $compVolMap = ['WB' => 450, 'PCV' => 250, 'PRBC' => 250, 'FFP' => 200, 'PLT' => 60, 'CRYO' => 30];
+            foreach ($items as $bIt) {
+                $bUId = (int)$bIt['blood_unit_id'];
+                $prevOv = $billOverridesMap[$bUId] ?? [];
+                $newBg = trim((string)($bUnitBgs[$bUId] ?? $bIt['blood_group']));
+                $newComp = trim((string)($bUnitComps[$bUId] ?? $bIt['comp_code']));
+                $newBag = trim((string)($bUnitBags[$bUId] ?? bbms_display_bag_no($bIt['unit_barcode'])));
+                if ($newBag === '') {
+                    throw new RuntimeException('Bag # is required for all units.');
+                }
+                bbms_save_issue_donor_override($issueId, $bUId, [
+                    'donor_name' => (string)($prevOv['donor_name'] ?? ''),
+                    'donor_age_sex' => (string)($prevOv['donor_age_sex'] ?? ''),
+                    'donor_blood_group' => $newBg,
+                    'bag_number' => $newBag,
+                    'component_label' => $newComp,
+                    'volume_ml' => $compVolMap[strtoupper($newComp)] ?? (int)($prevOv['volume_ml'] ?? 0),
+                ]);
+            }
+            db_commit();
+        } catch (Throwable $ex) {
+            db_rollback();
+            throw $ex;
+        }
+        audit_log('BILL_DETAILS_UPDATED', 'issues', $issueId, (string)$issue['issue_code'], null, ['patient' => $bPatName]);
+        set_flash('success', 'Bill details updated.');
+    } catch (Throwable $e) {
+        set_flash('danger', $e->getMessage());
+    }
+    redirect('pages/issue_bill.php?id=' . $issueId);
+}
 
 $invItems = $invoice ? db_fetch_all("SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY id ASC", [(int)$invoice['id']], 'i') : [];
 $invItemByUnit = [];
@@ -214,6 +301,11 @@ $waBillHref = ($waPhoneDigits !== '' && strlen($waPhoneDigits) >= 10)
             <i class="bi bi-share me-1"></i>Share PDF
         </button>
         <?php if ($issueId > 0): ?>
+        <?php if (has_any_perm(['issues.issue', 'patients.create', 'finance.create'])): ?>
+        <button type="button" class="btn btn-sm btn-outline-primary fw-semibold" data-bs-toggle="modal" data-bs-target="#ibEditModal">
+            <i class="bi bi-pencil-square me-1"></i>Edit Details
+        </button>
+        <?php endif; ?>
         <a href="<?= e(url('pages/issue_report.php?id=' . $issueId)) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-file-earmark-medical me-1"></i>Cross Match Report + Consent</a>
         <?php endif; ?>
         <button type="button" onclick="window.print()" class="btn btn-blood"><i class="bi bi-printer me-1"></i>Print Bill</button>
@@ -345,6 +437,79 @@ $waBillHref = ($waPhoneDigits !== '' && strlen($waPhoneDigits) >= 10)
 </div>
 </div>
 </div>
+
+<?php if ($issueId > 0 && has_any_perm(['issues.issue', 'patients.create', 'finance.create'])): ?>
+<div class="modal fade no-print" id="ibEditModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered">
+        <div class="modal-content">
+            <form method="post">
+                <?= csrf_field() ?>
+                <input type="hidden" name="action" value="save_bill_details">
+                <div class="modal-header py-2 bg-light">
+                    <h6 class="modal-title fw-bold mb-0"><i class="bi bi-pencil-square me-1"></i>Edit Bill Details (<?= e($billNo) ?>)</h6>
+                    <button type="button" class="btn-close btn-sm" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="row g-2 mb-3">
+                        <div class="col-md-5">
+                            <label class="form-label small fw-semibold mb-1">Buyer / Patient Name *</label>
+                            <input type="text" name="patient_name" class="form-control form-control-sm fw-bold" value="<?= e($issue['report_patient_name'] ?: $issue['patient_name']) ?>" required>
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label small fw-semibold mb-1">Phone</label>
+                            <input type="text" name="contact_phone" class="form-control form-control-sm" value="<?= e($issue['receiver_id_no'] ?: $issue['contact_phone']) ?>">
+                        </div>
+                        <div class="col-md-3">
+                            <label class="form-label small fw-semibold mb-1">Received By</label>
+                            <input type="text" name="received_by" class="form-control form-control-sm" value="<?= e($issue['received_by']) ?>">
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold mb-1">Cross Match Status</label>
+                            <select name="crossmatch_status" class="form-select form-select-sm" data-no-search="1">
+                                <?php $curCm = (string)($issue['special_requirements'] ?: 'Cross Match Compatible'); ?>
+                                <option value="Cross Match Compatible" <?= $curCm === 'Cross Match Compatible' ? 'selected' : '' ?>>Cross Match Compatible</option>
+                                <option value="Emergency Uncrossmatched" <?= $curCm === 'Emergency Uncrossmatched' ? 'selected' : '' ?>>Emergency Uncrossmatched</option>
+                                <option value="Type Specific" <?= $curCm === 'Type Specific' ? 'selected' : '' ?>>Type Specific</option>
+                            </select>
+                        </div>
+                    </div>
+                    <?php foreach ($items as $bIdx => $bIt):
+                        $bUId = (int)$bIt['blood_unit_id'];
+                        $bBagDisp = bbms_display_bag_no($bIt['unit_barcode']);
+                    ?>
+                    <div class="row g-2 align-items-end border rounded p-2 mb-2 bg-light-subtle">
+                        <div class="col-md-4">
+                            <label class="form-label small fw-semibold mb-1">Unit #<?= $bIdx + 1 ?> Blood Group</label>
+                            <select name="unit_blood_group[<?= $bUId ?>]" class="form-select form-select-sm" data-no-search="1">
+                                <?php foreach (get_blood_groups() as $bg): ?>
+                                <option value="<?= e($bg) ?>" <?= $bIt['blood_group'] === $bg ? 'selected' : '' ?>><?= e(format_blood_group($bg)) ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label small fw-semibold mb-1">Component</label>
+                            <select name="unit_component[<?= $bUId ?>]" class="form-select form-select-sm" data-no-search="1">
+                                <?php foreach ($billCompNameMap as $cKey => $cName): ?>
+                                <option value="<?= e($cKey) ?>" <?= strcasecmp((string)$bIt['comp_code'], $cKey) === 0 ? 'selected' : '' ?>><?= e($cName) ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label small fw-semibold mb-1">Bag # *</label>
+                            <input type="text" name="unit_bag_no[<?= $bUId ?>]" class="form-control form-control-sm fw-bold" value="<?= e($bBagDisp) ?>" required>
+                        </div>
+                    </div>
+                    <?php endforeach; ?>
+                </div>
+                <div class="modal-footer py-2">
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+                    <button type="submit" class="btn btn-sm btn-primary fw-semibold"><i class="bi bi-save me-1"></i>Save Bill Changes</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+<?php endif; ?>
 
 <?php
 $extra_scripts = '<script>
